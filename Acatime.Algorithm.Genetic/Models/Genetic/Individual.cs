@@ -82,6 +82,21 @@ public class Individual
         var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
+            // FLAT-паріті: кожен 256-й Estimate (глобальний лічильник — клони
+            // живуть один op, тому статик) повністю перераховує бітсети зі
+            // Slots і порівнює з інкрементальним станом (~40µs). Дрейф =
+            // warning + вимкнення дзеркала (self-heal, поведінка не змінюється).
+            if (flatBits is { Enabled: true } && System.Threading.Interlocked.Increment(ref FlatVerifyTick) >= 256)
+            {
+                System.Threading.Interlocked.Exchange(ref FlatVerifyTick, 0);
+                if (flatBits.VerifyAgainst(Slots.Values, flatTables!, flatTables!.Teachers, flatTables.Groups,
+                        msg => logger?.LogWarning("FLAT-DRIFT: {Msg}", msg)) > 0)
+                {
+                    logger?.LogWarning("FLAT-DRIFT: дзеркало розійшлося — вимкнено");
+                    flatBits.Disable("drift");
+                }
+            }
+
             if (Parameters.CheapEvaluation)
             {
                 if (_cheapEngine == null && !_cheapEngineFailed)
@@ -203,6 +218,13 @@ public class Individual
         assignedSlotsByTeacherDate.Clear();
         assignedSlotsByGroupDate.Clear();
         assignedClassrooms.Clear();
+        // FLAT-дзеркало: повне скидання (FlatCode трекерів теж)
+        if (flatBits is { Enabled: true })
+        {
+            flatBits.ResetAll();
+            foreach (var t in Slots.Values)
+                t.FlatCode = -1;
+        }
         foreach (var tracker in Slots.Values)
         {
             tracker.IsAssigned = false;
@@ -1106,6 +1128,10 @@ public class Individual
 
             assignedClassrooms[val.Date][slot.ScheduleSlot.PairNumber][slot.ScheduleSlot.Classroom] = slot.ScheduleSlot;
         }
+
+        // FLAT-дзеркало: встановити біти вчителя/груп у живій позиції
+        if (flatBits is { Enabled: true })
+            flatBits.NoteAssigned(slot);
     }
 
     internal int currentEstimation = Int32.MinValue;
@@ -1116,11 +1142,52 @@ public class Individual
     internal static long TicksCloneRoot, TicksCloneGroups, TicksCloneTrackers, TicksCloneDomains;
     internal static long TicksCloneMaps, TicksCloneDeltas, TicksCloneIndexes;
     internal static string ProfilingSummary() =>
-        $"estimate={MsOf(TicksEstimate)} forwardCheck={MsOf(TicksForwardCheck)} validate={MsOf(TicksValidate)} unassign={MsOf(TicksUnassign)} pattern={MsOf(TicksPattern)} clone={MsOf(TicksClone)} (root={MsOf(TicksCloneRoot)} groups={MsOf(TicksCloneGroups)} trackers={MsOf(TicksCloneTrackers)} domains={MsOf(TicksCloneDomains)} maps={MsOf(TicksCloneMaps)} deltas={MsOf(TicksCloneDeltas)} indexes={MsOf(TicksCloneIndexes)})";
+        $"estimate={MsOf(TicksEstimate)} forwardCheck={MsOf(TicksForwardCheck)} validate={MsOf(TicksValidate)} unassign={MsOf(TicksUnassign)} pattern={MsOf(TicksPattern)} clone={MsOf(TicksClone)} (root={MsOf(TicksCloneRoot)} groups={MsOf(TicksCloneGroups)} trackers={MsOf(TicksCloneTrackers)} domains={MsOf(TicksCloneDomains)} maps={MsOf(TicksCloneMaps)} deltas={MsOf(TicksCloneDeltas)} indexes={MsOf(TicksCloneIndexes)}) | {Services.Calc.FlatBitsets.Telemetry()}";
     private static string MsOf(long ticks) => ((int)(ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency)).ToString();
 
     internal Services.CheapEval.CheapEvaluationEngine? _cheapEngine;
     private bool _cheapEngineFailed;
+
+    // FLAT-дзеркало (фаза 1a — телеметрія): бітсети TRUE-стану генома.
+    internal Services.Calc.SeasonFlatTables? flatTables;
+    internal Services.Calc.FlatBitsets? flatBits;
+    private int _flatVerifyTick;
+    internal static int DiffMismatchLog;
+    private static int FlatVerifyTick;
+
+    /// <summary>
+    /// Лінива побудова дзеркала з поточного стану. Таблиці ПОВНІСТЮ
+    /// передреєстровуються (всі вчителі/групи Root + ВСІ дати з доменів і
+    /// поточних позицій) і заморожуються — далі лише читання, безпечне для
+    /// паралельних ліній. Нові дати після фризу = баг (домени сідовані до
+    /// генетики; призначення беруть дати лише з доменів).
+    /// </summary>
+    private void EnsureFlat()
+    {
+        if (flatBits != null) return;
+        var tables = new Services.Calc.SeasonFlatTables();
+        foreach (var gs in Root.GroupSubjects)
+        {
+            tables.TeacherCode(gs.Teacher.Id);
+            foreach (var g in gs.Groups)
+                tables.GroupCode(g.Id);
+        }
+        foreach (var t in Slots.Values)
+        {
+            tables.DateCode(t.ScheduleSlot.Date, 0);
+            foreach (var d in t.AvailableDomains)
+                tables.DateCode(d.Date, 0);
+        }
+        tables.Freeze();
+
+        var fb = new Services.Calc.FlatBitsets();
+        fb.EnsureEntities(tables, tables.Teachers, tables.Groups);
+        foreach (var t in Slots.Values)
+            if (t.IsAssigned)
+                fb.NoteAssigned(t);
+        flatTables = tables;
+        flatBits = fb;
+    }
     
     public Individual SwapSeriesTrackersClone(SlotTracker first, SlotTracker second)
     {
@@ -2114,6 +2181,11 @@ public class Individual
             // Очищаємо аудиторію
             slot.ScheduleSlot.Classroom = null;
         }
+
+        // FLAT-дзеркало: зняти біти з позиції, де вони були встановлені
+        if (flatBits is { Enabled: true })
+            flatBits.NoteUnassigned(slot);
+
         slot.IsAssigned = false;
 
     }
@@ -2143,6 +2215,40 @@ public class Individual
         slotTracker.SetDomainRaw(domain.Date, domain.PairNumber);
 
         var slotAdapter = GetAdapter(slotTracker.ScheduleSlot);
+
+        // FLAT-фаза 1a: ТЕЛЕМЕТРІЯ — диференціал бітсет-відповіді (TRUE-стан)
+        // проти словникової відповіді ( membérship × жива пара). НУЛЬ змін
+        // поведінки: і бітсет, і словник обчислюються, порівнюються, лічильники.
+        if (flatBits == null && Parameters.FlatIndex)
+            EnsureFlat();
+        if (flatBits is { Enabled: true })
+        {
+            System.Threading.Interlocked.Increment(ref Services.Calc.FlatBitsets.DiffChecks);
+            var bitBusy = flatBits.TeacherBusyAt(slotTracker);
+            var dictBusy = assignedSLots
+                .GetSlotsByTeacherAndDate(slotTracker.ScheduleSlot.GroupSubject.Teacher.Id, slotTracker.ScheduleSlot.Date.Date)
+                .Any(s => s.PairNumber == slotTracker.ScheduleSlot.PairNumber);
+            if (bitBusy != dictBusy)
+            {
+                System.Threading.Interlocked.Increment(ref Services.Calc.FlatBitsets.DiffMismatch);
+                if (DiffMismatchLog++ < 5)
+                {
+                    logger?.LogWarning("FLAT-DIFF: bit={Bit} dict={Dict} teacher={T} slot={D}/{P}",
+                        bitBusy, dictBusy, slotTracker.ScheduleSlot.GroupSubject.Teacher.Id,
+                        slotTracker.ScheduleSlot.Date.Date, slotTracker.ScheduleSlot.PairNumber);
+                    // діагностика: ХТО сидить у словнику під цією датою?
+                    foreach (var s in assignedSLots
+                        .GetSlotsByTeacherAndDate(slotTracker.ScheduleSlot.GroupSubject.Teacher.Id, slotTracker.ScheduleSlot.Date.Date)
+                        .Where(s => s.PairNumber == slotTracker.ScheduleSlot.PairNumber))
+                    {
+                        var st = Slots[s];
+                        logger?.LogWarning("FLAT-DIFF-OFFENDER: assigned={A} liveDate={LD} livePair={LP} dictDate={DD} series={S} flatCode={FC}",
+                            st.IsAssigned, st.ScheduleSlot.Date.Date, st.ScheduleSlot.PairNumber,
+                            slotTracker.ScheduleSlot.Date.Date, st.SeriesId, st.FlatCode);
+                    }
+                }
+            }
+        }
 
         var standartValidation = Validators.StandartValidation(slotAdapter, assignedSLots);
         if (!standartValidation)

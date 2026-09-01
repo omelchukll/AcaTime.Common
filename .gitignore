@@ -63,3 +63,8 @@ TestResults/
 ## Локальні артефакти бенчмарків і нотатки розробки
 benchmark-results/
 ALGORITHM-NOTES*
+## rig: згенеровані бенчмарк-артефакти
+native/flat-index-rig/data/
+native/flat-index-rig/target/
+native/flat-index-rig/cs-twin/bin/
+native/flat-index-rig/cs-twin/obj/

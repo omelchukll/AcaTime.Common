@@ -196,7 +196,8 @@ namespace AcaTime.Algorithm.Genetic.Utils
                 // і втрата декомпозиції правила до кінця раунду.
                 CheapDirty = src.CheapDirty,
                 CheapPrevDate = src.CheapPrevDate,
-                CheapPrevPair = src.CheapPrevPair
+                CheapPrevPair = src.CheapPrevPair,
+                FlatCode = src.FlatCode
             };
 
             return clone;
@@ -215,7 +216,8 @@ namespace AcaTime.Algorithm.Genetic.Utils
                 RejectedDomains = src.RejectedDomains.ToDictionary(kvp => kvp.Key, kvp => new List<DomainValue>(kvp.Value)),
                 SeriesId = src.SeriesId,
                 SeriesLength = src.SeriesLength,
-                WeekShift = src.WeekShift               
+                WeekShift = src.WeekShift,
+                FlatCode = src.FlatCode
             };
 
             return clone;
@@ -352,6 +354,16 @@ namespace AcaTime.Algorithm.Genetic.Utils
             Models.Genetic.Individual.TicksCloneIndexes += System.Diagnostics.Stopwatch.GetTimestamp() - tIdx0;
 
             res._cheapEngine = source._cheapEngine?.CloneFor(res, trackerMap);
+
+            // FLAT-дзеркало: стан клонa == стан джерела → чистий memcpy рядків
+            // бітсетів (масиви ~13KB, мікросекунди). FlatCode трекерів уже
+            // скопійований у клонах. Верифікація паріті в Estimate ловить
+            // будь-яке розходження.
+            if (source.flatBits != null && source.flatBits.Enabled)
+            {
+                res.flatTables = source.flatTables;
+                res.flatBits = source.flatBits.CloneArrays();
+            }
 
             return res;
 

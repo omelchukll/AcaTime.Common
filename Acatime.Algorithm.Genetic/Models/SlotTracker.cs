@@ -16,6 +16,13 @@ namespace AcaTime.Algorithm.Genetic.Models
         internal int CheapPrevPair;
 
         /// <summary>
+        /// Код (day,pair) позиції слота в бітсетах FlatBitsets (-1 = бітів немає).
+        /// Мirror TRUE-стану: жива позиція призначеного слота; фіксується при
+        /// assign, знімається при unassign, перепoint-иться при move.
+        /// </summary>
+        internal int FlatCode = -1;
+
+        /// <summary>
         /// Слот, для якого ведеться трекінг.
         /// </summary>
         public ScheduleSlotDTO ScheduleSlot { get; set; }
@@ -100,16 +107,21 @@ namespace AcaTime.Algorithm.Genetic.Models
         /// </summary>
         internal void SetDomainRaw(DateTime date, int pair)
         {
+            var prevDate = ScheduleSlot.Date;
+            var prevPair = ScheduleSlot.PairNumber;
             if (CheapEngine != null && !CheapDirty &&
                 (ScheduleSlot.Date != date || ScheduleSlot.PairNumber != pair))
             {
                 CheapDirty = true;
-                CheapPrevDate = ScheduleSlot.Date;
-                CheapPrevPair = ScheduleSlot.PairNumber;
+                CheapPrevDate = prevDate;
+                CheapPrevPair = prevPair;
                 CheapEngine.NoteDirty(this);
             }
             ScheduleSlot.Date = date;
             ScheduleSlot.PairNumber = pair;
+            // FLAT-дзеркало: живий переїзд призначеного слота (unassigned —
+            // no-op усередині NoteMoved). Незалежно від CheapDirty-стану.
+            CheapEngine?.FlatMoved(this, prevDate, prevPair);
         }
 
         /// <summary>

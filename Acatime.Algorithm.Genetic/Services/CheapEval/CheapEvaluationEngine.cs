@@ -236,6 +236,13 @@ public class CheapEvaluationEngine
     internal void EndTransientScan() => _verifySuppressCount = Math.Max(0, _verifySuppressCount - 1);
 
     /// <summary>
+    /// FLAT-дзеркало: форвард живого переїзду слота (SetDomainRaw) у бітсети
+    /// власника. No-op для не-призначених слотів (усередині NoteMoved).
+    /// </summary>
+    internal void FlatMoved(SlotTracker t, DateTime prevDate, int prevPair)
+        => _owner.flatBits?.NoteMoved(t, prevDate, prevPair);
+
+    /// <summary>
     /// Дешева оцінка поточного стану: перераховує зачеплені клітинки і повертає суму.
     /// Інваріант: результат == повна оцінка, поки всі правила Enabled.
     /// </summary>

@@ -1362,6 +1362,14 @@ namespace AcaTime.Algorithm.Genetic.Services
                     DataType = AlgorithmParameterType.Boolean,
                     DefaultValue = "false",
                     IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "FlatIndex",
+                    Description = "FLAT-дзеркало генома (бітсети зайнятості): фаза 1a — телеметрія, нуль змін поведінки",
+                    DataType = AlgorithmParameterType.Boolean,
+                    DefaultValue = "false",
+                    IsRequired = false
                 }
             };
         }

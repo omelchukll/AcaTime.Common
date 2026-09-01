@@ -145,6 +145,12 @@ namespace AcaTime.Algorithm.Genetic.Models
         public bool CheapEvaluation { get; set; }
 
         /// <summary>
+        /// FLAT-дзеркало генома: бітсети (teacher/group × day,pair), фаза 1a —
+        /// телеметрія (диференціал з словниками, нуль змін поведінки).
+        /// </summary>
+        public bool FlatIndex { get; set; }
+
+        /// <summary>
         /// Діагностика операцій: -1 = звичайний цикл (2:2:1:1:1);
         /// 0..6 = виконувати лише цю операцію (0,3=short, 1,4=long, 2=swap,
         /// 5=destroy, 6=chain-relocate).
@@ -263,6 +269,7 @@ namespace AcaTime.Algorithm.Genetic.Models
                 : 0;
 
             CheapEvaluation = parameters.ContainsKey("CheapEvaluation") ? bool.Parse(parameters["CheapEvaluation"]) : false;
+            FlatIndex = parameters.ContainsKey("FlatIndex") ? bool.Parse(parameters["FlatIndex"]) : false;
 
             OnlyOperation = parameters.ContainsKey("OnlyOperation")
                 ? int.Parse(parameters["OnlyOperation"])
