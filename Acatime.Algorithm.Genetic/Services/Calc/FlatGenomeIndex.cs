@@ -84,9 +84,11 @@ internal sealed class FlatBitsets
 
     // --- телеметрія (static: агрегат по рану)
     internal static long DiffChecks, DiffMismatch, VerifyRuns, VerifyDrifts;
+    internal static long PrecheckSkipped, PrecheckTeacherBusy, PrecheckGroupBusy, PrecheckShadowOk, ShadowFailed;
 
     internal static string Telemetry() =>
-        $"flat: diffChecks={DiffChecks} diffMismatch={DiffMismatch} verifyRuns={VerifyRuns} verifyDrifts={VerifyDrifts}";
+        $"flat: diffChecks={DiffChecks} diffMismatch={DiffMismatch} verifyRuns={VerifyRuns} verifyDrifts={VerifyDrifts} " +
+        $"pre: skip={PrecheckSkipped} tBusy={PrecheckTeacherBusy} gBusy={PrecheckGroupBusy} shadowOk={PrecheckShadowOk} shadowFail={ShadowFailed}";
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SetBit(ulong[][] rows, int entity, int code)

@@ -1154,6 +1154,7 @@ public class Individual
     private int _flatVerifyTick;
     internal static int DiffMismatchLog;
     private static int FlatVerifyTick;
+    private static int FlatShadowTick;
 
     /// <summary>
     /// Лінива побудова дзеркала з поточного стану. Таблиці ПОВНІСТЮ
@@ -2250,7 +2251,48 @@ public class Individual
             }
         }
 
-        var standartValidation = Validators.StandartValidation(slotAdapter, assignedSLots);
+        // FLAT-фаза 1b: PRECHECK — вільна позиція (вчитель вільний + усі групи
+        // вільні) ⇒ StandartValidation гарантовано true (вчителева перевірка —
+        // чиста екзистенція; групова — цикл по порожній множині). Кожен 64-й
+        // вільний кейс все одно прогоняє StandartValidation (shadow: ловить
+        // гіпотетичну розбіжність і вимикає precheck). Зайняті кейси (вчитель
+        // біт стоїть) — exact, але для безпеки падають у повний шлях
+        // (підгрупові винятки в групах все одно вимагають повного прогону).
+        var skipStandart = false;
+        if (flatBits is { Enabled: true } && Parameters.FlatIndexPrecheck)
+        {
+            var teacherBusy = flatBits.TeacherBusyAt(slotTracker);
+            if (teacherBusy)
+            {
+                System.Threading.Interlocked.Increment(ref Services.Calc.FlatBitsets.PrecheckTeacherBusy);
+                skipStandart = false; // повний шлях (exact безпечно)
+            }
+            else if (!flatBits.AnyGroupBusyAt(slotTracker))
+            {
+                // вільно: StandartValidation гарантовано true — пропустити,
+                // крім кожного 64-го (shadow-прогін для моніторингу)
+                if (System.Threading.Interlocked.Increment(ref FlatShadowTick) % 64 == 0)
+                {
+                    if (!Validators.StandartValidation(slotAdapter, assignedSLots))
+                    {
+                        System.Threading.Interlocked.Increment(ref Services.Calc.FlatBitsets.ShadowFailed);
+                        logger?.LogWarning("FLAT-SHADOW-FAIL: precheck сказав 'вільно', StandartValidation відхилив — precheck вимкнено");
+                        flatBits.Disable("shadow-fail");
+                    }
+                    else
+                        System.Threading.Interlocked.Increment(ref Services.Calc.FlatBitsets.PrecheckShadowOk);
+                }
+                else
+                {
+                    skipStandart = true;
+                    System.Threading.Interlocked.Increment(ref Services.Calc.FlatBitsets.PrecheckSkipped);
+                }
+            }
+            else
+                System.Threading.Interlocked.Increment(ref Services.Calc.FlatBitsets.PrecheckGroupBusy);
+        }
+
+        var standartValidation = !skipStandart && Validators.StandartValidation(slotAdapter, assignedSLots);
         if (!standartValidation)
             return false;
 

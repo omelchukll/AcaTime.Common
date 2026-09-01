@@ -150,6 +150,9 @@ namespace AcaTime.Algorithm.Genetic.Models
         /// </summary>
         public bool FlatIndex { get; set; }
 
+        /// <summary>FLAT-фаза 1b: precheck валідації з бітсетів (потрібен FlatIndex).</summary>
+        public bool FlatIndexPrecheck { get; set; }
+
         /// <summary>
         /// Діагностика операцій: -1 = звичайний цикл (2:2:1:1:1);
         /// 0..6 = виконувати лише цю операцію (0,3=short, 1,4=long, 2=swap,
@@ -270,6 +273,7 @@ namespace AcaTime.Algorithm.Genetic.Models
 
             CheapEvaluation = parameters.ContainsKey("CheapEvaluation") ? bool.Parse(parameters["CheapEvaluation"]) : false;
             FlatIndex = parameters.ContainsKey("FlatIndex") ? bool.Parse(parameters["FlatIndex"]) : false;
+            FlatIndexPrecheck = parameters.ContainsKey("FlatIndexPrecheck") ? bool.Parse(parameters["FlatIndexPrecheck"]) : false;
 
             OnlyOperation = parameters.ContainsKey("OnlyOperation")
                 ? int.Parse(parameters["OnlyOperation"])

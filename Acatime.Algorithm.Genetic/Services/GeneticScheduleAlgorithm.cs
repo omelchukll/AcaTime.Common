@@ -1370,6 +1370,14 @@ namespace AcaTime.Algorithm.Genetic.Services
                     DataType = AlgorithmParameterType.Boolean,
                     DefaultValue = "false",
                     IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "FlatIndexPrecheck",
+                    Description = "FLAT-фаза 1b: precheck валідації з дзеркала (skip StandartValidation на вільних позиціях, shadow-контроль кожен 64-й)",
+                    DataType = AlgorithmParameterType.Boolean,
+                    DefaultValue = "false",
+                    IsRequired = false
                 }
             };
         }
