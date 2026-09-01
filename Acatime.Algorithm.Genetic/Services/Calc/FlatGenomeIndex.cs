@@ -85,10 +85,12 @@ internal sealed class FlatBitsets
     // --- телеметрія (static: агрегат по рану)
     internal static long DiffChecks, DiffMismatch, VerifyRuns, VerifyDrifts;
     internal static long PrecheckSkipped, PrecheckTeacherBusy, PrecheckGroupBusy, PrecheckShadowOk, ShadowFailed;
+    internal static long StaleRebuilds;
 
     internal static string Telemetry() =>
         $"flat: diffChecks={DiffChecks} diffMismatch={DiffMismatch} verifyRuns={VerifyRuns} verifyDrifts={VerifyDrifts} " +
-        $"pre: skip={PrecheckSkipped} tBusy={PrecheckTeacherBusy} gBusy={PrecheckGroupBusy} shadowOk={PrecheckShadowOk} shadowFail={ShadowFailed}";
+        $"pre: skip={PrecheckSkipped} tBusy={PrecheckTeacherBusy} gBusy={PrecheckGroupBusy} shadowOk={PrecheckShadowOk} shadowFail={ShadowFailed} " +
+        $"staleRebuilds={StaleRebuilds}";
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SetBit(ulong[][] rows, int entity, int code)
@@ -151,21 +153,28 @@ internal sealed class FlatBitsets
         for (var i = 0; i < _group.Length; i++) _group[i] ??= Array.Empty<int>();
     }
 
-    /// <summary>Встановлює біти призначеного слота в його ЖИВІЙ позиції.</summary>
-    internal void NoteAssigned(SlotTracker t)
+    /// <summary>
+    /// Встановлює біти призначеного слота в його ЖИВІЙ позиції.
+    /// Повертає false якщо FlatCode був засталий (re-assign без чистого
+    /// unassign) — дзеркало потребує повного ребілду (викликач скидає).
+    /// </summary>
+    internal bool NoteAssigned(SlotTracker t)
     {
-        if (!Enabled || t.FlatCode >= 0) return; // уже в бітсетах (повторне assign без unassign)
+        if (!Enabled) return true;
+        if (t.FlatCode >= 0)
+            return false; // засталий FlatCode: біти не відповідають реальності → ребілд
         if (t.ScheduleSlot.PairNumber is < 0 or >= SeasonFlatTables.PairsCap)
         {
             Disable("pair>cap");
-            return;
+            return true;
         }
         var code = Tables.DateCode(t.ScheduleSlot.Date, t.ScheduleSlot.PairNumber);
-        if (code < 0) { Disable("unknown-date-assign"); return; }
+        if (code < 0) { Disable("unknown-date-assign"); return true; }
         SetBit(_teacher, Tables.TeacherCode(t.ScheduleSlot.GroupSubject.Teacher.Id), code);
         foreach (var g in t.ScheduleSlot.GroupSubject.Groups)
             IncrementCount(_group, Tables.GroupCode(g.Id), code);
         t.FlatCode = code;
+        return true;
     }
 
     /// <summary>Знімає біти слота з позиції, де вони були встановлені (FlatCode).</summary>

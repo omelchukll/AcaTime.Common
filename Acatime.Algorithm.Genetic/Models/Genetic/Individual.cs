@@ -218,13 +218,13 @@ public class Individual
         assignedSlotsByTeacherDate.Clear();
         assignedSlotsByGroupDate.Clear();
         assignedClassrooms.Clear();
-        // FLAT-дзеркало: повне скидання (FlatCode трекерів теж)
+        // FLAT-дзеркало: повне скидання. FlatCode скидається БЕЗУМОВНО
+        // (навіть коли дзеркало вимкнене — гігієна кодів дешева, а засталі
+        // коди отруюють майбутні NoteAssigned).
         if (flatBits is { Enabled: true })
-        {
             flatBits.ResetAll();
-            foreach (var t in Slots.Values)
-                t.FlatCode = -1;
-        }
+        foreach (var t in Slots.Values)
+            t.FlatCode = -1;
         foreach (var tracker in Slots.Values)
         {
             tracker.IsAssigned = false;
@@ -1129,9 +1129,15 @@ public class Individual
             assignedClassrooms[val.Date][slot.ScheduleSlot.PairNumber][slot.ScheduleSlot.Classroom] = slot.ScheduleSlot;
         }
 
-        // FLAT-дзеркало: встановити біти вчителя/груп у живій позиції
-        if (flatBits is { Enabled: true })
-            flatBits.NoteAssigned(slot);
+        // FLAT-дзеркало: встановити біти вчителя/груп у живій позиції.
+        // NoteAssigned повертає false на засталому FlatCode (re-assign без
+        // чистого unassign) — повний ребілд при наступному використанні.
+        if (flatBits is { Enabled: true } && !flatBits.NoteAssigned(slot))
+        {
+            System.Threading.Interlocked.Increment(ref Services.Calc.FlatBitsets.StaleRebuilds);
+            flatBits = null;
+            flatTables = null;
+        }
     }
 
     internal int currentEstimation = Int32.MinValue;
