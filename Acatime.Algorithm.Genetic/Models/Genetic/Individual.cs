@@ -48,11 +48,69 @@ public class Individual
 
     // приватний кеш
     // private Dictionary<int, List<SlotTracker>> slotsByStep = new Dictionary<int, List<SlotTracker>>(); // для зберігання слотів по крокам
-    internal Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>> assignedSlotsByTeacherDate = new Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>>();
-    internal Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>> assignedSlotsByGroupDate = new Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>>();
+    // FLAT-2a: індекси призначень — ліниві. Клон НЕ копіює їх (~20с
+    // thread-time на раунд); при першому доступі властивість ребілдить
+    // їх з живого стану трекерів за один O(N) прохід (~50µs).
+    private Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>> _assignedSlotsByTeacherDate = new Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>>();
+    private Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>> _assignedSlotsByGroupDate = new Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>>();
+    internal bool _indexesLazy = false;
     // private HashSet<SlotTracker> unassignedFirstSlots;
     private Dictionary<long, List<SlotTracker>> firstSlotsByGroupSubjects;
-    private Dictionary<DateTime, Dictionary<int, Dictionary<ClassroomDTO, ScheduleSlotDTO>>> assignedClassrooms = new Dictionary<DateTime, Dictionary<int, Dictionary<ClassroomDTO, ScheduleSlotDTO>>>();
+    private Dictionary<DateTime, Dictionary<int, Dictionary<ClassroomDTO, ScheduleSlotDTO>>> _assignedClassrooms = new Dictionary<DateTime, Dictionary<int, Dictionary<ClassroomDTO, ScheduleSlotDTO>>>();
+
+    internal Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>> assignedSlotsByTeacherDate
+    {
+        get { EnsureIndexesBuilt(); return _assignedSlotsByTeacherDate; }
+        set { _assignedSlotsByTeacherDate = value; }
+    }
+
+    internal Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>> assignedSlotsByGroupDate
+    {
+        get { EnsureIndexesBuilt(); return _assignedSlotsByGroupDate; }
+        set { _assignedSlotsByGroupDate = value; }
+    }
+
+    private Dictionary<DateTime, Dictionary<int, Dictionary<ClassroomDTO, ScheduleSlotDTO>>> assignedClassrooms
+    {
+        get { EnsureIndexesBuilt(); return _assignedClassrooms; }
+        set { _assignedClassrooms = value; }
+    }
+
+    /// <summary>
+    /// Ребілд індексів teacher/group з живого стану (IsAssigned + позиція
+    /// DTO). Свіжіший за копію батьківських словників (ті могли застаріти
+    /// на moved-while-assigned) — суворо краще для валідації. assignedClassrooms
+    /// НЕ ребілдиться: клони й раніше стартували з порожнім (поведінка
+    /// незмінна).
+    /// </summary>
+    private void EnsureIndexesBuilt()
+    {
+        System.Threading.Interlocked.Increment(ref IdxRebuildCalls);
+        if (!_indexesLazy) return;
+        var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        _indexesLazy = false;
+        System.Threading.Interlocked.Increment(ref Services.Calc.FlatBitsets.IndexRebuilds);
+        foreach (var t in Slots.Values)
+        {
+            if (!t.IsAssigned) continue;
+            var slot = t.ScheduleSlot;
+            var teacherId = slot.GroupSubject.Teacher.Id;
+            if (!_assignedSlotsByTeacherDate.TryGetValue(teacherId, out var teacherDates))
+                _assignedSlotsByTeacherDate[teacherId] = teacherDates = new Dictionary<DateTime, HashSet<SlotTracker>>();
+            if (!teacherDates.TryGetValue(slot.Date, out var teacherSet))
+                teacherDates[slot.Date] = teacherSet = new HashSet<SlotTracker>();
+            teacherSet.Add(t);
+            foreach (var g in slot.GroupSubject.Groups)
+            {
+                if (!_assignedSlotsByGroupDate.TryGetValue(g.Id, out var groupDates))
+                    _assignedSlotsByGroupDate[g.Id] = groupDates = new Dictionary<DateTime, HashSet<SlotTracker>>();
+                if (!groupDates.TryGetValue(slot.Date, out var groupSet))
+                    groupDates[slot.Date] = groupSet = new HashSet<SlotTracker>();
+                groupSet.Add(t);
+            }
+        }
+        TicksIdxRebuild += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+    }
     
     public AlgorithmResultDTO initialResult = null; // todo можливо переназвати на просто Result...
 
@@ -215,9 +273,11 @@ public class Individual
 
     private void ApplyGenome(ScheduleGenome genome)
     {
-        assignedSlotsByTeacherDate.Clear();
-        assignedSlotsByGroupDate.Clear();
-        assignedClassrooms.Clear();
+        // FLAT-2a: скидаємо бекінги напряму (без ребілду, якщо ліниві)
+        _indexesLazy = false;
+        _assignedSlotsByTeacherDate.Clear();
+        _assignedSlotsByGroupDate.Clear();
+        _assignedClassrooms.Clear();
         // FLAT-дзеркало: повне скидання. FlatCode скидається БЕЗУМОВНО
         // (навіть коли дзеркало вимкнене — гігієна кодів дешева, а засталі
         // коди отруюють майбутні NoteAssigned).
@@ -1147,8 +1207,11 @@ public class Individual
     internal static long TicksEstimate, TicksForwardCheck, TicksValidate, TicksUnassign, TicksPattern, TicksClone;
     internal static long TicksCloneRoot, TicksCloneGroups, TicksCloneTrackers, TicksCloneDomains;
     internal static long TicksCloneMaps, TicksCloneDeltas, TicksCloneIndexes;
+    // діагностика 2a: куди пішов unassign
+    internal static long TicksUnassignDicts, TicksUnassignClassrooms, TicksUnassignMirror, TicksIdxRebuild;
+    internal static long UnassignCalls, IdxRebuildCalls;
     internal static string ProfilingSummary() =>
-        $"estimate={MsOf(TicksEstimate)} forwardCheck={MsOf(TicksForwardCheck)} validate={MsOf(TicksValidate)} unassign={MsOf(TicksUnassign)} pattern={MsOf(TicksPattern)} clone={MsOf(TicksClone)} (root={MsOf(TicksCloneRoot)} groups={MsOf(TicksCloneGroups)} trackers={MsOf(TicksCloneTrackers)} domains={MsOf(TicksCloneDomains)} maps={MsOf(TicksCloneMaps)} deltas={MsOf(TicksCloneDeltas)} indexes={MsOf(TicksCloneIndexes)}) | {Services.Calc.FlatBitsets.Telemetry()}";
+        $"estimate={MsOf(TicksEstimate)} forwardCheck={MsOf(TicksForwardCheck)} validate={MsOf(TicksValidate)} unassign={MsOf(TicksUnassign)} (dicts={MsOf(TicksUnassignDicts)} cls={MsOf(TicksUnassignClassrooms)} mir={MsOf(TicksUnassignMirror)} n={UnassignCalls}) pattern={MsOf(TicksPattern)} clone={MsOf(TicksClone)} (root={MsOf(TicksCloneRoot)} groups={MsOf(TicksCloneGroups)} trackers={MsOf(TicksCloneTrackers)} domains={MsOf(TicksCloneDomains)} maps={MsOf(TicksCloneMaps)} deltas={MsOf(TicksCloneDeltas)} indexes={MsOf(TicksCloneIndexes)} idxrb={MsOf(TicksIdxRebuild)} rbCalls={IdxRebuildCalls}) | {Services.Calc.FlatBitsets.Telemetry()}";
     private static string MsOf(long ticks) => ((int)(ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency)).ToString();
 
     internal Services.CheapEval.CheapEvaluationEngine? _cheapEngine;
@@ -2154,6 +2217,8 @@ public class Individual
 
     private void SetSlotUnAssignedInner(SlotTracker slot)
     {
+        var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        System.Threading.Interlocked.Increment(ref UnassignCalls);
         if (slot.IsAssigned)
         {
             if (assignedSlotsByTeacherDate.TryGetValue(slot.ScheduleSlot.GroupSubject.Teacher.Id, out var teacherDates))
@@ -2170,6 +2235,8 @@ public class Individual
                 foreach (var slots in groupDates.Values)
                     slots.Remove(slot);
             }
+            TicksUnassignDicts += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+            var t1 = System.Diagnostics.Stopwatch.GetTimestamp();
 
             if (slot.ScheduleSlot.Classroom != null)
             {
@@ -2187,13 +2254,16 @@ public class Individual
 
             // Очищаємо аудиторію
             slot.ScheduleSlot.Classroom = null;
+            TicksUnassignClassrooms += System.Diagnostics.Stopwatch.GetTimestamp() - t1;
         }
 
         // FLAT-дзеркало: зняти біти з позиції, де вони були встановлені
+        var t2 = System.Diagnostics.Stopwatch.GetTimestamp();
         if (flatBits is { Enabled: true })
             flatBits.NoteUnassigned(slot);
 
         slot.IsAssigned = false;
+        TicksUnassignMirror += System.Diagnostics.Stopwatch.GetTimestamp() - t2;
 
     }
 

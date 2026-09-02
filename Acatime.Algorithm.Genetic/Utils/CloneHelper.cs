@@ -347,6 +347,11 @@ namespace AcaTime.Algorithm.Genetic.Utils
             var tIdx0 = System.Diagnostics.Stopwatch.GetTimestamp();
             Models.Genetic.Individual.TicksCloneDeltas += tIdx0 - tDeltas0;
 
+            // FLAT-2a (FALSIFIED): лінивий ребілд індексів коштує стільки ж,
+            // скільки глибоке копіювання (18.3с vs 19.2с thread-time) — ребілд
+            // обмежений алокациями вкладених Dictionary/HashSet (~1.8мс на
+            // ребілд × ~11к клонів). Повертаємо eager-copy; справжнє знищення
+            // цього бакета — flat owner-масиви з int-Id трекерів (memcpy, 2b).
             res.assignedSlotsByTeacherDate = CloneAssignedIndex(
                 source.assignedSlotsByTeacherDate, trackerMap);
             res.assignedSlotsByGroupDate = CloneAssignedIndex(
