@@ -53,11 +53,11 @@
 <rect x="560.0" y="592.0" width="330.0" height="30.0" rx="12" ry="12" fill="#a5d8ff" stroke="#1e1e1e" stroke-width="2"/>
 <text x="574.0" y="614.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">PairNumber: int</text>
 <rect x="560.0" y="516.0" width="330.0" height="106.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
-<line x1="390.0" y1="133.0" x2="560.0" y2="133.0" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<path d="M390.0,133.0 L560.0,133.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
 <text x="410.0" y="102.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">містить</text>
 <text x="410.0" y="120.8" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">(1 : 1)</text>
 <text x="560.0" y="491.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">ключ словника: значення</text>
-<line x1="725.0" y1="506.0" x2="725.0" y2="514.0" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<path d="M725.0,506.0 L725.0,514.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
 <rect x="980.0" y="110.0" width="330.0" height="30.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
 <text x="994.0" y="132.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Індекси (п посилання на гени):</text>
 <rect x="980.0" y="140.0" width="330.0" height="30.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
@@ -74,5 +74,5 @@
 <text x="994.0" y="312.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">assignedClassrooms[дата][пар][авд.]</text>
 <rect x="980.0" y="110.0" width="330.0" height="210.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
 <text x="60.0" y="453.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Хромосома — це словник «Заняття» → «Трекер»; решта структур не копіюють гени, а лише посилаються на них.</text>
-<defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
+<defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
 </svg>

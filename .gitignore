@@ -81,3 +81,6 @@ native/flat-index-rig/data/
 native/flat-index-rig/target/
 native/flat-index-rig/cs-twin/bin/
 native/flat-index-rig/cs-twin/obj/
+
+## Python: кеш байткод генераторів схем
+__pycache__/
