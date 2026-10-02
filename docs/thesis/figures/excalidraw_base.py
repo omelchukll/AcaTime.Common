@@ -116,12 +116,17 @@ def _base(el_type, x, y, w, h, stroke=None, bg="transparent"):
     }
 
 
-def rect(x, y, w, h, bg=GREY, dashed=False, stroke=None, stroke_width=None):
+def rect(x, y, w, h, bg=GREY, dashed=False, stroke=None, stroke_width=None,
+         sharp=False):
+    """Прямокутник. sharp=True — без закруглення: потрібно для планок, які
+    мають читатися як планка, а не як «таблетка»."""
     el = _base("rectangle", x, y, w, h, stroke=stroke, bg=bg)
     if dashed:
         el["strokeStyle"] = "dashed"
     if stroke_width:
         el["strokeWidth"] = stroke_width
+    if sharp:
+        el["roundness"] = None
     return el
 
 
@@ -416,8 +421,10 @@ def validate(doc, containers=None, quiet=False):
                 text_overlaps.append((a["id"], b["id"]))
 
     # 5. стрілки: кінці мають чіплятися фігури або іншої стрілки (стик),
-    # а шлях — не різати фігури
-    shapes = [e for e in els if _blocking(e) or e["id"] in containers]
+    # а шлях — не різати ЗАЛИТІ фігури. Через рамку-контейнер проходити
+    # можна: вона групує елементи, а не є об'єктом схеми.
+    solids = [e for e in els if _blocking(e)]
+    shapes = solids + [e for e in els if e["id"] in containers]
     arrows = [e for e in els if e["type"] == "arrow"]
     tol = 14.0
     dangling, crossing = [], []
@@ -439,7 +446,7 @@ def validate(doc, containers=None, quiet=False):
             for k in range(steps + 1):
                 t = k / steps
                 px, py = ax + (bx - ax) * t, ay + (by - ay) * t
-                hit = next((s["id"] for s in shapes if _inside(px, py, s)), None)
+                hit = next((s["id"] for s in solids if _inside(px, py, s)), None)
                 if hit:
                     crossing.append((ar["id"], hit, round(px), round(py)))
                     break
