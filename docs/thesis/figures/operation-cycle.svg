@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="867" viewBox="20 -10 1280 867">
+<rect x="20" y="-10" width="1280" height="867" fill="#ffffff"/>
+<text x="60.0" y="56.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Розподіл операцій за циклом ітерації</text>
+<text x="60.0" y="97.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Фіксований цикл довжиною в дев'ять кроків: номер операції — це iteration % 9, а вибір випадковий лише в межах самої операції.</text>
+<rect x="60.0" y="150.0" width="120.0" height="120.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="120.0" y="176.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">0</text>
+<text x="120.0" y="206.0" font-size="12" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">chain-relocate</text>
+<rect x="190.0" y="150.0" width="120.0" height="120.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="250.0" y="176.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">1</text>
+<text x="250.0" y="206.0" font-size="12" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">довга серія</text>
+<rect x="320.0" y="150.0" width="120.0" height="120.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="380.0" y="176.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">2</text>
+<text x="380.0" y="206.0" font-size="12" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">swap</text>
+<rect x="450.0" y="150.0" width="120.0" height="120.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="510.0" y="176.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">3</text>
+<text x="510.0" y="206.0" font-size="12" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">коротка серія</text>
+<rect x="580.0" y="150.0" width="120.0" height="120.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="640.0" y="176.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">4</text>
+<text x="640.0" y="206.0" font-size="12" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">довга серія</text>
+<rect x="710.0" y="150.0" width="120.0" height="120.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="770.0" y="176.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">5</text>
+<text x="770.0" y="206.0" font-size="12" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">destroy-repair</text>
+<rect x="840.0" y="150.0" width="120.0" height="120.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="900.0" y="176.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">6</text>
+<text x="900.0" y="206.0" font-size="12" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">chain-relocate</text>
+<rect x="970.0" y="150.0" width="120.0" height="120.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1030.0" y="176.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">7</text>
+<text x="1030.0" y="206.0" font-size="12" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">chain-relocate</text>
+<rect x="1100.0" y="150.0" width="120.0" height="120.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1160.0" y="176.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">8</text>
+<text x="1160.0" y="206.0" font-size="12" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">hotspot-relocate</text>
+<path d="M1220.0,210.0 L1260.0,210.0 L1260.0,310.0 L120.0,310.0 L120.0,274.0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#ah)"/>
+<text x="690.0" y="335.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">наступна ітерація: наступний слот циклу</text>
+<rect x="60.0" y="380.0" width="1160.0" height="250.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="1"/>
+<text x="80.0" y="409.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Операції і їхні слоти в циклі</text>
+<text x="110.0" y="440.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Операція</text>
+<text x="560.0" y="440.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Слоти</text>
+<text x="820.0" y="440.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Кроків</text>
+<rect x="80.0" y="450.0" width="24.0" height="24.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="110.0" y="468.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">chain-relocate</text>
+<text x="560.0" y="468.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">слоти 0, 6, 7</text>
+<text x="820.0" y="468.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">3 кроки</text>
+<rect x="80.0" y="480.0" width="24.0" height="24.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="110.0" y="498.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">мутація довгої серії</text>
+<text x="560.0" y="498.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">слоти 1, 4</text>
+<text x="820.0" y="498.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">2 кроки</text>
+<rect x="80.0" y="510.0" width="24.0" height="24.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="110.0" y="528.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">мутація короткої серії</text>
+<text x="560.0" y="528.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">слот 3</text>
+<text x="820.0" y="528.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">1 крок</text>
+<rect x="80.0" y="540.0" width="24.0" height="24.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="110.0" y="558.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">swap</text>
+<text x="560.0" y="558.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">слот 2</text>
+<text x="820.0" y="558.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">1 крок</text>
+<rect x="80.0" y="570.0" width="24.0" height="24.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="110.0" y="588.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">destroy-repair</text>
+<text x="560.0" y="588.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">слот 5</text>
+<text x="820.0" y="588.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">1 крок</text>
+<rect x="80.0" y="600.0" width="24.0" height="24.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="110.0" y="618.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">hotspot-relocate</text>
+<text x="560.0" y="618.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">слот 8</text>
+<text x="820.0" y="618.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">1 крок</text>
+<text x="60.0" y="696.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Пропорція визначена порівнянням варіантів, а не на око: при чотирьох кроках на chain-relocate</text>
+<text x="60.0" y="716.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">середній приріст складав +17066 — це «голод» довгих серій, тоді як при трьох кроках він піднімався до +29108.</text>
+<text x="60.0" y="736.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Тому цикл містить саме 3 кроки chain-relocate, 2 кроки мутації довгої серії та по одному кроку на решту операцій.</text>
+<text x="60.0" y="785.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
+<rect x="200.0" y="770.0" width="28.0" height="28.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="236.0" y="780.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">«сліпа» операція:</text>
+<text x="236.0" y="797.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">покращення шукається</text>
+<text x="236.0" y="815.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">монотонно (7 кроків)</text>
+<rect x="550.0" y="770.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="586.0" y="780.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">операція з відкатом:</text>
+<text x="586.0" y="797.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">може прийняти гірший</text>
+<text x="586.0" y="815.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">стан (destroy-repair)</text>
+<rect x="900.0" y="770.0" width="28.0" height="28.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="936.0" y="780.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">цільова операція:</text>
+<text x="936.0" y="797.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">вказує рушій оцінювання</text>
+<text x="936.0" y="815.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">(hotspot-relocate)</text>
+<defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
+</svg>

@@ -43,7 +43,13 @@ import xml.etree.ElementTree as ET
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 SRC = os.path.join(REPO, "дослідж.docx")
-CH2_MD = os.path.join(HERE, "rozdil-2.md")
+# Розділи, що додаються до твого документа, у порядку появи. Кожен з них
+# експортується окремо й вставляється перед переліком посилань; вставка
+# послідовна, тож останній розділ опиниться найближче до переліку.
+CHAPTERS = [
+    ("розділ 2", os.path.join(HERE, "rozdil-2.md")),
+    ("розділ 3", os.path.join(HERE, "rozdil-3.md")),
+]
 REF = os.path.join(HERE, "reference.docx")
 OUT = os.path.join(HERE, "основа.docx")
 
@@ -218,71 +224,84 @@ def find_insert_index(children):
     return len(children)
 
 
-def build_ch2_fragment(tmpdir):
-    """Експортує розділ 2 окремо й повертає його body-дітей."""
-    out = os.path.join(tmpdir, "ch2.docx")
+def build_fragment(tmpdir, name, md_path):
+    """Експортує один розділ окремо через pandoc."""
+    out = os.path.join(tmpdir, name.replace(" ", "_") + ".docx")
     cmd = ["pandoc", "-f", "markdown", "-t", "docx",
            "--reference-doc", REF,
            "--resource-path", f"{HERE}:{os.path.join(HERE, 'figures')}",
-           "-o", out, CH2_MD]
+           "-o", out, md_path]
     subprocess.run(cmd, check=True, cwd=HERE)
     return out
 
 
 def main():
-    for p in (SRC, CH2_MD, REF):
+    for p in (SRC, REF):
         if not os.path.exists(p):
             raise SystemExit(f"не знайдено: {p}")
+    for name, md in CHAPTERS:
+        if not os.path.exists(md):
+            raise SystemExit(f"не знайдено {name}: {md}")
 
     tmp = tempfile.mkdtemp(prefix="master-")
     try:
-        ch2 = build_ch2_fragment(tmp)
+        # експортуємо кожен додаваний розділ окремо
+        fragments = []
+        for name, md in CHAPTERS:
+            docx = build_fragment(tmp, name, md)
+            kids = [c for c in body_children(docx) if c.tag != W + "sectPr"]
+            fragments.append((name, docx, kids))
+            print(f"{name}: експортовано {len(kids)} елементів")
 
         base_kids = body_children(SRC)
-        ch2_kids = [c for c in body_children(ch2) if c.tag != W + "sectPr"]
+        ch_kids = [k for _, _, kids in fragments for k in kids]
 
         idx = find_insert_index(base_kids)
         print(f"вставка перед індексом {idx}: "
               f"{text_of(base_kids[idx])[:60] if idx < len(base_kids) else '(кінець)'}")
 
-        merged = base_kids[:idx] + ch2_kids + base_kids[idx:]
+        merged = base_kids[:idx] + ch_kids + base_kids[idx:]
 
         with zipfile.ZipFile(SRC) as zin, zipfile.ZipFile(
-                ch2) as z2, zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as zout:
+                OUT, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
                 data = zin.read(item.filename)
                 if item.filename == "word/document.xml":
-                    # вставляємо готовий фрагмент рядком, не перепарсовуючи документ
                     doc = data.decode("utf-8")
-                    frag = serialize_children(ch2_kids)
                     cut, total = find_insert_offset(doc)
                     if cut is None:
                         raise SystemExit(f"маркер {MARKER!r} не знайдено у документі")
-                    print(f"  вставка перед «{MARKER}» на зміщенні {cut} "
-                          f"(дітей у body: {total})")
+                    # вставляємо всі розділи послідовно перед маркером
+                    frags = [serialize_children(kids) for _, _, kids in fragments]
+                    frag = "".join(frags)
+                    print(f"  вставка {len(frags)} розділів перед «{MARKER}» "
+                          f"на зміщенні {cut} (дітей у body: {total})")
                     doc = doc[:cut] + frag + doc[cut:]
                     data = doc.encode("utf-8")
                 elif item.filename == "word/styles.xml":
                     data = patch_styles(data.decode("utf-8")).encode("utf-8")
                 elif item.filename == "word/numbering.xml":
-                    try:
-                        cn = z2.read("word/numbering.xml").decode("utf-8")
-                    except KeyError:
-                        cn = ""
+                    # зливаємо визначення списків усіх додаваних розділів
+                    cn = ""
+                    for _, docx, _ in fragments:
+                        try:
+                            with zipfile.ZipFile(docx) as z2:
+                                cn += z2.read("word/numbering.xml").decode("utf-8")
+                        except KeyError:
+                            pass
                     data = patch_numbering(data.decode("utf-8"), cn).encode("utf-8")
                 zout.writestr(item, data)
 
         print(f"записано {OUT}")
-        return merged, base_kids, ch2_kids
+        return merged, base_kids, fragments
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def verify(base_kids, ch2_kids, merged):
-    """Перевіряє, що розділ 1 лишився дослівно, а ресурси не зникли."""
+def verify(base_kids, fragments, merged):
+    """Перевіряє, що розділ 1 лишився дослівно, а нові розділи на місці."""
     ok = True
     base_txt = [text_of(k) for k in base_kids if text_of(k)]
-    ch2_txt = [text_of(k) for k in ch2_kids if text_of(k)]
     merged_txt = [text_of(k) for k in merged if text_of(k)]
 
     missing = [t for t in base_txt if t not in merged_txt]
@@ -292,12 +311,13 @@ def verify(base_kids, ch2_kids, merged):
         for t in missing[:3]:
             print("   ВТРАЧЕНО:", t[:80])
 
-    added = [t for t in ch2_txt if t not in base_txt]
-    print(f"абзаців розділу 2 додано: {len(added)}")
+    for name, _, kids in fragments:
+        added = [t for t in (text_of(k) for k in kids) if t and t not in base_txt]
+        print(f"абзаців {name} додано: {len(added)}")
     return ok
 
 
 if __name__ == "__main__":
-    merged, base_kids, ch2_kids = main()
-    ok = verify(base_kids, ch2_kids, merged)
+    merged, base_kids, fragments = main()
+    ok = verify(base_kids, fragments, merged)
     sys.exit(0 if ok else 1)
