@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="799" viewBox="130 -10 720 799">
+<rect x="130" y="-10" width="720" height="799" fill="#ffffff"/>
+<text x="490.0" y="58.0" font-size="28" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Локальний пошук. Мутація</text>
+<rect x="210.0" y="150.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="210.0" y="244.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="210.0" y="338.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="210.0" y="432.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="210.0" y="526.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="210.0" y="620.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="275.0" y="126.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">10</text>
+<text x="275.0" y="744.0" font-size="20" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Хромосома до мутації</text>
+<rect x="640.0" y="150.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="640.0" y="244.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="640.0" y="338.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="640.0" y="432.0" width="130.0" height="74.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="640.0" y="526.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="640.0" y="620.0" width="130.0" height="74.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="705.0" y="126.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">14</text>
+<text x="705.0" y="744.0" font-size="20" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Хромосома після мутації</text>
+<line x1="370.0" y1="375.0" x2="610.0" y2="375.0" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="490.0" y="335.0" font-size="20" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Пошук позитивної мутації</text>
+<defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
+</svg>
