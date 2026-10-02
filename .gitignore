@@ -63,6 +63,11 @@ TestResults/
 ## Локальні артефакти бенчмарків і нотатки розробки
 benchmark-results/
 ALGORITHM-NOTES*
+
+## Джерело дисертації: .docx не відстежується, Markdown-baseline у docs/thesis/ є
+## відстежуваним знімком. Щоб уникнути binary churn при кожному збереженні у Word.
+дослідж.docx
+~$*.docx
 ## rig: згенеровані бенчмарк-артефакти
 native/flat-index-rig/data/
 native/flat-index-rig/target/
