@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1340" height="1670" viewBox="20 -10 1340 1670">
+<rect x="20" y="-10" width="1340" height="1670" fill="#ffffff"/>
+<text x="60.0" y="56.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Операція destroy-repair: руйнування, відновлення і відкат</text>
+<text x="60.0" y="97.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Єдина операція, розрахована на вихід із локального оптимуму:  зіпсований стан лише сходинка.</text>
+<ellipse cx="660.0" cy="175.0" rx="180.0" ry="35.0" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="181.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Початковий стан розкладу</text>
+<path d="M660.0,210.0 L660.0,250.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="480.0" y="250.0" width="360.0" height="110.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="278.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Руйнування:</text>
+<text x="660.0" y="298.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">вилучено 4 пов'язані серії</text>
+<rect x="530.0" y="310.0" width="60.0" height="34.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="600.0" y="310.0" width="60.0" height="34.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="670.0" y="310.0" width="60.0" height="34.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="740.0" y="310.0" width="60.0" height="34.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<path d="M660.0,360.0 L660.0,400.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="480.0" y="400.0" width="360.0" height="110.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="428.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Відновлення: серії розміщено</text>
+<text x="660.0" y="448.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">заново, на перший валідний домен</text>
+<rect x="550.0" y="460.0" width="60.0" height="34.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="620.0" y="460.0" width="60.0" height="34.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="690.0" y="460.0" width="60.0" height="34.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="760.0" y="460.0" width="60.0" height="34.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<path d="M660.0,510.0 L660.0,550.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="480.0" y="550.0" width="360.0" height="80.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="586.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Проміжний стан:</text>
+<text x="660.0" y="606.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">оцінка після відновлення</text>
+<path d="M660.0,630.0 L660.0,670.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<polygon points="450.0,740.0 660.0,670.0 870.0,740.0 660.0,810.0" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="736.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Втрата не перевищує</text>
+<text x="660.0" y="757.2" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">межі прийняття?</text>
+<path d="M450.0,740.0 L430.0,740.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="460.0" y="716.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Ні</text>
+<path d="M660.0,810.0 L660.0,850.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="675.0" y="834.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Так</text>
+<rect x="170.0" y="700.0" width="260.0" height="80.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="300.0" y="736.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Відкинути одразу:</text>
+<text x="300.0" y="756.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">втрата перевищена</text>
+<rect x="480.0" y="850.0" width="360.0" height="80.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="886.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Тимчасово прийнято:</text>
+<text x="660.0" y="906.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">стан стає сходинкою</text>
+<path d="M660.0,930.0 L660.0,970.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="480.0" y="970.0" width="360.0" height="110.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="1021.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Легкий спуск: 3 кроки,</text>
+<text x="660.0" y="1041.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">чергування коротких і довгих серій</text>
+<path d="M660.0,1080.0 L660.0,1120.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<polygon points="450.0,1190.0 660.0,1120.0 870.0,1190.0 660.0,1260.0" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="1186.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Вдалося піднятися</text>
+<text x="660.0" y="1207.2" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">вище за початковий стан?</text>
+<path d="M870.0,1190.0 L1000.0,1190.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="890.0" y="1166.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Ні</text>
+<path d="M660.0,1260.0 L660.0,1300.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="675.0" y="1284.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Так</text>
+<rect x="480.0" y="1300.0" width="360.0" height="80.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="1336.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Додати в популяцію:</text>
+<text x="660.0" y="1356.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">стан кращий за початковий</text>
+<rect x="1000.0" y="1150.0" width="260.0" height="80.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1130.0" y="1186.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Відкинути пошкоджений</text>
+<text x="1130.0" y="1206.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">стан, спуск з початку</text>
+<path d="M170.0,740.0 L60.0,740.0 L60.0,1440.0 L100.0,1440.0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<path d="M1000.0,1230.0 L1000.0,1440.0 L100.0,1440.0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<path d="M100.0,1440.0 L100.0,175.0 L480.0,175.0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#ah)"/>
+<text x="120.0" y="1016.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">відкат: пошук ведеться</text>
+<text x="120.0" y="1036.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">із початкового стану</text>
+<text x="940.0" y="316.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Що руйнується</text>
+<text x="940.0" y="336.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">До руйнування беруться до чотирьох серій,</text>
+<text x="940.0" y="356.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">пов'язаних спільним викладачем або групою:</text>
+<text x="940.0" y="376.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">саме вони конкурують за ті самі ресурси.</text>
+<text x="940.0" y="486.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Межа прийняття</text>
+<text x="940.0" y="506.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Втрата до 6000 балів допускається: стан</text>
+<text x="940.0" y="526.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">береться як сходинка, а не як результат.</text>
+<text x="60.0" y="1515.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
+<rect x="200.0" y="1500.0" width="28.0" height="28.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="236.0" y="1510.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">прийнятий стан:</text>
+<text x="236.0" y="1527.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">потрапляє в популяцію</text>
+<rect x="480.0" y="1500.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="516.0" y="1510.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">зруйновано або</text>
+<text x="516.0" y="1527.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">перенесено</text>
+<rect x="760.0" y="1500.0" width="28.0" height="28.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="796.0" y="1510.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">тимчасовий стан</text>
+<text x="796.0" y="1527.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">і перевірка умови</text>
+<rect x="1040.0" y="1500.0" width="28.0" height="28.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="1076.0" y="1510.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">зворотний шлях</text>
+<text x="1076.0" y="1527.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">(пунктир)</text>
+<text x="60.0" y="1576.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Зіпсований розклад ніколи не залишається результатом пошуку: він лише сходинка, з якої</text>
+<text x="60.0" y="1596.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">пошук має піднятися вище, ніж був. Решта операцій шукають покращення монотонно і не</text>
+<text x="60.0" y="1616.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">здатні перейти через штрафний хребет у ландшафті цільової функції.</text>
+<defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
+</svg>
