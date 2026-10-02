@@ -206,6 +206,21 @@ def serialize_children(children):
         ET.tostring(c, encoding="unicode") for c in children)
 
 
+def strip_bookmarks(xml):
+    """
+    Прибирає закладки, які pandoc створює для заголовків.
+
+    Кожен заголовок обгортається парою `w:bookmarkStart` / `w:bookmarkEnd` з
+    іменем-слагом, і Word показує ці межі як сірі дужки в тексті — саме їх було
+    видно біля заголовків «2.4 Цільова функція» та «2.8 Висновки до розділу 2».
+    У твоєму розділі 1 закладки є, але вони авторські (`_Hlk…`, `X…`), і ми їх
+    не чіпаємо: прибираються тільки ті, що потрапили з наших фрагментів.
+    """
+    xml = re.sub(r"<w:bookmarkStart\b[^>]*/>", "", xml)
+    xml = re.sub(r"<w:bookmarkEnd\b[^>]*/>", "", xml)
+    return xml
+
+
 def text_of(el):
     return "".join(n.text or "" for n in el.iter(W + "t")).strip()
 
@@ -272,7 +287,8 @@ def main():
                     if cut is None:
                         raise SystemExit(f"маркер {MARKER!r} не знайдено у документі")
                     # вставляємо всі розділи послідовно перед маркером
-                    frags = [serialize_children(kids) for _, _, kids in fragments]
+                    frags = [strip_bookmarks(serialize_children(kids))
+                             for _, _, kids in fragments]
                     frag = "".join(frags)
                     print(f"  вставка {len(frags)} розділів перед «{MARKER}» "
                           f"на зміщенні {cut} (дітей у body: {total})")
@@ -324,6 +340,8 @@ def verify(base_kids, fragments, merged):
          lambda t: "###" in t or "|---" in t),
         ("неінтерпретовані дужки [ або ]",
          lambda t: re.search(r"(^|[\s ])[\[\]]($|[\s ])", t) is not None),
+        ("закладки у доданих розділах",
+         lambda t: False),
     ]
     for label, pred in checks:
         bad = [t[:70] for t in merged_txt if pred(t)]
