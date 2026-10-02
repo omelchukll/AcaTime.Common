@@ -42,18 +42,18 @@ def to_cells(line):
 
 
 def is_math_block(block):
-    """True if this 'table' is really Word wrapping a lone equation.
+    """True, якщо ця «таблиця» насправді лише обгортає одну формулу.
 
-    Word stores the HC*/SC* constraints as 1x1 tables whose only cell holds an
-    equation. Those are layout artifacts, not tabular data: emitting them as
-    pipe tables invents a meaningless header row and risks mangling the maths,
-    so they are unwrapped into standalone display equations instead.
+    Word зберігає обмеження HC*/SC* як таблиці 1x1, єдина комірка якої містить
+    формулу. Це артефакти верстки, а не табличні дані: видача їх у вигляді
+    pipe-таблиць вигадує безглуздий рядок заголовка й ризикує зіпсувати
+    математику, тому вони розпаковуються в окремі вирази.
     """
     return any("$" in ln for ln in block)
 
 
 def unwrap_math(block):
-    """Emit the contents of a 1x1 math-wrapper table as plain blocks."""
+    """Видати вміст таблиці-обгортки 1x1 з формулою як звичайні блоки."""
     out = []
     for ln in block:
         if is_dash(ln) or not ln.strip():
@@ -63,7 +63,7 @@ def unwrap_math(block):
 
 
 def fix_table(block):
-    """block: list[str] of raw lines forming one simple table."""
+    """block: список рядків однієї простої таблиці."""
     # Locate the two structural dashed lines: the one above the header and the
     # one below it. Everything between = header, after = body.
     dash_idx = [i for i, ln in enumerate(block) if is_dash(ln)]
@@ -162,7 +162,7 @@ def main():
         with open(args.path, "w", encoding="utf-8") as fh:
             fh.write(new)
 
-    print(f"converted {n} simple table(s) -> pipe tables", file=sys.stderr)
+    print(f"перетворено {n} простих таблиць -> pipe-таблиці", file=sys.stderr)
 
 
 if __name__ == "__main__":

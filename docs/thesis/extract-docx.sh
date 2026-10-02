@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
 #
-# Re-extract the thesis baseline from the source .docx.
+# Повторна витягка baseline дисертації з вихідного .docx.
 #
-# Run from anywhere; paths are resolved relative to this script. Overwrites
-# docs/thesis/baseline/ in place. The source .docx is never modified.
+# Запускається з будь-якого каталогу; шляги визначаються відносно цього файлу.
+# Перезаписує docs/thesis/baseline/. Вихідний .docx не змінюється ніколи.
 #
-# Pipeline:
-#   1. pandoc docx -> markdown. Chosen over `-t gfm` because gfm silently drops
-#      inline images and mangles display math; the default markdown writer
-#      preserves all 48 equations and all 18 images byte-for-byte.
-#      Run with CWD=baseline and --extract-media=. so image refs stay relative
-#      (./media/imageN.png) instead of being doubled into a nested path.
-#   2. normalise-tables.py: pandoc emits Word tables as dashed "simple tables",
-#      which need a pandoc extension to render and are painful to hand-edit.
-#      Real tables become pipe tables; the 12 one-cell tables that merely wrap a
-#      single HC*/SC* equation are unwrapped into standalone display math.
-#   3. extract-docx.py: paragraph-indexed dump used to address parts of the
-#      document in review (the source has no Word heading styles) and to detect
-#      anything dropped by conversion.
+# Конвеєр:
+#   1. pandoc docx -> markdown. Обрано замість `-t gfm`, бо gfm непомітно
+#      втрачає вбудовані зображення та псує формули з окремим рядком; звичайний
+#      markdown-вивід зберігає всі 48 формул і всі 18 зображень побайтово.
+#      Запуск із CWD=baseline та --extract-media=. — тоді посилання на зображення
+#      лишаються відносними (./media/imageN.png), а не дублюються в nested-шлях.
+#   2. normalise-tables.py: pandoc віддає таблиці Word у вигляді «простих
+#      таблиць» із пунктирними лініями, які потребують розширення pandoc для
+#      відображення й незручні для ручного редагування. Справжні таблиці стають
+#      pipe-таблицями; 12 таблиць в одну комірку, які лише тримають одну формулу
+#      HC*/SC*, розпаковуються в окремі вирази.
+#   3. extract-docx.py: дамп з індексами абзаців — для адресації частин
+#      документу під час рев'ю (у джерелі немає стилів заголовків Word) і для
+#      виявлення втрат під час конвертації.
 #
-# After changing the .docx, re-run this and diff the baseline to see what moved.
+# Після зміни .docx перезапустіть це і подивіться diff, щоб побачити, що рухнуло.
 
 set -euo pipefail
 
@@ -28,8 +29,8 @@ repo="$(cd "$here/../.." && pwd)"
 docx="$repo/дослідж.docx"
 out="$here/baseline"
 
-[ -f "$docx" ] || { echo "source not found: $docx" >&2; exit 1; }
-command -v pandoc >/dev/null || { echo "pandoc not installed (brew install pandoc)" >&2; exit 1; }
+[ -f "$docx" ] || { echo "джерело не знайдено: $docx" >&2; exit 1; }
+command -v pandoc >/dev/null || { echo "pandoc не встановлено (brew install pandoc)" >&2; exit 1; }
 
 mkdir -p "$out"
 rm -rf "$out/media"
@@ -52,10 +53,10 @@ eq = len(re.findall(r"\$\$.+?\$\$|(?<!\$)\$[^$\n]+\$(?!\$)", md, re.S))
 im = len(re.findall(r"!\[[^\]]*\]\([^)]*\)", md))
 tb = len(re.findall(r"^\|[\s:|-]+\|$", md, re.M))
 td = len(re.findall(r"\[[^\]]*\]\{\.mark\}", md))
-print(f"  equations      : {eq}")
-print(f"  images         : {im}")
-print(f"  pipe tables    : {tb}")
-print(f"  TODO highlights: {td}")
+print(f"  формул         : {eq}")
+print(f"  зображень      : {im}")
+print(f"  pipe-таблиць   : {tb}")
+print(f"  TODO-підсвіток : {td}")
 PY
 
-echo "baseline written to $out"
+echo "baseline записано у $out"

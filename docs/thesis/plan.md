@@ -1,210 +1,219 @@
-# Thesis chapter plan (2-4) — for discussion, not yet written
+# План розділів 2-4 дисертації — до обговорення, ще не написано
 
-Status: **planning**. Nothing here is drafted prose. Every claim below is
-traceable to a file in this repo so it can be checked before it becomes a
-sentence in the thesis.
+Стан: **планування**. Тут немає готового тексту. Кожне твердження нижче має
+посилання на файл у цьому репозиторії, щоб його можна було перевірити перш,
+ніж воно стане реченням у роботі.
 
-## Algorithm identity
+## Ідентичність алгоритму
 
-Working name: **«Генетичний алгоритм з горизонтальним переносом генів та
-локальним пошуком»** (GA with horizontal gene transfer and local search).
+Робоча назва: **«Генетичний алгоритм з горизонтальним переносом генів та
+локальним пошуком»**.
 
-This name is an asset, not a compromise — all three components are real and
-independently attributable in the experimental record, and the name maps
-directly onto the Ch. 1 literature structure (population metaheuristics → GA →
-local search; HGT). It also pre-empts the obvious supervisor question ("where is
-your genetic algorithm?") by answering it in the title.
+Ця назва — не компроміс, а перевага: усі три складники реальні й незалежно
+атрибутуються в експериментальному записі, а назва прямо відповідає структурі
+розділу 1 (популяційні метаевристики → ГА → локальний пошук; горизонтальний
+перенос). Вона також закриває очевидне питання комісії «а де ваш генетичний
+алгоритм?» прямою відповіддю в назві.
 
-Two honesty points the chapter must state plainly, because the code says so:
+Дві чесні тези, які розділ має сказати прямо, бо так у коді:
 
-1. The population is **not** randomly initialised. It is seeded from
-   `InitialPopulationSize` independent runs of the Default algorithm
-   (`GeneticScheduleAlgorithm.cs:67-97`), each capped at
+1. Популяція **не** ініціалізується випадково. Вона засівається з
+   `InitialPopulationSize` незалежних запусків алгоритму Default
+   (`GeneticScheduleAlgorithm.cs:67-97`), кожен з обмеженням
    `TimeoutInSeconds / InitialPopulationSize`.
-2. Crossover in the classic sense does not run. Two *transfer* mechanisms exist
-   and only one works — see §2.6.
+2. Класичне схрещування не виконується. Існують два механізми *перенесення*, і
+   працює лише один — див. §2.6.
 
-## Chapter 2 — Метод
+## Розділ 2 — Метод
 
-Target: what the algorithm **is** and why it is built that way. No timings, no
-benchmark numbers — those are Ch. 4. Implementation mechanism goes to Ch. 3.
+Мета: **що** такий алгоритм і чому він побудований саме так. Без таймінгів і
+чиссел бенчмарків — це розділ 4. Механізм реалізації — розділ 3.
 
-### 2.1 Постановка задачі у вигляді еволюційної задачі
-Reuse Ch. 1's formalisation (HC1-HC9, SC1-SC3) as the *problem*, then state the
-mapping: solution = schedule, fitness = objective. Keep it short; Ch. 1 already
-did the work.
+### 2.1 Постановка задачі у вигляді еволюційної
+Перевикористати формалізацію розділу 1 (HC1-HC9, SC1-SC3) як *задачу*, потім
+задати відповідність: рішення = розклад, пристосованість = цільова функція.
+Коротко: розділ 1 уже виконав цю роботу.
 
 ### 2.2 Структура хромосоми
-The existing Ch. 2 draft (paras 226-248) is **good and should be kept** — the
-gene = lesson, the `Tracker`, and the auxiliary dictionaries. Verify names
-against `SlotTracker.cs`, `ScheduleGenome.cs`, `Individual.cs` before rewriting,
-since the draft predates the current code.
+Наявна чернетка розділу 2 (абзаци 226-248) **добра і її варто зберегти**: ген =
+заняття, `Tracker`, допоміжні словники. Перевірити назви за `SlotTracker.cs`,
+`ScheduleGenome.cs`, `Individual.cs` перед переписуванням, бо чернетка старша за
+поточний код.
 
-Needs adding: a diagram. The draft's own note asks for UML diagrams of the data
-structures — a class diagram of `Individual` / `SlotTracker` / `ScheduleGenome`
-plus the auxiliary lookup dictionaries.
+Треба додати: схему. Власна нотатка чернетки просить UML-діаграми структур
+даних — діаграму класів `Individual` / `SlotTracker` / `ScheduleGenome` плюс
+допоміжні словники-індекси.
 
 ### 2.3 Ініціалізація популяції
-**New section, currently absent.** Seeded from Default runs → ranked →
-`bestSeedScore` sets `PopulationBranchMinimumScoreRatio` floor
-(`GeneticScheduleAlgorithm.cs:236-273`). Justify: seeding beats random
-initialisation because it starts the search inside a feasible region.
+**Новий підрозділ, зараз відсутній.** Засівання з запусків Default → ранжування →
+`bestSeedScore` задає нижню межу `PopulationBranchMinimumScoreRatio`
+(`GeneticScheduleAlgorithm.cs:236-273`). Обґрунтування: засівання краще за
+випадкову ініціалізацію, бо починає пошук у допустимій області.
 
 ### 2.4 Цільова функція
-Selection is `population.Sort` by `currentEstimation`; pool = best per lineage
-(`GeneticScheduleAlgorithmUnit.cs:1413-1430`).
+Відбір — `population.Sort` за `currentEstimation`; пул = найкраща особина кожної
+лінії (`GeneticScheduleAlgorithmUnit.cs:1413-1430`).
 
-**Blocked on decision 1** (Ch. 1 formalisation vs implementation). Ch. 1 says the
-fitness is built from SC1-SC3; the implementation scores arbitrary user-authored
-Roslyn scripts (IDs 100/101/107/108/109/110). Proposed framing: fitness =
-`F(σ) = Σⱼ Eⱼ(σ)` over user scripts, with SC1-SC3 as one instantiation.
+**Заблоковано рішенням 1** (формалізація розділу 1 проти реалізації). Розділ 1
+каже, що цільова функція будується з SC1-SC3; реалізація ж оцінює довільні
+користувацькі скрипти на Roslyn (ID 100/101/107/108/109/110). Пропоноване
+формулювання: цільова функція = `F(σ) = Σⱼ Eⱼ(σ)` за користувацькими
+скриптами, а SC1-SC3 — один конкретний випадок.
 
 ### 2.5 Операції пошуку
-**The biggest gap: 6 operators implemented, 2 described.** Current cycle is
+**Найбільша прогалина: реалізовано 6 операцій, описано 2.** Поточний цикл —
 `iteration % 9` (`GeneticScheduleAlgorithmUnit.cs:345-375`):
 
-| Slot | Operator | Method |
+| Слот | Операція | Метод |
 |---|---|---|
 | 0, 6, 7 | chain-relocate | `TryChainRelocate(600, 8)` / `TryChainRelocateRandom(600, 2)` |
-| 1, 4 | long-series mutation | `TryBestDomainMutation` |
-| 3 | short-series mutation | `TryBestDomainMutation` |
+| 1, 4 | мутація довгої серії | `TryBestDomainMutation` |
+| 3 | мутація короткої серії | `TryBestDomainMutation` |
 | 2 | swap | `PopulationSwapGroupSubjects` |
 | 5 | destroy-repair | `TryDestroyRepair` |
 | 8 | hotspot-relocate | `TryHotspotRelocate(30, 25)` |
 
-Must also state the **best-improvement vs first-improvement** distinction
-(`TryBestDomainMutation` = single-scan best-improvement with plateau drift;
-`TryQuickImprovement` = first-improvement, used by destroy-repair re-descent).
+Також треба явно розрізнити **best-improvement та first-improvement**
+(`TryBestDomainMutation` — однократний скан best-improvement з дрейфом по
+плато; `TryQuickImprovement` — first-improvement, використовується при
+повторному спуску в destroy-repair).
 
-Strong candidate material: the slot budget was **determined by bake-off, not
-guessed** — chain at 4/8 slots gave +17066 (starves long-series), at 3/8 gave
-+29108. That belongs in Ch. 2 as method justification and again in Ch. 4 as
-evidence.
+Сильний матеріал: пропорція слотів визначена **bake-off'ом, а не вгадуванням** —
+chain на 4/8 слотів дав +17066 (голод на довгих серіях), на 3/8 — +29108. Це
+обґрунтування методу в розділі 2 і доказ у розділі 4.
 
-### 2.6 Горизонтальний переносом генів
-Two mechanisms, opposite outcomes — this contrast is the most publishable
-observation in the whole project:
+### 2.6 Горизонтальний перенос генів
+Два механізми з протилежними результатами — це найцікавіше спостереження в
+проєкті:
 
-| Mechanism | What moves | Result |
+| Механізм | Що переноситься | Результат |
 |---|---|---|
-| delta-replay (`GeneticScheduleAlgorithm.cs:478-524`) | accepted *improvements* (lessons) | **falsified, 0.0% conversion** |
-| gene-block (`Individual.TryTransplantBlockFrom:1728`) | whole `GroupSubject` block | **+7386** (single-variable) |
+| delta-replay (`GeneticScheduleAlgorithm.cs:478-524`) | прийняті *покращення* (заняття) | **зафальшивлено, 0.0% конверсії** |
+| ген-блочний (`Individual.TryTransplantBlockFrom:1728`) | цілий блок `GroupSubject` | **+7386** (одна змінна) |
 
-Gene-block mechanics worth describing: transplant the donor's whole discipline
-block, place each series at the donor's domain with feasibility repair, accept
-**only if the hybrid still clears `minAcceptableScore`**, else full rollback; an
-accepted hybrid is then re-digested by the receiving line's own local search.
+Механіка ген-блочного вартого описування: пересаджується весь блок дисципліни
+донора, кожна серія ставиться на домен донора з відновленням feasibility,
+приймається **лише якщо гібрид і далі перевищує `minAcceptableScore`**, інакше
+повний відкат; прийнятий гібрид далі перетравлюється власним локальним пошуком
+лінії-одержувача.
 
-The lesson — *transfer genes, not lessons* — is stated in the code comment at
-`Individual.cs:1733-1735` and in `ALGORITHM-NOTES-20260831-ANALYTICS.md` §5.
+Урок — *переносити гени, а не уроки* — сформульовано в коментарі до коду
+(`Individual.cs:1733-1735`) і в `ALGORITHM-NOTES-20260831-ANALYTICS.md` §5.
 
-**This directly answers two inline TODOs in the current draft:**
+**Це напряму закриває дві нотатки в поточній чернетці:**
 - `(можна розрахувати середний % успішного перенесення)`
 - `(розписати про різні варіанти ген алгоритму... що це дало у % значеннях)`
 
 ### 2.7 Модель островів
-`EvaluatePopulations` keeps **one slot per lineage** (`LineageTag`), pool = best
-of each line, so the leader's offspring cannot evict an exploring line. Fixed
-diversity collapse: 140 no-op → 6 score-changing ops.
+`EvaluatePopulations` тримає **один слот на лінію** (`LineageTag`), пул =
+найкраща особина кожної лінії, тож нащадки лідера не можуть витіснити лінію,
+що досліджує. Це виправило колапс різноманітності: 140 no-op → 6 операцій, що
+змінюють оцінку.
 
 ### 2.8 Висновки до розділу 2
 
-## Chapter 3 — Програмна реалізація
+## Розділ 3 — Програмна реалізація
 
-This chapter **does not exist** and is where the strongest material currently has
-nowhere to go. Task 4 of the intro ("програмна реалізація") is homeless today —
-Ch. 2 currently mixes method and implementation.
+Цього розділу **не існує**, і саме тут зараз немає місця для найсильнішого
+матеріалу. Задача 4 вступу («програмна реалізація») сьогодні бездомна — розділ
+2 змішує метод і реалізацію.
 
 ### 3.1 Архітектура
 `Individual` / `CombinedIndividual` / `ScheduleChromosome` /
-`DefaultScheduleAlgorithmUnit` / `GeneticScheduleAlgorithm(Unit)`. ~11.3k lines.
+`DefaultScheduleAlgorithmUnit` / `GeneticScheduleAlgorithm(Unit)`. ~11.3 тис.
+рядків.
 
-### 3.2 Дельта-оцінка — the core contribution
-`Services/CheapEval/` (`CheapEvaluationEngine` 715 lines, `SeasonSliceView`,
-`RuleDeltaState`). Mechanism: run the *same compiled user script* on tiny subset
-views, cache per-(unit, date) contributions, recompute only touched cells.
+### 3.2 Дельта-оцінка — основний внесок
+`Services/CheapEval/` (`CheapEvaluationEngine` 715 рядків, `SeasonSliceView`,
+`RuleDeltaState`). Механізм: той самий скомпільований користувацький скрипт
+виконується на крихітних підмножинах-представниках сезону, внесок кешується за
+парами (одиниця, дата), перераховуються лише зачеплені комірки.
 
-The part that makes it defensible: **three verification layers** (static
-full-vs-sum → 12 random move probes → per-commit full re-estimate), with
-automatic fallback to full evaluation on any failure. Measured **9.2× / 10.1×**,
-exact (240/240 and 40/40), generalises across seasons.
+Те, що робить підхід обґрунтованим: **три шари верифікації** (статичний
+full-vs-sum → 12 випадкових зондів руху → повний перерахунок на кожному
+коміті), з автоматичним відкатом на повну оцінку при будь-якій невдачі.
+Виміряно **9.2× / 10.1×**, точно (240/240 та 40/40), узагальнюється між сезонами.
 
-Also record the counter-example honestly: COW is impossible for assignment
-indexes (they hold per-individual trackers), so that path uses structural
-replacement instead.
+Також чесно зафіксувати контрприклад: COW **неможливий** для індексів
+призначень (вони тримають трекери конкретної особини), тому там застосовано
+структурну заміну замість шерингу.
 
 ### 3.3 Точність оцінювання
-The correctness gate: `diffMismatch=0` over `n=460986` checks, `VerifyAll`
-self-heal, shadow comparison. Every speed optimisation was validated against the
-old path. **This is a methodological strength worth its own subsection** — it is
-what makes the speed numbers believable.
+Гейт коректності: `diffMismatch=0` на `n=460986` перевірок, самозцілювання
+`VerifyAll`, тіньове порівняння. Кожна оптимізація швидкості валідувалася зі
+старим шляхом. **Це методологічна сила, варта окремого підрозділу** — саме
+вона робить числа швидкості правдоподібними.
 
-### 3.4 Клонування і пам'ять
-COW domains (`DomainsOwned`/`RejectedOwned`), tournament clone elision. Answer
-the draft's memory TODO here, not in 2.2.
+### 3.4 Клонування та пам'ять
+COW доменів (`DomainsOwned`/`RejectedOwned`), усунення клонування в
+турнірі. Нотатку про пам'ять із чернетки закривати тут, а не в 2.2.
 
 ### 3.5 Паралелізм
-Parallel lineages (thread-local offspring, sync only at tournament selection),
-Server GC. `MaxParallelBranches`, `MaxDegreeOfParallelism`.
+Паралельні лінії (thread-local нащадки, синхронізація лише на відборі в
+турнірі), Server GC. `MaxParallelBranches`, `MaxDegreeOfParallelism`.
 
 ### 3.6 Інструментування
-`PROFILING ms:` line per run with tick accumulators (estimate / forwardCheck /
-validate / unassign / pattern / clone + sub-parts). Every optimisation was aimed
-at a measured hot bucket.
+Рядок `PROFILING ms:` на запуск з накопичувачами по бакетах (estimate /
+forwardCheck / validate / unassign / pattern / clone + підчастини). Кожна
+оптимізація йшла в виміряний гарячий бакет.
 
-## Chapter 4 — Експериментальне дослідження
+## Розділ 4 — Експериментальне дослідження
 
-Covers intro tasks 5-7. All numbers traceable to
-`benchmark-results/*/summary.csv` (146 runs, now git-tracked).
+Закриває задачі 5-7 вступу. Усі числа простежуються до
+`benchmark-results/*/summary.csv` (146 запусків, тепер під git).
 
 ### 4.1 Методологія
-`./run-genetic-benchmark.sh`; both scores from one run; Default = best of 3
-seeds, Genetic reported only if strictly better.
+`./run-genetic-benchmark.sh`; обидві оцінки з одного запуску; Default = найкращий
+з 3 сідів, Genetic звітується лише якщо строго кращий.
 
-**Must state the noise floor honestly**: Default seed variance up to ~15%, so
-5-run means cannot resolve differences under ~±500 delta. Bake-offs use 10-15
-runs. Stating this *increases* credibility.
+**Треба чесно назвати поріг шуму**: розкид сідів Default доходить до ~15%, тому
+середні за 5 запусків не розрізняють різниць менше ~±500. Для bake-off
+використовуються 10-15 запусків. Зазначення цього **підвищує** довіру до
+результатів.
 
 ### 4.2 Пропускна здатність
-The ×90-100 story, decomposed into 6 mechanisms with per-mechanism attribution
-(`ANALYTICS.md` §1, §4): ~50 → ~4800 ops per 60s run.
+Історія ×90-100, розкладена на 6 механізмів з атрибуцією кожного
+(`ANALYTICS.md` §1, §4): ~50 → ~4800 операцій за 60 с.
 
 ### 4.3 Якість розв'язання
-+1-4k → +52466 mean (19-58%), records to +71040.
++1-4k → +52466 середнє (19-58%), рекорди окремих запусків до +71040.
 
 ### 4.4 Узагальнення
-Unseen season 2024-25: **+829786 / +850062 (106-445%)**. This is the
-generalisation evidence the intro's task 6 demands.
+Небачений сезон 2024-25: **+829786 / +850062 (106-445%)**. Це доказ
+узагальнення, який вимагає задача 6 вступу.
 
 ### 4.5 Стабільність і масштабованість
-Intro task 7. From 146 runs: win rate, spread, distribution. **Scalability to
-larger faculties appears untested** — confirm before promising anything.
+Задача 7 вступу. За 146 запусків: частка перемог, розкид, розподіл.
+**Масштабованість на більші факультети, схоже, не перевірялась** — підтвердити,
+перш ніж щось обіцяти.
 
 ### 4.6 Спільні ефекти і заперечені гіпотези
-Two tables from `ANALYTICS.md`: §4 (11 mechanisms that paid, with attribution)
-and §5 (10 falsified with lessons). ~40 experiments, each with a falsifier
-designed before the run.
+Дві таблиці з `ANALYTICS.md`: §4 (11 механізмів, що спрацювали, з атрибуцією)
+та §5 (10 зафальшивлених гіпотез із уроками). ~40 експериментів, кожен із
+фальсифікатором, спланованим до запуску.
 
-## Open decisions
+## Відкриті рішення
 
-1. **Fitness formalisation** — Ch. 1's SC1-SC3 vs the 6 real user scripts.
-   Proposed: reframe as `F(σ) = Σⱼ Eⱼ(σ)`, SC1-SC3 as one instantiation.
-   *Deferred by decision; blocks §2.4.*
-2. **UCTP benchmarks** (intro task 5) — agreed: referenced datasets or own
-   anonymous datasets in future. Until then Ch. 4 compares against Default only,
-   and the intro's task 5 wording should be reconciled with what is delivered.
-3. **Memory figures** — the draft asks "85Мб при якій кількості занять". Not yet
-   measured. Needs a run with memory instrumentation, or drop the claim.
+1. **Формалізація цільової функції** — SC1-SC3 з розділу 1 проти 6 реальних
+   користувацьких скриптів. Пропонуємо: переформулювати як `F(σ) = Σⱼ Eⱼ(σ)`,
+   де SC1-SC3 — один конкретний випадок. *Відкладено рішенням; блокує §2.4.*
+2. **Еталонні набори UCTP** (задача 5 вступу) — домовленость: у майбуттому
+   використовувати загальновідомі набори або власні анонімні. До того розділ 4
+   порівнює лише з Default, і формулювання задачі 5 у вступі треба узгодити з
+   тим, що буде фактично здано.
+3. **Числа по пам'яті** — чернетка просить «85Мб при якій кількості занять».
+   Не виміряно. Потрібен запуск з інструментуванням пам'яті, або твердження
+   прибираємо.
 
-## Inventory of what exists vs what is claimed
+## Відповідність того, що описано, тому, що є
 
-| Claim in current draft | Reality |
+| Твердження в поточній чернетці | Реальність |
 |---|---|
-| 2 mutation variants | 6 operators |
-| no initialisation described | seeded from Default runs |
-| no selection model | islands by lineage |
-| "Adaptation / knowledge transfer" | 2 mechanisms, 1 falsified, 1 +7386 |
-| best-improvement not distinguished | 2 distinct strategies |
-| fitness = SC1-SC3 | 6 user-authored Roslyn scripts |
-| 85 MB / 3 MB memory figures | unmeasured placeholders |
-| "Рисунок Х" ×4 placeholders | to be produced |
+| 2 варіанти мутації | 6 операцій |
+| ініціалізацію не описано | засівання з запусків Default |
+| модель відбору відсутня | острови за лініями |
+| «Адаптація / перенесення знань» | 2 механізми, один зафальшивлений, один +7386 |
+| best-improvement не розрізнено | 2 різні стратегії |
+| цільова функція = SC1-SC3 | 6 користувацьких скриптів на Roslyn |
+| числа 85 МБ / 3 МБ | незаповнені плейсхолдери |
+| «Рисунок Х» ×4 | треба зробити |

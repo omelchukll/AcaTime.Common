@@ -1,102 +1,102 @@
-# Thesis working directory
+# Робоча директорія дисертації
 
-Working source for the qualification thesis **"Аналіз підходів та методів до
-вирішення проблеми формування розкладів в ЗВО"**.
+Робоче джерело кваліфікаційної роботи **«Аналіз підходів та методів до
+вирішення проблеми формування розкладів в ЗВО»**.
 
-The rule: **Markdown is the source of truth. The `.docx` is a delivery
-artifact.** We edit Markdown, and convert to `.docx` at milestones. Nothing is
-ever hand-edited in the `.docx` except the Zotero-managed reference list.
+Правило: **Markdown — це джерело істини. `.docx` — артефакт для здачі.**
+Ми редагуємо Markdown і конвертуємо його у `.docx` на ключових етапах. У самому
+`.docx` нічого не редагуємо вручну, окрім переліку посилань, який ведеться у
+Zotero.
 
-Why: the thesis is a 47-page document with 48 equations, 14 tables and 18
-figures. Editing OOXML by hand is unreviewable (no diff, no merge) and easy to
-corrupt — an early attempt to normalise the extracted tables silently mangled
-two equations by splitting on LaTeX escaped spaces (`\ ` inside math). Git gives
-us per-paragraph history and reviewable diffs for free, which matters far more
-here than in normal prose work.
+Чому так: робота налічує 47 сторінок, 48 формул, 14 таблиць та 18 зображень.
+Редагування OOXML вручну не піддається рев'ю (немає ані diff, ані merge) і
+легко псує контент — під час першої спроби нормалізації таблиць дві формули
+мовчки розірвалися через розрізання за екраними пробілами LaTeX (`\ ` усередині
+математики). Git дає нам історію змін на рівні абзаців і рев'ю diff-ів
+безкоштовно, і це тут набагато важливіше, ніж у звичайній роботі з текстом.
 
-## Layout
+## Структура
 
 ```
 docs/thesis/
-  README.md              this file
-  extract-docx.sh        re-extract the baseline from the source .docx
-  normalise-tables.py    pandoc simple tables -> pipe tables; unwrap math tables
-  extract-docx.py        paragraph-indexed dump (stable addressing + loss check)
+  README.md              цей файл
+  plan.md                план розділів 2-4 (до обговорення, ще не текст)
+  extract-docx.sh        повторна витягка baseline з вихідного .docx
+  normalise-tables.py    таблиці pandoc -> pipe-таблиці; розпакування формул
+  extract-docx.py        дамп з індексами абзаців (адресація + контроль втрат)
   baseline/
-    дослідж.md           extracted, editable Markdown snapshot of the .docx
-    paragraph-map.txt    paragraph index -> text, for review by reference
-    media/image1..18.png figures
+    дослідж.md           витягнута, редагована Markdown-знімка .docx
+    paragraph-map.txt    індекс абзацу -> текст, для рев'ю за посиланням
+    media/image1..18.png зображення
 ```
 
-`baseline/` is a **snapshot, not the working document**. It exists so that the
-current state of the `.docx` is preserved in git before we start rewriting, and
-so nothing from the original is lost when we transfer back to a new file.
-Chapters 2-4 get rewritten from scratch; when you are ready, the finished
-Markdown replaces this snapshot.
+`baseline/` — це **знімка, а не робочий документ**. Вона існує, щоб стан
+поточного `.docx` був збережений у git перед тим, як ми почнемо переписувати, і
+щоб ніщо з оригіналу не загурбилося при перенесенні на новий файл. Розділи 2-4
+пишуться з нуля; коли буде готово, фінальний Markdown замінює цю знімку.
 
-## Re-extracting
+## Повторна витягка
 
-After editing the `.docx`, run:
+Після редагування `.docx`:
 
 ```bash
 ./docs/thesis/extract-docx.sh
 ```
 
-Then `git diff docs/thesis/baseline/` shows exactly what changed in the source.
+Далі `git diff docs/thesis/baseline/` покаже точно, що змінилося у джерелі.
 
-Requires `pandoc` (`brew install pandoc`). Python 3.11 stdlib only — no pip
-installs needed.
+Потрібен `pandoc` (`brew install pandoc`). Python 3.11 — лише стандартна
+бібліотека, нічого через `pip` ставити не треба.
 
-## Exporting to .docx
+## Експорт у .docx
 
 ```bash
 cd docs/thesis/baseline
 pandoc -f markdown -t docx --resource-path=. -o "дослідж (чернетка).docx" дослідж.md
 ```
 
-Then paste into the master `.docx` so the Zotero reference fields survive. Do
-not overwrite the master's reference list with a generated one.
+Далі вставити в основний `.docx`, щоб поля Zotero не постраждали. Перелік
+посилань у майстер-файлі не перезаписувати згенерованим.
 
-## Verified inventory of the baseline
+## Перевірений склад baseline
 
-Checked against the source `.docx` (not against an intermediate conversion):
+Звірено безпосередньо з вихідним `.docx`, а не з проміжною конвертацією:
 
-| Item | Source `.docx` | Baseline `.md` | Status |
+| Елемент | У `.docx` | У `.md` | Статус |
 |---|---|---|---|
-| Equations (`m:oMath`) | 48 | 48 | byte-identical, verified by set compare |
-| Images | 18 | 18 | all refs resolve to `media/` |
-| Tables | 14 | 2 pipe + 12 unwrapped | see note below |
-| Text paragraphs | 320 | all present | verified on a normalised word stream |
+| Формули (`m:oMath`) | 48 | 48 | побайтово ідентичні, звірено як множини |
+| Зображення | 18 | 18 | усі посилання ведуть у `media/` |
+| Таблиці | 14 | 2 pipe + 12 розпакованих | див. примітку |
+| Текстові абзаци | 320 | усі на місці | звірено за нормалізованим потоком слів |
 
-Note on tables: 12 of the 14 "tables" are one-cell Word wrappers holding a
-single `HC*`/`SC*` equation — layout artifacts, not data. They are unwrapped
-into standalone display equations. Only 2 are genuine data tables (the Socha
-dataset parameters, and the chromosome matrix), and those became pipe tables.
+Примітка про таблиці: 12 із 14 «таблиць» — це таблички в одну комірку, які
+просто тримають одну формулу обмеження `HC*`/`SC*`. Це артефакти верстки, а не
+дані, тому вони розпаковані в окремі вирази. Справжніх таблиць дві (параметри
+набору Socha та матриця хромосоми), і вони стали pipe-таблицями.
 
-## Two things to know about the source document
+## Дві речі, які варто знати про вихідний документ
 
-1. **It has no Word heading styles at all.** Structure is only implied by bold
-   and font size, so there is no table of contents and no navigation pane.
-   Worth fixing in the `.docx` at some point.
+1. **У ньому взагалі немає стилів заголовків Word.** Структура вгадується лише
+   за жирним шрифтом і розміром, отже немає ні змісту, ні панелі навігації.
+   Варто виправити в `.docx` колись.
 
-2. **Yellow highlighting is the author's TODO system.** 22 highlighted spans
-   (`[...]{.mark}` in the Markdown) are notes-to-self, not reviewer comments —
-   there is no `word/comments.xml` in the file. They survive into the baseline
-   deliberately. When rewriting a chapter, each becomes either real prose or a
-   tracked task; do not let them leak into the final text.
+2. **Жовте підсвічування — це система задач автора.** 22 підсвічені фрагменти
+   (`[...]{.mark}` у Markdown) — це нотатки собі, а не коментарі рецензента
+   (у файлі немає `word/comments.xml`). Вони навмисно збережені в baseline.
+   Коли переписуємо розділ, кожен перетворюється або на реальний текст, або на
+   окреме відстежуване завдання; не допускайте їх потрапляння в фінальний текст.
 
-## Status
+## Стан
 
-- **Ch. 1** (Аналіз проблеми) — written, reasonably complete.
-- **Ch. 2** ( Генетична модель) — early draft, describes a textbook GA. The
-  implemented system is a memetic/ILS-style post-optimiser with 6 operators;
-  the draft predates most of the work. **To be rewritten.**
-- **Ch. 3** (Програмна реалізація) — does not exist yet. The strongest material
-  in the repo (delta evaluation, exactness gate, parallelism) has no home.
-- **Ch. 4** (Експериментальне дослідження) — does not exist yet. 146 benchmark
-  runs in `benchmark-results/` and 6 `ALGORITHM-NOTES*.md` files are the source.
-- **Перелік посилань** — 22 IEEE refs, managed in Zotero. Leave alone.
+- **Розділ 1** (Аналіз проблеми) — написано, в цілому завершено.
+- **Розділ 2** (Генетична модель) — рання чернетка, описує класичний ГА.
+  Реалізована система — це меметичний/post-optimiser з 6 операціями; чернетка
+  старша за більшість роботи. **Переписується.**
+- **Розділ 3** (Програмна реалізація) — ще не існує. Найсильніший матеріал у
+  репозиторії (дельта-оцінка, гейт точності, паралелізм) зараз нікуди не
+  належить.
+- **Розділ 4** (Експериментальне дослідження) — ще не існує. Джерело: 146
+  запусків у `benchmark-results/` та 6 файлів `ALGORITHM-NOTES*.md`.
+- **Перелік посилань** — 22 посилання IEEE, ведеться в Zotero. Не чіпати.
 
-Open decisions are tracked in `../../ALGORITHM-NOTES.md` conventions and
-discussed in session; see the chapter plan in the commit that introduced this
-directory.
+Відкриті рішення розглянуто в `plan.md`.
