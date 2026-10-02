@@ -120,7 +120,8 @@ python3 docs/thesis/assemble-chapter2.py
 
 ```bash
 cd docs/thesis
-pandoc -f markdown -t docx --resource-path=.:figures -o "Розділ 2 (чернетка).docx" rozdil-2.md
+pandoc -f markdown -t docx --reference-doc=reference.docx \
+       --resource-path=.:figures -o "Розділ 2 (чернетка).docx" rozdil-2.md
 ```
 
 Перевірено, що вихідний `.docx` має **правильні стилі заголовків**
