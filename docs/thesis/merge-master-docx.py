@@ -97,6 +97,9 @@ def build_styles():
                 rpr(SZ_BODY, True))
         + style("BodyText", "Body Text", ppr(body_ppr), rpr())
         + style("FirstParagraph", "First Paragraph", ppr(body_ppr), rpr())
+        + style("ImageCaption", "Image Caption",
+                ppr(f'<w:spacing w:before="120" w:after="240" {LINE_15}/>'
+                    f'<w:ind w:firstLine="0"/><w:jc w:val="center"/>'), rpr())
     )
 
 
@@ -221,6 +224,47 @@ def strip_bookmarks(xml):
     return xml
 
 
+REL_RE = re.compile(r'<Relationship\b[^>]*/>')
+
+
+def _rid_num(rid):
+    m = re.match(r"rId(\d+)$", rid or "")
+    return int(m.group(1)) if m else 0
+
+
+def merge_relationships(frag_xml, frag_rels_xml, next_id, media_out):
+    """
+    Переносить відносини фрагмента (посилання на зображення) у документ.
+
+    Кожен экспортований розділ — це окремий файл, у якому своя нумерація
+    відносин rId1, rId2, … Вони починаються з одиниці в кожному файлі, а в
+    документі вже використано rId1…rId27. Тому без перейменування новий
+    рисунок посилався б на зв'язок із тим самим номером — тобто на зображення
+    розділу 1, а не на своє. Помилка не помітна в коді й проявилася б лише
+    як неправильні картинки в документі.
+
+    Повертає: (xml із перейменованими id, список нових відносин, наступний вільний id).
+    """
+    entries = []
+    mapping = {}
+    for rel in REL_RE.findall(frag_rels_xml or ""):
+        rid = re.search(r'Id="([^"]+)"', rel).group(1)
+        typ = re.search(r'Type="([^"]+)"', rel)
+        tgt = re.search(r'Target="([^"]+)"', rel)
+        if not (typ and tgt):
+            continue
+        mapping[rid] = "rId%d" % next_id
+        entries.append((mapping[rid], typ.group(1), tgt.group(1)))
+        next_id += 1
+
+    if mapping:
+        # r:embed — зображення, r:id — гіперпосилання та інше
+        for old, new in sorted(mapping.items(), key=lambda kv: -_rid_num(kv[0])):
+            frag_xml = frag_xml.replace('"%s"' % old, '"%s"' % new)
+
+    return frag_xml, entries, next_id
+
+
 def text_of(el):
     return "".join(n.text or "" for n in el.iter(W + "t")).strip()
 
@@ -277,6 +321,45 @@ def main():
 
         merged = base_kids[:idx] + ch_kids + base_kids[idx:]
 
+        # --- підготовка відносин -------------------------------------------
+        # документ уже має rId1..rIdN, тому нові зв'язки отримують номера далі
+        base_rels = zipfile.ZipFile(SRC).read(
+            "word/_rels/document.xml.rels").decode("utf-8")
+        next_id = max([_rid_num(m) for m in
+                       re.findall(r'Id="([^"]+)"', base_rels)] or [0]) + 1
+
+        frags = []
+        new_rels = []
+        media = {}          # ім'я у документі -> байти
+        for name, docx, kids in fragments:
+            xml = strip_bookmarks(serialize_children(kids))
+            with zipfile.ZipFile(docx) as z2:
+                try:
+                    frag_rels = z2.read("word/_rels/document.xml.rels").decode("utf-8")
+                except KeyError:
+                    frag_rels = ""
+                xml, entries, next_id = merge_relationships(
+                    xml, frag_rels, next_id, media)
+                # копіюємо самі зображення у документ
+                # копіюємо лише зображення: решту зв'язків (стилі, нумерація)
+                # уже прийшла з оригіналу, і дублювати її не можна
+                img_n = 0
+                for rid, typ, tgt in entries:
+                    if not typ.endswith("/image"):
+                        continue
+                    part = "word/" + tgt.lstrip("/")
+                    try:
+                        blob = z2.read(part)
+                    except KeyError:
+                        continue
+                    img_n += 1
+                    ext = os.path.splitext(tgt)[1]
+                    newname = "thesis-fig-%d%s" % (img_n, ext)
+                    media[newname] = blob
+                    new_rels.append((rid, typ, "media/" + newname))
+            frags.append(xml)
+
+        # --- запис ---------------------------------------------------------
         with zipfile.ZipFile(SRC) as zin, zipfile.ZipFile(
                 OUT, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
@@ -285,19 +368,23 @@ def main():
                     doc = data.decode("utf-8")
                     cut, total = find_insert_offset(doc)
                     if cut is None:
-                        raise SystemExit(f"маркер {MARKER!r} не знайдено у документі")
-                    # вставляємо всі розділи послідовно перед маркером
-                    frags = [strip_bookmarks(serialize_children(kids))
-                             for _, _, kids in fragments]
+                        raise SystemExit(
+                            f"маркер {MARKER!r} не знайдено у документі")
                     frag = "".join(frags)
                     print(f"  вставка {len(frags)} розділів перед «{MARKER}» "
                           f"на зміщенні {cut} (дітей у body: {total})")
                     doc = doc[:cut] + frag + doc[cut:]
                     data = doc.encode("utf-8")
+                elif item.filename == "word/_rels/document.xml.rels":
+                    rels = data.decode("utf-8")
+                    extra = "".join(
+                        '<Relationship Id="%s" Type="%s" Target="%s"/>' % r
+                        for r in new_rels)
+                    data = rels.replace("</Relationships>",
+                                        extra + "</Relationships>").encode("utf-8")
                 elif item.filename == "word/styles.xml":
                     data = patch_styles(data.decode("utf-8")).encode("utf-8")
                 elif item.filename == "word/numbering.xml":
-                    # зливаємо визначення списків усіх додаваних розділів
                     cn = ""
                     for _, docx, _ in fragments:
                         try:
@@ -307,6 +394,10 @@ def main():
                             pass
                     data = patch_numbering(data.decode("utf-8"), cn).encode("utf-8")
                 zout.writestr(item, data)
+            for name_, blob in media.items():
+                zout.writestr("word/media/" + name_, blob)
+            if media:
+                print(f"  додано зображень: {len(media)}")
 
         print(f"записано {OUT}")
         return merged, base_kids, fragments

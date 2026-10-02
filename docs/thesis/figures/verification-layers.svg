@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="910" viewBox="0 -10 1300 910">
+<rect x="0" y="-10" width="1300" height="910" fill="#ffffff"/>
+<text x="60.0" y="56.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Три шари верифікації правила оцінювання</text>
+<text x="60.0" y="97.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Припущення, що перевірилося один раз, може виявитися хибним пізніше: тому перевірка влаштована шарами, а наступний шар дорожчий за попередній.</text>
+<rect x="60.0" y="580.0" width="360.0" height="130.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="80.0" y="607.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">1. Статична перевірка при активації</text>
+<text x="80.0" y="644.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">перебір сімейств розбиття (рис. 3.2);</text>
+<text x="80.0" y="661.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">сума клітинок = повний перерахунок;</text>
+<text x="80.0" y="679.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">десятки мс на правило, один раз</text>
+<rect x="480.0" y="430.0" width="360.0" height="130.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="500.0" y="457.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">2. Дванадцять пробних мутацій</text>
+<text x="500.0" y="494.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">12 випадкових переміщень занять;</text>
+<text x="500.0" y="511.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">прогноз дешевої оцінки проти повного;</text>
+<text x="500.0" y="529.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">активувати лише якщо всі проби збіглися</text>
+<rect x="900.0" y="280.0" width="360.0" height="130.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="920.0" y="307.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">3. Звірка з повним перерахунком</text>
+<text x="920.0" y="344.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">раз на 40 оцінок, а також після транзакцій,</text>
+<text x="920.0" y="361.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">що змінюють стан; повний перерахунок</text>
+<text x="920.0" y="379.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">проти накопиченої дешевої суми</text>
+<path d="M420.0,645.0 L450.0,645.0 L450.0,495.0 L480.0,495.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<path d="M840.0,495.0 L870.0,495.0 L870.0,345.0 L900.0,345.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<path d="M1080.0,280.0 L1080.0,240.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="1090.0" y="259.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">розбіжність</text>
+<rect x="900.0" y="130.0" width="360.0" height="110.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1080.0" y="173.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">повернення на повний перерахунок:</text>
+<text x="1080.0" y="191.8" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">спроба самолікування, а якщо не вдалося,</text>
+<text x="1080.0" y="210.5" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">правило вимикається назавжди</text>
+<path d="M100.0,580.0 L40.0,580.0 L40.0,250.0 L900.0,250.0 L900.0,310.0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#ah)"/>
+<text x="60.0" y="241.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">спроба відновити стан</text>
+<text x="60.0" y="766.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Відновлення саме по собі є запобіжником, а не виправленням: воно спрацювало 1511 разів, але значна частина випадків все одно потребувала повного перерахунку.</text>
+<text x="60.0" y="806.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Належного ефекту дав лише комплексний виправлення: після усунення причини (коди розміщення, рис. 3.4) остаточних втрат не зафіксовано, а вартість повних перерахунків упала з 42,4 с до 0,03 с на запуск.</text>
+<text x="60.0" y="845.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
+<rect x="200.0" y="830.0" width="28.0" height="28.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="236.0" y="840.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">шар перевірки</text>
+<rect x="550.0" y="830.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="586.0" y="840.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">виявлено розбіжність:</text>
+<text x="586.0" y="857.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">повернення до повного перерахунку</text>
+<rect x="900.0" y="830.0" width="28.0" height="28.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="936.0" y="840.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">спроба відновити стан (пунктир)</text>
+<defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
+</svg>
