@@ -162,6 +162,7 @@ def panel(y, spans_map, labels, caption, explanation, accent=False):
 
 
 def build():
+    base.reset_seeds()          # щоб перегенерування не бруднило diff
     els = [
         text(PANEL_X, TITLE_Y, CANVAS_W - PANEL_X,
              "Операція hotspot-relocate: перенесення за найгарячими комірками",

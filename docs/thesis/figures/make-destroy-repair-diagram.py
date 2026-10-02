@@ -100,6 +100,7 @@ def branch_label(x, y, s):
 
 
 def build():
+    base.reset_seeds()          # щоб перегенерування не бруднило diff
     els = [
         text(MX - 420, TITLE_Y, CANVAS_W - (MX - 420),
              "Операція destroy-repair: руйнування, відновлення і відкат",

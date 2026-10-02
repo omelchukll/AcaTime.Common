@@ -20,12 +20,11 @@
     python3 docs/thesis/figures/check-excalidraw.py figures/mutation.excalidraw
 """
 
+import hashlib
 import importlib.util
 import json
 import os
-import random
 import re
-import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -58,15 +57,41 @@ _MATH_MARK = re.compile(r"[$^_\\]|σ|≤|≥")
 
 # --- конструктори елементів ------------------------------------------------
 
-def _seed():
-    return random.randint(1, 2 ** 31 - 1)
+def _digest(prefix, *parts):
+    """16-символьний детермінований ідентифікатор елемента."""
+    raw = "|".join(str(p) for p in parts)
+    return hashlib.sha1(f"{prefix}|{raw}".encode()).hexdigest()[:16]
+
+
+def _seed(*parts):
+    """Детермінований seed.
+
+    Excalidraw вимагає ненульового «випадкового» числа, але випадковість тут
+    шкідлива: щоразу при перегенеруванні файлу diff показував би зміну всіх
+    елементів, і в git немож було б побачити, що саме змінили в схемі. Тому
+    seed виводиться з геометрії та порядку елементів: перезапуск без зміни
+    коду не бруднить diff, а «живі» лінії Excalidraw лишаються різними для
+    різних комірок.
+    """
+    return int(hashlib.sha1("|".join(str(p) for p in parts).encode())
+               .hexdigest()[:7], 16) or 1
+
+
+_INDEX = [0]
+
+
+def reset_seeds():
+    """Викликати на початку build(), щоб нумерація елементів була стабільною."""
+    _INDEX[0] = 0
 
 
 def _base(el_type, x, y, w, h, stroke=None, bg="transparent"):
     """Спільні поля елемента Excalidraw. Повний набір потрібен, щоб файл
     відкрився в застосунку, а не лише в бібліотеці."""
+    _INDEX[0] += 1
+    tag = _seed(el_type, x, y, w, h, _INDEX[0])
     return {
-        "id": uuid.uuid4().hex[:16],
+        "id": _digest("id", tag),
         "type": el_type,
         "x": x, "y": y, "width": w, "height": h,
         "angle": 0,
@@ -80,9 +105,9 @@ def _base(el_type, x, y, w, h, stroke=None, bg="transparent"):
         "groupIds": [],
         "frameId": None,
         "roundness": {"type": 3} if el_type == "rectangle" else None,
-        "seed": _seed(),
+        "seed": _seed(el_type, x, y, w, h, _INDEX[0]),
         "version": 1,
-        "versionNonce": _seed(),
+        "versionNonce": _seed("nonce", _INDEX[0]),
         "isDeleted": False,
         "boundElements": None,
         "updated": 1,
