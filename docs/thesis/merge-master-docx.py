@@ -265,6 +265,59 @@ def merge_relationships(frag_xml, frag_rels_xml, next_id, media_out):
     return frag_xml, entries, next_id
 
 
+def fix_tables(xml):
+    """
+    Надає таблицям доданих розділів рамки, як у таблицях першого розділу.
+
+    Pandoc не посилається на стиль таблиці навіть, а пише її вигляд явно:
+    у `w:tblBorders` усі межі мають значення `nil`, тобто рамки вимкнені
+    примусово, і задає ширину близько 10173 dxa — ширшу за текстове поле
+    сторінки. Через це колонки стискаються, а заголовки ламаються посеред
+    слова. Тому межі з `nil` прибираємо, ширину фіксуємо (таблиця має
+    вміститися в поле), а самій таблиці присвоюємо стиль `TableGrid`, який у
+    документі вже є й саме він малює лінії.
+    """
+    # 1. рамки "ні" — прибираємо, щоб рамки малював стиль таблиці
+    xml = re.sub(r"<w:tblBorders\b[^>]*>.*?</w:tblBorders>", "", xml, flags=re.S)
+    xml = re.sub(r"<w:tblBorders\b[^>]*/>", "", xml)
+
+    # 2. ширина — лише «auto», щоб таблиця вмістилась у текстове поле.
+    #    Порядок атрибутів у svg-pandoc буває різний, тому пишемо гнучко.
+    xml = re.sub(r'<w:tblW\b[^>]*/>', '<w:tblW w:w="0" w:type="auto"/>', xml)
+
+    # 3. стиль рамок: прибираємо власний «Table» (його в документі немає)
+    #    і ставимо «TableGrid», який у документі є.
+    xml = re.sub(r'<w:tblStyle\b[^>]*/>', "", xml)
+    xml = re.sub(r"(<w:tblPr>)",
+                 r'\1<w:tblStyle w:val="TableGrid"/>', xml)
+    return xml
+
+
+TEXT_WIDTH_DXA = 9026  # ширина текстового поля A4 з полями 2,5/3 см
+
+
+def fit_table_grid(xml, limit=TEXT_WIDTH_DXA):
+    """
+    Зменшує сітку таблиці, якщо вона ширша за текстове поле.
+
+    Pandoc рахує ширини колонок від власного полотна і ділить їх порівну, тому
+    таблиця на 6 колонок виходила 9350 dxa при доступних 9026. Word у такому
+    разі або виштовхує таблицю за поле, або стискає останні колонки до
+    незручного вигляду. Пропорції зберігаються, масштаб — спільний.
+    """
+    def scale(m):
+        cols = [int(x) for x in re.findall(r'<w:gridCol w:w="(\d+)"', m.group(1))]
+        total = sum(cols)
+        if not total or total <= limit:
+            return m.group(0)
+        k = limit / total
+        new = [int(c * k) for c in cols]
+        new[-1] += limit - sum(new)          # добір, щоб сума точно збіглася
+        body = "".join(f'<w:gridCol w:w="{w}"/>' for w in new)
+        return "<w:tblGrid>" + body + "</w:tblGrid>"
+    return re.sub(r"<w:tblGrid>(.*?)</w:tblGrid>", scale, xml, flags=re.S)
+
+
 def text_of(el):
     return "".join(n.text or "" for n in el.iter(W + "t")).strip()
 
@@ -332,7 +385,8 @@ def main():
         new_rels = []
         media = {}          # ім'я у документі -> байти
         for name, docx, kids in fragments:
-            xml = strip_bookmarks(serialize_children(kids))
+            xml = fit_table_grid(fix_tables(strip_bookmarks(
+                serialize_children(kids))))
             with zipfile.ZipFile(docx) as z2:
                 try:
                     frag_rels = z2.read("word/_rels/document.xml.rels").decode("utf-8")

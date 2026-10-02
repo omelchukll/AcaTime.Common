@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="980" viewBox="20 -10 1280 980">
+<rect x="20" y="-10" width="1280" height="980" fill="#ffffff"/>
+<text x="60.0" y="56.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Копіювання при записі: копіюється лише те, у що записали</text>
+<text x="60.0" y="97.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Клонування копіює все зазвичай, але більшість даних під час операції не змінюється. Тому при клонуванні нові об'єкти</text>
+<text x="60.0" y="118.2" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">не створюються, а лише ставляться прапорці спільності, і копіювання відбувається в момент першого ж запису.</text>
+<text x="60.0" y="167.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">особина-джерело</text>
+<text x="490.0" y="167.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">клон 1</text>
+<text x="920.0" y="167.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">клон 2</text>
+<rect x="60.0" y="190.0" width="340.0" height="200.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="230.0" y="216.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">джерело</text>
+<text x="80.0" y="253.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">стан пошуку, який копіюють</text>
+<rect x="80.0" y="270.0" width="300.0" height="50.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="230.0" y="300.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">множина доступних доменів: спільна</text>
+<rect x="80.0" y="330.0" width="300.0" height="40.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="230.0" y="355.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">словник відкинутих доменів: спільний</text>
+<rect x="490.0" y="190.0" width="340.0" height="200.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="216.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">клон 1</text>
+<text x="510.0" y="253.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">у нього записали: копія вже зроблена</text>
+<rect x="510.0" y="270.0" width="300.0" height="50.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="300.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">множина доступних доменів: своя копія</text>
+<rect x="510.0" y="330.0" width="300.0" height="40.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="355.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">словник відкинутих доменів: своя копія</text>
+<rect x="920.0" y="190.0" width="340.0" height="200.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1090.0" y="216.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">клон 2</text>
+<text x="940.0" y="253.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">у нього не записали: копій немає</text>
+<rect x="940.0" y="270.0" width="300.0" height="50.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1090.0" y="300.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">множина доступних доменів: спільна</text>
+<rect x="940.0" y="330.0" width="300.0" height="40.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1090.0" y="355.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">словник відкинутих доменів: спільний</text>
+<path d="M400.0,240.0 L490.0,240.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<path d="M400.0,300.0 L920.0,300.0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#ah)"/>
+<text x="408.0" y="214.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">клонування:</text>
+<text x="408.0" y="231.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">без копій,</text>
+<text x="408.0" y="249.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">лише прапорці</text>
+<rect x="600.0" y="440.0" width="660.0" height="120.0" rx="12" ry="12" fill="#ffffff" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="930.0" y="497.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">множини доменів джерела і клона 2 -</text>
+<text x="930.0" y="515.8" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">одні й ті самі об'єкти за посиланням</text>
+<path d="M230.0,390.0 L230.0,440.0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#ah)"/>
+<path d="M1090.0,390.0 L1090.0,440.0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#ah)"/>
+<text x="620.0" y="493.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">поки хтось не записав,</text>
+<text x="620.0" y="509.2" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">копіювань немає</text>
+<rect x="380.0" y="680.0" width="500.0" height="110.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="630.0" y="741.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">один запис: копіюється лише це</text>
+<text x="380.0" y="748.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">метод-доступач бачить прапорт і копіює</text>
+<path d="M500.0,680.0 L500.0,560.0 L610.0,560.0 L610.0,390.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="920.0" y="705.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">у клоні 2 запису не було,</text>
+<text x="920.0" y="723.8" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">тому копіювання не відбулося</text>
+<text x="920.0" y="753.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">ціна помилки на цьому місці:</text>
+<text x="920.0" y="769.2" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">неправильний запис змінив би інші</text>
+<text x="920.0" y="785.5" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">особини непомітно</text>
+<text x="60.0" y="845.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">На копіювання цих двох структур припадало близько 88% усього часу клонування, найбільше на множину доменів: трекерів</text>
+<text x="60.0" y="863.8" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">кілька тисяч, а множина доменів у кожному має від сотні до кількох сотень значень. Після застосування копіювання при записі ця частка стала нульовою,</text>
+<text x="60.0" y="882.5" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">клонування скоротилося з 52,1 до 13,6 секунди на запуск, а кількість виконаних операцій зросла в 4,5 раза. Вимога дисципліни: будь-який код, який записує</text>
+<text x="60.0" y="901.2" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">в ці структури, має звертатися через метод-доступач, а не напряму.</text>
+<text x="60.0" y="915.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
+<rect x="200.0" y="900.0" width="28.0" height="28.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="236.0" y="910.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">структура особини:</text>
+<text x="236.0" y="927.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">розклад, трекери, індекси</text>
+<rect x="550.0" y="900.0" width="28.0" height="28.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="586.0" y="910.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">прапор��ць: структура ще спільна,</text>
+<text x="586.0" y="927.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">копіювати не треба</text>
+<rect x="900.0" y="900.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="936.0" y="910.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">своя копія, зроблена при записі</text>
+<defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
+</svg>
