@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="930" viewBox="20 -10 1280 930">
+<rect x="20" y="-10" width="1280" height="930" fill="#ffffff"/>
+<text x="60.0" y="56.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Індекс зайнятості: біти проти словника</text>
+<text x="60.0" y="97.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Новий шлях не замінював старий, а працював поруч із ним: обидві відповіді рахувалися,</text>
+<text x="60.0" y="118.2" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">порівнювалися, а лічильник розбіжностей зростав на кожній незгоді.</text>
+<rect x="60.0" y="130.0" width="1200.0" height="50.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="161.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">одне й те саме питання на кожну перевірку: чи зайнятий викладач у цю дату та пару</text>
+<rect x="60.0" y="200.0" width="400.0" height="60.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="260.0" y="227.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">лічильник розбіжностей:</text>
+<text x="260.0" y="245.8" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">зростає на кожній незгоді</text>
+<text x="80.0" y="305.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">перевірка</text>
+<text x="420.0" y="305.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">словник призначень</text>
+<text x="660.0" y="305.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">індекс зайнятості</text>
+<text x="80.0" y="333.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">старий шлях: пошук у словнику      новий шлях: біти</text>
+<rect x="60.0" y="350.0" width="740.0" height="10.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="80.0" y="393.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">викладач 1, пара 1</text>
+<rect x="320.0" y="370.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="420.0" y="391.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">так</text>
+<rect x="560.0" y="370.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="391.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">так</text>
+<text x="80.0" y="443.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">викладач 1, пара 2</text>
+<rect x="320.0" y="420.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="420.0" y="441.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">ні</text>
+<rect x="560.0" y="420.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="441.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">ні</text>
+<text x="80.0" y="493.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">викладач 2, пара 1</text>
+<rect x="320.0" y="470.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="420.0" y="491.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">так</text>
+<rect x="560.0" y="470.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="491.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">так</text>
+<text x="80.0" y="543.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">викладач 2, пара 2</text>
+<rect x="320.0" y="520.0" width="200.0" height="30.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="420.0" y="541.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">так</text>
+<rect x="560.0" y="520.0" width="200.0" height="30.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="541.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">ні</text>
+<text x="80.0" y="593.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">викладач 3, пара 1</text>
+<rect x="320.0" y="570.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="420.0" y="591.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">ні</text>
+<rect x="560.0" y="570.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="591.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">ні</text>
+<text x="80.0" y="643.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">викладач 3, пара 2</text>
+<rect x="320.0" y="620.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="420.0" y="641.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">так</text>
+<rect x="560.0" y="620.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="641.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">так</text>
+<text x="80.0" y="693.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">викладач 1, пара 3</text>
+<rect x="320.0" y="670.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="420.0" y="691.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">ні</text>
+<rect x="560.0" y="670.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="691.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">ні</text>
+<text x="80.0" y="743.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">викладач 4, пара 1</text>
+<rect x="320.0" y="720.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="420.0" y="741.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">так</text>
+<rect x="560.0" y="720.0" width="200.0" height="30.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="660.0" y="741.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">так</text>
+<rect x="840.0" y="200.0" width="420.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="1"/>
+<text x="1050.0" y="227.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">обидва рахуються одночасно,</text>
+<text x="1050.0" y="244.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">тому перевірка справжня, а не самооцінка</text>
+<rect x="840.0" y="300.0" width="420.0" height="150.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="1"/>
+<text x="860.0" y="328.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">індекс: бітовий масив</text>
+<text x="860.0" y="358.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">1 = зайнято, 0 = вільно;</text>
+<text x="860.0" y="374.2" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">копіюється разом з особиною</text>
+<rect x="860.0" y="410.0" width="40.0" height="40.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="880.0" y="436.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">1</text>
+<rect x="910.0" y="410.0" width="40.0" height="40.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="930.0" y="436.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">1</text>
+<rect x="960.0" y="410.0" width="40.0" height="40.0" rx="12" ry="12" fill="#ffffff" stroke="#1e1e1e" stroke-width="2"/>
+<text x="980.0" y="436.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">0</text>
+<rect x="1010.0" y="410.0" width="40.0" height="40.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1030.0" y="436.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">1</text>
+<rect x="1060.0" y="410.0" width="40.0" height="40.0" rx="12" ry="12" fill="#ffffff" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1080.0" y="436.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">0</text>
+<rect x="1110.0" y="410.0" width="40.0" height="40.0" rx="12" ry="12" fill="#ffffff" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1130.0" y="436.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">0</text>
+<rect x="1160.0" y="410.0" width="40.0" height="40.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1180.0" y="436.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">1</text>
+<rect x="1210.0" y="410.0" width="40.0" height="40.0" rx="12" ry="12" fill="#ffffff" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1230.0" y="436.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">0</text>
+<rect x="840.0" y="500.0" width="420.0" height="120.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1050.0" y="533.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">70-75% перевірок у частині запусків:</text>
+<text x="1050.0" y="549.2" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">коди розміщення перевизначалися,</text>
+<text x="1050.0" y="565.5" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">а старі не скидалися, тож індекс</text>
+<text x="1050.0" y="581.8" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">посилався на позиції, що не відповідали</text>
+<text x="1050.0" y="598.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">жодному заняттю</text>
+<path d="M760.0,535.0 L840.0,535.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<rect x="840.0" y="640.0" width="420.0" height="110.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="860.0" y="667.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">чому для груп лічильники, а не біти</text>
+<text x="860.0" y="698.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">підгрупи однієї групи можуть легально</text>
+<text x="860.0" y="714.2" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">зайняти той самий часовий проміжок:</text>
+<text x="860.0" y="730.5" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">спільний біт зтирав би присутність</text>
+<text x="860.0" y="746.8" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">другого заняття</text>
+<text x="60.0" y="795.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Понад 14 млн порівнянь за всі перевірені запуски. У більшості запусків розбіжностей немає взагалі</text>
+<text x="60.0" y="813.8" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">або їх одиниці на сотні тисяч, що відповідає випадковому зміщенню лічильника на стиках розміщення. Після виправлення показник</text>
+<text x="60.0" y="832.5" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">нульових розбіжностей став сталим; залишився рідкісний випадок втрати одного біта, зафіксований як відкрите питання.</text>
+<text x="60.0" y="865.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
+<rect x="200.0" y="850.0" width="28.0" height="28.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="236.0" y="860.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">відповіді збіглися</text>
+<rect x="460.0" y="850.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="496.0" y="860.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">лічильник розбіжностей</text>
+<text x="496.0" y="877.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">збільшився</text>
+<rect x="720.0" y="850.0" width="28.0" height="28.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="756.0" y="860.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">біт = 1</text>
+<text x="756.0" y="877.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">місце зайняте</text>
+<rect x="980.0" y="850.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffffff" stroke="#1e1e1e" stroke-width="2"/>
+<text x="1016.0" y="860.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">біт = 0</text>
+<text x="1016.0" y="877.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">місце вільне</text>
+<defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
+</svg>
