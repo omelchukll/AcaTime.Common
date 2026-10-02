@@ -1,0 +1,4 @@
+run,default_score,best_genetic_score,delta,percent,duration_seconds,exit_code
+1,192170,,,,100,0
+2,179900,180000,100,0.0556,140,0
+3,154870,,,,91,0
