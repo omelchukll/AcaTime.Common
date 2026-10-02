@@ -314,6 +314,26 @@ def verify(base_kids, fragments, merged):
     for name, _, kids in fragments:
         added = [t for t in (text_of(k) for k in kids) if t and t not in base_txt]
         print(f"абзаців {name} додано: {len(added)}")
+
+    # Перевірки, що ловлять саме ті помилки, які траплялися:
+    # злипання абзаців, сирий markdown і неінтерпретовані дужки.
+    checks = [
+        ("злиті абзаци (>2500 символів)",
+         lambda t: len(t) > 2500),
+        ("сирий markdown (### або |---)",
+         lambda t: "###" in t or "|---" in t),
+        ("неінтерпретовані дужки [ або ]",
+         lambda t: re.search(r"(^|[\s ])[\[\]]($|[\s ])", t) is not None),
+    ]
+    for label, pred in checks:
+        bad = [t[:70] for t in merged_txt if pred(t)]
+        if bad:
+            ok = False
+            print(f"   ПОМИЛКА — {label}: {len(bad)}")
+            for t in bad[:2]:
+                print(f"      {t}")
+        else:
+            print(f"   ок — {label}: 0")
     return ok
 
 
