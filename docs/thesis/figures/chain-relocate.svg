@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1340" height="1334" viewBox="20 -10 1340 1334">
+<rect x="20" y="-10" width="1340" height="1334" fill="#ffffff"/>
+<text x="60.0" y="56.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Операція chain-relocate: витіснення двох серій</text>
+<text x="60.0" y="97.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Крок 1 — серія A на випадковий валідний домен. Крок 2 — серія B у домен, який звільнила A.</text>
+<rect x="60.0" y="130.0" width="580.0" height="310.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="1"/>
+<text x="205.0" y="170.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">01.09</text>
+<text x="325.0" y="170.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">02.09</text>
+<text x="445.0" y="170.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">03.09</text>
+<text x="565.0" y="170.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">04.09</text>
+<text x="115.0" y="215.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">пара 1</text>
+<text x="115.0" y="285.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">пара 2</text>
+<text x="115.0" y="355.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">пара 3</text>
+<rect x="150.0" y="180.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="270.0" y="180.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="150.0" y="250.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="510.0" y="250.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="390.0" y="320.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="510.0" y="320.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="270.0" y="250.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="325.0" y="287.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">A</text>
+<rect x="390.0" y="250.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="445.0" y="287.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">A</text>
+<rect x="390.0" y="180.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="445.0" y="217.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">B</text>
+<rect x="510.0" y="180.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="565.0" y="217.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">B</text>
+<rect x="150.0" y="320.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="205.0" y="357.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">C</text>
+<rect x="270.0" y="320.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="325.0" y="357.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">C</text>
+<text x="350.0" y="407.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Хромосома до операції</text>
+<text x="700.0" y="249.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">1. Початковий стан</text>
+<text x="700.0" y="270.2" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Серія A обрана випадково зі списку серій.</text>
+<text x="700.0" y="291.5" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Серія B — кандидат на друге перенесення: вона</text>
+<text x="700.0" y="312.8" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">має спільного викладача або спільну групу з A.</text>
+<text x="700.0" y="334.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Решта комірок належать іншим серіям і не зачіпаються.</text>
+<rect x="60.0" y="480.0" width="580.0" height="310.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="1"/>
+<text x="205.0" y="520.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">01.09</text>
+<text x="325.0" y="520.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">02.09</text>
+<text x="445.0" y="520.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">03.09</text>
+<text x="565.0" y="520.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">04.09</text>
+<text x="115.0" y="565.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">пара 1</text>
+<text x="115.0" y="635.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">пара 2</text>
+<text x="115.0" y="705.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">пара 3</text>
+<rect x="150.0" y="530.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="270.0" y="530.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="150.0" y="600.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="510.0" y="600.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="390.0" y="530.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="445.0" y="567.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">B</text>
+<rect x="510.0" y="530.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="565.0" y="567.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">B</text>
+<rect x="150.0" y="670.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="205.0" y="707.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">C</text>
+<rect x="270.0" y="670.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="325.0" y="707.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">C</text>
+<rect x="390.0" y="670.0" width="110.0" height="60.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="445.0" y="707.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">A</text>
+<rect x="510.0" y="670.0" width="110.0" height="60.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="565.0" y="707.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">A</text>
+<rect x="270.0" y="600.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<rect x="390.0" y="600.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="350.0" y="757.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Після кроку 1: A на новому місці</text>
+<text x="700.0" y="610.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">2. Крок 1: A на випадковий валідний домен</text>
+<text x="700.0" y="631.2" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Домен обирається довільно серед вільних, які</text>
+<text x="700.0" y="652.5" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">проходять перевірку жорстких умов. Два домени,</text>
+<text x="700.0" y="673.8" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">які займала A, звільняються — вони позначені пунктиром.</text>
+<rect x="60.0" y="830.0" width="580.0" height="310.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="1"/>
+<text x="205.0" y="870.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">01.09</text>
+<text x="325.0" y="870.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">02.09</text>
+<text x="445.0" y="870.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">03.09</text>
+<text x="565.0" y="870.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">04.09</text>
+<text x="115.0" y="915.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">пара 1</text>
+<text x="115.0" y="985.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">пара 2</text>
+<text x="115.0" y="1055.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">пара 3</text>
+<rect x="150.0" y="880.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="270.0" y="880.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="150.0" y="950.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="510.0" y="950.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<rect x="150.0" y="1020.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="205.0" y="1057.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">C</text>
+<rect x="270.0" y="1020.0" width="110.0" height="60.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="325.0" y="1057.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">C</text>
+<rect x="390.0" y="1020.0" width="110.0" height="60.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="445.0" y="1057.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">A</text>
+<rect x="510.0" y="1020.0" width="110.0" height="60.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="565.0" y="1057.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">A</text>
+<rect x="270.0" y="950.0" width="110.0" height="60.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="325.0" y="987.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">B</text>
+<rect x="390.0" y="950.0" width="110.0" height="60.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="445.0" y="987.0" font-size="18" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">B</text>
+<rect x="390.0" y="880.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<rect x="510.0" y="880.0" width="110.0" height="60.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="350.0" y="1107.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Після кроку 2: B зайняла місце A</text>
+<text x="700.0" y="960.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">3. Крок 2: B саме у звільнений домен</text>
+<text x="700.0" y="981.2" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">B переноситься не у випадковий домен, а туди, де</text>
+<text x="700.0" y="1002.5" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">звільнила A. Місце гарантовано вільне, тому другий</text>
+<text x="700.0" y="1023.8" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">крок припустимий за жорсткими умовами майже завжди.</text>
+<path d="M350.0,440.0 L350.0,480.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="380.0" y="464.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">крок 1</text>
+<path d="M350.0,790.0 L350.0,830.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
+<text x="380.0" y="814.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">крок 2</text>
+<text x="60.0" y="1195.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
+<rect x="200.0" y="1180.0" width="28.0" height="28.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="236.0" y="1190.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">початкове розміщення</text>
+<text x="236.0" y="1207.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">серії</text>
+<rect x="480.0" y="1180.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="516.0" y="1190.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">нове розміщення</text>
+<text x="516.0" y="1207.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">після кроку</text>
+<rect x="760.0" y="1180.0" width="28.0" height="28.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2"/>
+<text x="796.0" y="1190.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">вільний домен</text>
+<rect x="1040.0" y="1180.0" width="28.0" height="28.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="1076.0" y="1190.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">звільнений домен</text>
+<text x="1076.0" y="1207.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">(пунктир)</text>
+<text x="60.0" y="1245.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Операція виконується на клоні: дві незалежні спроби, бюджет часу — 600 мс.</text>
+<text x="60.0" y="1263.8" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Приймається лише повний розклад із вищою оцінкою. Напрямний варіант (перебір серій</text>
+<text x="60.0" y="1282.5" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">із найкращим підсумком) відхилено: суцільний перебір пошкоджував стан движка оцінювання.</text>
+<defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
+</svg>
