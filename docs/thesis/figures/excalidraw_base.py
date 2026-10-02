@@ -458,6 +458,17 @@ def validate(doc, containers=None, quiet=False):
     off_grid = [e["id"] for e in els
                 if e["type"] == "rectangle" and (e["x"] % 10 or e["y"] % 10)]
 
+    # 7. надто довгі рядки. Excalidraw не переносить напис сам, тож рядок
+    #    довший за свою рамку просто виходить за полотно (у SVG видно одразу).
+    long_lines = []
+    for e in els:
+        if e["type"] != "text":
+            continue
+        limit = e["width"] / (e.get("fontSize", 16) * 0.52)
+        for line in (e.get("text") or "").split("\n"):
+            if len(line) > limit:
+                long_lines.append((e["id"], len(line), round(limit)))
+
     if duplicates:
         errors.append(f"дублікати id: {len(duplicates)}")
     if missing:
@@ -474,7 +485,8 @@ def validate(doc, containers=None, quiet=False):
         errors.append(f"інший roughness: {len(wrong_rough)}")
     for key, value in (("накладання написів", text_overlaps),
                        ("стрілки крізь фігури", crossing),
-                       ("координати не кратні 10", off_grid)):
+                       ("координати не кратні 10", off_grid),
+                       ("рядки довші за рамку", long_lines)):
         if value:
             warnings.append(f"{key}: {len(value)}")
 
@@ -493,11 +505,12 @@ def validate(doc, containers=None, quiet=False):
         "дублікатів id": len(duplicates),
         "елементів без полів": len(missing),
         "координат не кратні 10": len(off_grid),
+        "рядків довших за рамку": len(long_lines),
         "полотно": f"{w:.0f}x{h:.0f} (відношення {w / h:.2f})",
         "помилки": errors,
         "попередження": warnings,
         "деталі помилок": (overlaps[:5] + dangling[:5] + crossing[:5]
-                      + text_overlaps[:5]),
+                      + text_overlaps[:5] + long_lines[:5]),
     }
 
     if not quiet:

@@ -1206,12 +1206,12 @@
       "lineHeight": 1.25
     },
     {
-      "id": "9c9d722b35617f83",
+      "id": "8ced811451789058",
       "type": "text",
       "x": 60,
       "y": 710,
       "width": 1200,
-      "height": 20,
+      "height": 40,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -1223,7 +1223,7 @@
       "groupIds": [],
       "frameId": null,
       "roundness": null,
-      "seed": 201236257,
+      "seed": 22454248,
       "version": 1,
       "versionNonce": 216648618,
       "isDeleted": false,
@@ -1233,8 +1233,8 @@
       "locked": false,
       "fontSize": 16,
       "fontFamily": 5,
-      "text": "Прийняте розбиття перевіряється ще двома шарами: дванадцятьма пробними мутаціями, а потім звіркою з повним перерахунком під час пошуку (рис. 3.3).",
-      "originalText": "Прийняте розбиття перевіряється ще двома шарами: дванадцятьма пробними мутаціями, а потім звіркою з повним перерахунком під час пошуку (рис. 3.3).",
+      "text": "Прийняте розбиття перевіряється ще двома шарами: дванадцятьма пробними мутаціями,\nа потім звіркою з повним перерахунком під час пошуку (рис. 3.3).",
+      "originalText": "Прийняте розбиття перевіряється ще двома шарами: дванадцятьма пробними мутаціями,\nа потім звіркою з повним перерахунком під час пошуку (рис. 3.3).",
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
@@ -1242,10 +1242,10 @@
       "lineHeight": 1.25
     },
     {
-      "id": "90f877bf21ec7945",
+      "id": "3950067ee67faab5",
       "type": "text",
       "x": 60,
-      "y": 770,
+      "y": 800,
       "width": 140,
       "height": 18,
       "angle": 0,
@@ -1259,7 +1259,7 @@
       "groupIds": [],
       "frameId": null,
       "roundness": null,
-      "seed": 220254067,
+      "seed": 230499947,
       "version": 1,
       "versionNonce": 7940861,
       "isDeleted": false,
@@ -1278,10 +1278,10 @@
       "lineHeight": 1.25
     },
     {
-      "id": "19459ba57af2fd5c",
+      "id": "67823164728d4816",
       "type": "rectangle",
       "x": 200,
-      "y": 770,
+      "y": 800,
       "width": 28,
       "height": 28,
       "angle": 0,
@@ -1297,7 +1297,7 @@
       "roundness": {
         "type": 3
       },
-      "seed": 257463043,
+      "seed": 261335506,
       "version": 1,
       "versionNonce": 216576992,
       "isDeleted": false,
@@ -1307,10 +1307,10 @@
       "locked": false
     },
     {
-      "id": "47276ead67378bcd",
+      "id": "babecb386faa9b2b",
       "type": "text",
       "x": 236,
-      "y": 766,
+      "y": 796,
       "width": 304,
       "height": 34,
       "angle": 0,
@@ -1324,7 +1324,7 @@
       "groupIds": [],
       "frameId": null,
       "roundness": null,
-      "seed": 54472437,
+      "seed": 209322263,
       "version": 1,
       "versionNonce": 247370314,
       "isDeleted": false,
@@ -1343,10 +1343,10 @@
       "lineHeight": 1.25
     },
     {
-      "id": "de0e9432de2e34a9",
+      "id": "aeeb173a13208b4c",
       "type": "rectangle",
       "x": 550,
-      "y": 770,
+      "y": 800,
       "width": 28,
       "height": 28,
       "angle": 0,
@@ -1362,7 +1362,7 @@
       "roundness": {
         "type": 3
       },
-      "seed": 12080390,
+      "seed": 159395759,
       "version": 1,
       "versionNonce": 80020358,
       "isDeleted": false,
@@ -1372,10 +1372,10 @@
       "locked": false
     },
     {
-      "id": "824d97b918614553",
+      "id": "5553adaa25bd867c",
       "type": "text",
       "x": 586,
-      "y": 766,
+      "y": 796,
       "width": 304,
       "height": 34,
       "angle": 0,
@@ -1389,7 +1389,7 @@
       "groupIds": [],
       "frameId": null,
       "roundness": null,
-      "seed": 64570956,
+      "seed": 243009379,
       "version": 1,
       "versionNonce": 113194523,
       "isDeleted": false,
@@ -1408,10 +1408,10 @@
       "lineHeight": 1.25
     },
     {
-      "id": "3f411a864bb59541",
+      "id": "b0ae9b6885465d42",
       "type": "rectangle",
       "x": 900,
-      "y": 770,
+      "y": 800,
       "width": 28,
       "height": 28,
       "angle": 0,
@@ -1427,7 +1427,7 @@
       "roundness": {
         "type": 3
       },
-      "seed": 190588061,
+      "seed": 75912261,
       "version": 1,
       "versionNonce": 108762919,
       "isDeleted": false,
@@ -1437,10 +1437,10 @@
       "locked": false
     },
     {
-      "id": "a865d1e0a8d7a848",
+      "id": "925c550c85b7a6f0",
       "type": "text",
       "x": 936,
-      "y": 766,
+      "y": 796,
       "width": 304,
       "height": 34,
       "angle": 0,
@@ -1454,7 +1454,7 @@
       "groupIds": [],
       "frameId": null,
       "roundness": null,
-      "seed": 128877564,
+      "seed": 250667539,
       "version": 1,
       "versionNonce": 120753866,
       "isDeleted": false,

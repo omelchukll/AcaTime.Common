@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="850" viewBox="20 -10 1280 850">
-<rect x="20" y="-10" width="1280" height="850" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="880" viewBox="20 -10 1280 880">
+<rect x="20" y="-10" width="1280" height="880" fill="#ffffff"/>
 <text x="60.0" y="56.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Сім'я розбиття, що перевіряється</text>
 <text x="60.0" y="97.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Перший шар перевірки: правило активується лише тоді, коли для якогось розбиття сума клітинок дорівнює повному перерахунку.</text>
 <rect x="60.0" y="140.0" width="420.0" height="380.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="1"/>
@@ -44,16 +44,17 @@
 <text x="940.0" y="483.0" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">коректно, просто повільніше: правило</text>
 <text x="940.0" y="499.2" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">позначається як таке, що не декомпонується,</text>
 <text x="940.0" y="515.5" font-size="13" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">і більше не повертається до дешевої оцінки</text>
-<text x="60.0" y="726.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Прийняте розбиття перевіряється ще двома шарами: дванадцятьма пробними мутаціями, а потім звіркою з повним перерахунком під час пошуку (рис. 3.3).</text>
-<text x="60.0" y="785.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
-<rect x="200.0" y="770.0" width="28.0" height="28.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
-<text x="236.0" y="780.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">варіант розбиття</text>
-<text x="236.0" y="797.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">сімейства</text>
-<rect x="550.0" y="770.0" width="28.0" height="28.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
-<text x="586.0" y="780.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">повернення до</text>
-<text x="586.0" y="797.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">наступного варіанта</text>
-<rect x="900.0" y="770.0" width="28.0" height="28.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
-<text x="936.0" y="780.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">прийняте розбиття:</text>
-<text x="936.0" y="797.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">дешева оцінка активна</text>
+<text x="60.0" y="726.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Прийняте розбиття перевіряється ще двома шарами: дванадцятьма пробними мутаціями,</text>
+<text x="60.0" y="746.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">а потім звіркою з повним перерахунком під час пошуку (рис. 3.3).</text>
+<text x="60.0" y="815.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
+<rect x="200.0" y="800.0" width="28.0" height="28.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="236.0" y="810.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">варіант розбиття</text>
+<text x="236.0" y="827.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">сімейства</text>
+<rect x="550.0" y="800.0" width="28.0" height="28.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="586.0" y="810.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">повернення до</text>
+<text x="586.0" y="827.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">наступного варіанта</text>
+<rect x="900.0" y="800.0" width="28.0" height="28.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="936.0" y="810.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">прийняте розбиття:</text>
+<text x="936.0" y="827.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">дешева оцінка активна</text>
 <defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
 </svg>

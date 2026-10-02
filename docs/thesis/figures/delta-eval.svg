@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="880" viewBox="20 -10 1280 880">
-<rect x="20" y="-10" width="1280" height="880" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="910" viewBox="20 -10 1280 910">
+<rect x="20" y="-10" width="1280" height="910" fill="#ffffff"/>
 <text x="60.0" y="56.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Дельта-оцінка: перераховується лише змінена клітинка</text>
 <text x="60.0" y="97.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Оцінювання кандидатів було вузьким місцем пошуку; прискорене оцінювання рахує ту саму хромосому, але лише по клітинках, які змінилися.</text>
 <rect x="60.0" y="140.0" width="520.0" height="330.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="1"/>
@@ -48,23 +48,26 @@
 <rect x="1020.0" y="500.0" width="240.0" height="80.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
 <text x="1140.0" y="546.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">Σ внесків усіх клітинок</text>
 <path d="M1140.0,580.0 L1140.0,670.0 L340.0,670.0 L340.0,630.0" fill="none" stroke="#1e1e1e" stroke-width="2" marker-end="url(#ah)"/>
-<text x="660.0" y="644.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">збігається з повним перерахунком: перевіряється на третьому шарі (рис. 3.3)</text>
+<text x="660.0" y="634.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">збігається з повним перерахунком:</text>
+<text x="660.0" y="651.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">перевіряється на третьому шарі (рис. 3.3)</text>
 <rect x="60.0" y="500.0" width="560.0" height="130.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
 <text x="90.0" y="542.0" font-size="22" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Σ = повний_розрахунок</text>
 <text x="90.0" y="575.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">підсумок, який повертається алгоритму, береться</text>
 <text x="90.0" y="593.8" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">із повного перерахунку тим самим кодом,</text>
 <text x="90.0" y="612.5" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">що й до впровадження оптимізації</text>
-<text x="60.0" y="716.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Дешева оцінка не видає підсумкового значення цільової функції: вона застосовується лише там, де важливий порядок кандидатів, а не абсолютне значення.</text>
-<text x="60.0" y="756.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Виміряно: дельта 0,065-1,19 мс проти 0,48-12,07 мс повного перерахунку, середнє прискорення 9,2 рази (сезон 13) та 10,1 рази (сезон 3); вартість однієї клітинки 3,4-34 мкс.</text>
-<text x="60.0" y="815.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
-<rect x="200.0" y="800.0" width="28.0" height="28.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
-<text x="236.0" y="810.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">внесок клітинки</text>
-<text x="236.0" y="827.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">і підсумок</text>
-<rect x="550.0" y="800.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
-<text x="586.0" y="810.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">змінений слот,</text>
-<text x="586.0" y="827.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">внесок якого змінився</text>
-<rect x="900.0" y="800.0" width="28.0" height="28.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
-<text x="936.0" y="810.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">зріз сезону за однією</text>
-<text x="936.0" y="827.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">одиницею «володілець, дата»</text>
+<text x="60.0" y="716.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Дешева оцінка не видає підсумкового значення цільової функції: вона застосовується лише там,</text>
+<text x="60.0" y="736.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">де важливий порядок кандидатів, а не абсолютне значення.</text>
+<text x="60.0" y="766.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Виміряно: дельта 0,065-1,19 мс проти 0,48-12,07 мс повного перерахунку, середнє прискорення</text>
+<text x="60.0" y="786.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">9,2 рази (сезон 13) та 10,1 рази (сезон 3); вартість однієї клітинки 3,4-34 мкс.</text>
+<text x="60.0" y="845.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
+<rect x="200.0" y="830.0" width="28.0" height="28.0" rx="12" ry="12" fill="#b2f2bb" stroke="#1e1e1e" stroke-width="2"/>
+<text x="236.0" y="840.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">внесок клітинки</text>
+<text x="236.0" y="857.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">і підсумок</text>
+<rect x="550.0" y="830.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="586.0" y="840.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">змінений слот,</text>
+<text x="586.0" y="857.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">внесок якого змінився</text>
+<rect x="900.0" y="830.0" width="28.0" height="28.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="936.0" y="840.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">зріз сезону за однією</text>
+<text x="936.0" y="857.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">одиницею «володілець, дата»</text>
 <defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
 </svg>

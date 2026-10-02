@@ -1,7 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="910" viewBox="0 -10 1300 910">
-<rect x="0" y="-10" width="1300" height="910" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="950" viewBox="0 -10 1300 950">
+<rect x="0" y="-10" width="1300" height="950" fill="#ffffff"/>
 <text x="60.0" y="56.0" font-size="26" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Три шари верифікації правила оцінювання</text>
-<text x="60.0" y="97.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Припущення, що перевірилося один раз, може виявитися хибним пізніше: тому перевірка влаштована шарами, а наступний шар дорожчий за попередній.</text>
+<text x="60.0" y="97.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Припущення, що перевірилося один раз, може виявитися хибним пізніше: тому перевірка</text>
+<text x="60.0" y="118.2" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">влаштована шарами, а кожен наступний шар дорожчий за попередній.</text>
 <rect x="60.0" y="580.0" width="360.0" height="130.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
 <text x="80.0" y="607.0" font-size="17" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">1. Статична перевірка при активації</text>
 <text x="80.0" y="644.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">перебір сімейств розбиття (рис. 3.2);</text>
@@ -27,15 +28,17 @@
 <text x="1080.0" y="210.5" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="middle">правило вимикається назавжди</text>
 <path d="M100.0,580.0 L40.0,580.0 L40.0,250.0 L900.0,250.0 L900.0,310.0" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6" marker-end="url(#ah)"/>
 <text x="60.0" y="241.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">спроба відновити стан</text>
-<text x="60.0" y="766.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Відновлення саме по собі є запобіжником, а не виправленням: воно спрацювало 1511 разів, але значна частина випадків все одно потребувала повного перерахунку.</text>
-<text x="60.0" y="806.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Належного ефекту дав лише комплексний виправлення: після усунення причини (коди розміщення, рис. 3.4) остаточних втрат не зафіксовано, а вартість повних перерахунків упала з 42,4 с до 0,03 с на запуск.</text>
-<text x="60.0" y="845.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
-<rect x="200.0" y="830.0" width="28.0" height="28.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
-<text x="236.0" y="840.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">шар перевірки</text>
-<rect x="550.0" y="830.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
-<text x="586.0" y="840.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">виявлено розбіжність:</text>
-<text x="586.0" y="857.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">повернення до повного перерахунку</text>
-<rect x="900.0" y="830.0" width="28.0" height="28.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
-<text x="936.0" y="840.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">спроба відновити стан (пунктир)</text>
+<text x="60.0" y="766.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Відновлення саме по собі є запобіжником, а не виправленням: воно спрацювало 1511 разів,</text>
+<text x="60.0" y="786.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">але значна частина випадків все одно потребувала повного перерахунку.</text>
+<text x="60.0" y="816.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Належного ефекту дав лише комплексний виправлення: після усунення причини (коди розміщення, рис. 3.4)</text>
+<text x="60.0" y="836.0" font-size="16" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">остаточних втрат не зафіксовано, а вартість повних перерахунків упала з 42,4 с до 0,03 с на запуск.</text>
+<text x="60.0" y="885.0" font-size="15" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">Позначення:</text>
+<rect x="200.0" y="870.0" width="28.0" height="28.0" rx="12" ry="12" fill="#e9ecef" stroke="#1e1e1e" stroke-width="2"/>
+<text x="236.0" y="880.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">шар перевірки</text>
+<rect x="550.0" y="870.0" width="28.0" height="28.0" rx="12" ry="12" fill="#ffc9c9" stroke="#1e1e1e" stroke-width="2"/>
+<text x="586.0" y="880.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">виявлено розбіжність:</text>
+<text x="586.0" y="897.5" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">повернення до повного перерахунку</text>
+<rect x="900.0" y="870.0" width="28.0" height="28.0" rx="12" ry="12" fill="none" stroke="#1e1e1e" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="936.0" y="880.0" font-size="14" font-family="'Excalifont','Comic Sans MS','Segoe Print',cursive" fill="#1e1e1e" text-anchor="start">спроба відновити стан (пунктир)</text>
 <defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto-start-reverse"><path d="M0,0 L10,4 L0,8 z" fill="#1e1e1e"/></marker></defs>
 </svg>
