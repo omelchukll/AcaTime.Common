@@ -72,6 +72,9 @@ benchmark-results/*
 ## Джерело дисертації: .docx не відстежується, Markdown-baseline у docs/thesis/ є
 ## відстежуваним знімком. Щоб уникнути binary churn при кожному збереженні у Word.
 дослідж.docx
+docs/thesis/основа.docx
+docs/thesis/*.docx
+!docs/thesis/reference.docx
 ~$*.docx
 ## rig: згенеровані бенчмарк-артефакти
 native/flat-index-rig/data/
