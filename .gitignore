@@ -84,3 +84,13 @@ native/flat-index-rig/cs-twin/obj/
 
 ## Python: кеш байткод генераторів схем
 __pycache__/
+docs/thesis/figures/png/
+
+## ITC2019 benchmark: build outputs and regenerable derived data
+itc2019-benchmark/runner/bin/
+itc2019-benchmark/runner/obj/
+itc2019-benchmark/out/*/api-scheduledata.json
+itc2019-benchmark/out/*/run-*.json
+itc2019-benchmark/out/*.xml
+itc2019-benchmark/out/*/meta.json
+itc2019-benchmark/out/*/out/

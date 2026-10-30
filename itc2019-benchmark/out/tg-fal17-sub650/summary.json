@@ -1,0 +1,66 @@
+{
+ "instance": "tg-fal17-sub650",
+ "classes": 650,
+ "meetings_total": 747,
+ "rooms": 23,
+ "roomless": 14,
+ "time_candidates": 12102,
+ "distinct_starts": [
+  114,
+  125,
+  136,
+  147,
+  156,
+  164,
+  168,
+  179,
+  190,
+  201
+ ],
+ "weights": {
+  "time": 2,
+  "room": 1,
+  "distribution": 20,
+  "student": 0
+ },
+ "distributions_by": [
+  [
+   "DifferentDayssoft",
+   12
+  ],
+  [
+   "NotOverlapHARD",
+   1
+  ],
+  [
+   "SameAttendeessoft",
+   3
+  ],
+  [
+   "SameAttendeesHARD",
+   50
+  ],
+  [
+   "SameDayssoft",
+   14
+  ],
+  [
+   "SameDaysHARD",
+   14
+  ],
+  [
+   "SameTimeHARD",
+   14
+  ],
+  [
+   "WorkDaysoft",
+   12
+  ]
+ ],
+ "pairs": {
+  "soft": 17035,
+  "hard": 76242
+ },
+ "unknown_soft_est_types": [],
+ "students": 0
+}

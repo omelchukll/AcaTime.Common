@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<solution name="tg-fal17-sub40" runtime="0.1" cores="1" technique="AcaTime DFS" author="AcaTime benchmark">
+  <class id="1" days="1000000" start="164" weeks="00001000000000" room="4"/>
+  <class id="2" days="1000000" start="190" weeks="00000111011001"/>
+  <class id="3" days="1000000" start="164" weeks="00010000100110"/>
+  <class id="4" days="1000000" start="136" weeks="10000000000000" room="2"/>
+  <class id="5" days="1000000" start="125" weeks="00100000000000" room="1"/>
+  <class id="6" days="0100000" start="114" weeks="00100000000000" room="1"/>
+  <class id="7" days="1000000" start="136" weeks="00001000000000" room="1"/>
+  <class id="8" days="0100000" start="136" weeks="00001000000000" room="1"/>
+  <class id="9" days="0100000" start="136" weeks="00000010000000" room="2"/>
+  <class id="10" days="1000000" start="125" weeks="00000010000000" room="1"/>
+  <class id="11" days="0010000" start="125" weeks="00000001000000" room="1"/>
+  <class id="12" days="1000000" start="114" weeks="00000000100000" room="1"/>
+  <class id="13" days="1000000" start="179" weeks="00000000010000" room="1"/>
+  <class id="14" days="1000000" start="147" weeks="00000000001000" room="1"/>
+  <class id="15" days="1000000" start="136" weeks="00000000000010" room="1"/>
+  <class id="16" days="0100000" start="125" weeks="00000000000010" room="1"/>
+  <class id="17" days="1000000" start="114" weeks="00000000000001" room="1"/>
+  <class id="18" days="1000000" start="125" weeks="10000000000000" room="3"/>
+  <class id="19" days="1000000" start="125" weeks="00100000000000" room="3"/>
+  <class id="20" days="0100000" start="179" weeks="00100000000000" room="3"/>
+  <class id="21" days="1000000" start="114" weeks="00010000000000" room="3"/>
+  <class id="22" days="1000000" start="136" weeks="00001000000000" room="3"/>
+  <class id="23" days="1000000" start="125" weeks="00000010000000" room="3"/>
+  <class id="24" days="0100000" start="147" weeks="00000010000000" room="3"/>
+  <class id="25" days="1000000" start="125" weeks="00000000000010" room="3"/>
+  <class id="26" days="1000000" start="114" weeks="00000000100000" room="3"/>
+  <class id="27" days="1000000" start="114" weeks="00000000010000" room="3"/>
+  <class id="28" days="1000000" start="179" weeks="00000000001000" room="3"/>
+  <class id="29" days="1000000" start="179" weeks="00000000000100" room="3"/>
+  <class id="30" days="0100000" start="168" weeks="00000000000010" room="3"/>
+  <class id="31" days="1000000" start="125" weeks="00000000000001" room="3"/>
+  <class id="32" days="1000000" start="125" weeks="10000000000000" room="1"/>
+  <class id="33" days="0001000" start="125" weeks="01000000000000" room="1"/>
+  <class id="34" days="0001000" start="136" weeks="00100000000000" room="1"/>
+  <class id="35" days="0001000" start="114" weeks="00010000000000" room="1"/>
+  <class id="36" days="0001000" start="114" weeks="00001000000000" room="1"/>
+  <class id="37" days="0100000" start="147" weeks="00000010000000" room="1"/>
+  <class id="38" days="0001000" start="147" weeks="00000010000000" room="1"/>
+  <class id="39" days="0001000" start="125" weeks="00000001000000" room="1"/>
+  <class id="617" days="0100000" start="190" weeks="00000010000000" room="4"/>
+</solution>

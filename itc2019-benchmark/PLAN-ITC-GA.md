@@ -1,0 +1,272 @@
+# PLAN: making the AcaTime GA competitive on ITC2019 (without touching AcaTime behaviour)
+
+Status date: 2026-10-30. This document is the working brief for the next phase:
+the user will assign ITC-improvement tasks; this records the plan, constraints,
+evidence and acceptance criteria so nothing is lost between sessions.
+
+---
+
+## 0. Hard invariant (non-negotiable)
+
+The AcaTime GA (real university scheduling) must behave EXACTLY as today.
+
+- The series operators (`PopulationChainRelocate`, short/long-series mutations,
+  swaps, destroy-repair, hotspot), their order, defaults and RNG consumption
+  are NOT changed.
+- All ITC work is additive and opt-in: new adapters/operators behind parameters
+  with off-by-default semantics; `ExtraItcOperators=0` keeps the original
+  `% 9` cycle; `SeedSchedule=null` keeps the original DFS start.
+- Any refactor is a pure extraction first, proven by a regression run:
+  the same season through the generator before/after, same config/seeds,
+  identical schedules/scores (deterministic) or statistically identical
+  (randomised).
+- Changes to legacy operator behaviour (e.g. the known in-place destructive
+  accumulation bug) are a SEPARATE, explicitly measured change — not bundled.
+
+**Answer to "will ITC work improve AcaTime?":** No, by design. ITC improvements
+live in ITC adapters/operators and will neither improve nor degrade AcaTime.
+Any generic improvement (e.g. cheaper clones) is back-ported only deliberately,
+as its own change, with its own AcaTime benchmark evidence.
+
+---
+
+## 1. Current certified state (what exists today)
+
+### ITC pipeline (independent of the GA)
+Feasibility + optimisation layer in `itc2019-benchmark/tools/`:
+`localsearch.py` (hard-feasible min-conflicts) -> `solve.py`/`roomsearch.py`
+(rooms) -> `opt711`/`targeted.py` (cost) -> `score.py` (official referee).
+
+- tg-fal17 (reduced): **7,800 official**, fully feasible, ITC-canonical XML
+  (`out/tg-fal17/solution-targeted.xml`).
+  Components: time 2,732 (x2), room 436, dist 95 (x20).
+- Baseline ladder: feasibility seed 22,267 -> optimizer 11,450 -> targeted LNS
+  9,041 -> 7,938 -> **7,800**.
+- Reference: proven optimum 4,215 (Holm/Mikkelsen); published solver values
+  include 5,817 / 6,774 / 8,044; UniTime out-of-box 8,990. So 7,800 sits
+  between the 6,774 and 8,044 published values.
+
+### GA on ITC (adapted operators, measured)
+- `SeedSchedule` starts units from a feasible schedule without narrowing
+  domains; GA founders come from Default units otherwise.
+- Two opt-in operators: op9 ITC-CLASS-MUTATE (class domain scan, ITC mode),
+  op10 ITC-DOUBLE-CLASS-MUTATE (two sequential scans).
+- Root causes fixed for ITC mode only:
+  1. `GroupAndFilterSeries` marks every 1-lesson series `IsLowDaysDanger=true`;
+     all legacy operators filter `!IsLowDaysDanger` => every ITC class was
+     invisible to the operator set.
+  2. Mutation scan preferred the cheapest (fewest-domain) series, i.e. the
+     unmovable single-domain classes in ITC; ITC mode scans the movable pool.
+- Measurements:
+  - weak feasibility seed (22,267 official): GA op9 600 s -> **16,008** official
+    (-28%); 180 s -> 17,769.
+  - optimised seed (11,450): op9 adds only +200 proxy.
+  - saturated 7,800 seed: **zero** improvement (best = seed, no accepted moves).
+  - portfolio mixing legacy ops -> no accumulation (legacy ops mutate
+    population members in place and can leave them worse).
+- Honest conclusion: the GA is a working but weak single-class hill-climber on
+  ITC; it cannot compete with the LNS or the official solvers as-is.
+
+### AcaTime side (regression evidence)
+- Fresh-build behaviour equals the Aug-30/Sep-02 benchmarks: CheapEval
+  decomposes all six rules (init ~0.8 s), ops 11-19 ms, loop time-bound ~60 s,
+  ~3k mutations; e.g. seeds 175,100 / 143,430 / 186,550 -> GA 247,750 (+33%),
+  saved via API (:5129), "Роботу завершено", calculate 62 s.
+- LESSON: always `dotnet build -c Release` before generator runs; `--no-build`
+  with stale binaries was the cause of the "cheap-eval is dead" scare.
+
+---
+
+## 2. Target architecture (one GA core + domain adapters)
+
+```
+GeneticScheduleAlgorithmUnit (core: population, selection, acceptance,
+        diversity, HGT, islands)
+        |
+        +-- IScheduleSemantics (adapter interface)
+              |-- SeriesAdapter  (existing AcaTime operators, byte-identical)
+              |-- PatternAdapter (ITC: class->time-pattern genome,
+                                  eviction education, pattern crossover)
+```
+
+Adapter responsibilities: enumerate feasible moves, delta-cost evaluation,
+repair/education, crossover. Core knows nothing about series or patterns.
+
+Acceptance: the same core binary runs both domains; only the adapter parameter
+differs (`Adapter=series|itc`).
+
+---
+
+## 3. Work packages (ordered by expected value)
+
+W1. Adapter interface extraction (pure refactor)
+   - Wrap existing operators in SeriesAdapter; default selection unchanged.
+   - Acceptance: generator regression identical on the same season/config.
+   - No ITC behaviour change expected.
+
+W2. Eviction-chain education operator (highest value)
+   - Port targeted-LNS ruin&recreate (pick class -> cheaper candidate ->
+     evict exact blockers -> reinsert greedily) into PatternAdapter as the
+     GA mutation/education step for offspring.
+   - Acceptance on tg-fal17: seeded from 22,267 -> beats 16,008 clearly;
+     from 11,450 -> improves; from 7,800 -> improves or matches.
+
+W3. Pattern-level crossover
+   - Backbone/path-relinking: keep parent A's schedule, reinsert classes whose
+     patterns differ in parent B; feasibility by construction via reinsertion.
+   - Acceptance: ablation gain over W2 alone on tg-fal17.
+
+W4. Exact sub-neighbourhood repair
+   - Replace greedy reinsertion for small evicted sets (10-30 classes) with
+     exact optimisation (exhaustive/branch-and-bound or OR-Tools CP-SAT).
+   - Acceptance: cost gain per wall-clock on tg-fal17; document solver budget.
+
+W5. Fitness completeness
+   - Include room feasibility/penalty in the ITC objective (co-optimise rooms
+     or at least penalise room-hostile states), and add soft-SD-aware moves
+     (SameDays violations dominate remaining cost).
+   - Acceptance: final official cost after room pass improves; no-room
+     failures eliminated for seeded runs.
+
+W6. Second instance: tg-spr18
+   - Add hard SameRoom enforcement (room phase and/or time-search penalty) and
+     validate Precedence/DifferentDays hard handling end-to-end.
+   - Acceptance: certified feasible tg-spr18 solution with official cost and
+     comparison to 12,704 (proven optimum).
+
+W7. Experimental protocol and write-up
+   - Seeds x runs, mean+best, stated budgets/hardware; ablations: seed ->
+     W2 -> W3 -> W4 -> W5; comparison table vs official solvers; report both
+     domains; no per-domain retuning of the core.
+
+---
+
+## 4. Realistic targets
+
+| level | official tg-fal17 | what it needs | confidence |
+|---|---|---|---|
+| current | 7,800 (pipeline), 16,008 (GA) | — | done |
+| mid-field | ~6,500-7,000 | W2 (+W5) | high, days |
+| strong mid-field | ~5,500-6,000 | W2+W3+W4, long runs | good, 1-2 weeks |
+| near-optimal | ~4,500-5,000 | W2-W5 + extensive tuning + multi-day compute | research scale |
+| match optimum 4,215 | 4,215 | MIP/lower-bound method | not a GA target |
+
+Competition context: winners 4,215 (proven optimal), published values
+5,817 / 6,774 / 8,044; UniTime 8,990. "Competitive" should be stated as
+mid-field with stated budgets, not as beating MIP solvers.
+
+---
+
+## 5. Commands / how to reproduce
+
+- Build first: `dotnet build AcaTime.ScheduleGenerator/AcaTime.ScheduleGenerator.csproj -c Release`
+- Real-task runs (API on :5129):
+  `SERVER_URL=http://localhost:5129/ ALGORITHM_NAME=Genetic dotnet run -c Release --no-build`
+  (env param overrides: `GENETIC_<PARAM>` e.g. `GENETIC_GENETICITERATIONS=80`)
+- ITC pipeline:
+  `python3 tools/localsearch.py out/tg-fal17/meta.json run.json`
+  then `tools/roomsearch.py`, `tools/score.py`; LNS: `tools/targeted.py`.
+- GA on ITC: runner with `SeedSchedule=<run.json>` and
+  `OnlyOperation=9`/`ExtraItcOperators=N`.
+
+---
+
+## 6. Open items / known caveats
+
+- Stale-build trap: always rebuild before generator runs.
+- `tg-spr18` has HARD SameRoom (1 constraint) + hard Precedence; current room
+  phase does not enforce hard SameRoom -> official feasibility blocked (W6).
+- Legacy operators mutate in place; portfolio mixing prevents accumulation of
+  gains. Fix only as a separate measured change.
+- The ITC time+dist objective excludes rooms; final official cost depends on
+  the room pass (W5 addresses this).
+- Keep `score.py` as the only referee for reported ITC numbers.
+
+
+---
+
+## 7. PROGRESS LOG (implementation)
+
+### W1 — adapter extraction: DONE (2026-10-30)
+- `Services/Operations/IGeneticOperations.cs` + `SeriesOperations.cs`: the
+  operator switch moved verbatim; core calls `_operations.Run(...)`.
+- Operator methods made `internal` (visibility only); switch body unchanged;
+  no RNG/order changes.
+- Regression on the real AcaTime task (fresh build, regular config):
+  CheapEval families identical (770-790 ms init: 108=studentGroup,
+  101=teacher, 107=studentGroup, 100=studentGroup, 109=teacher,
+  110=subgroupVariant); ops 13-25 ms; 2,866 mutations in 62.5 s; best 256,450
+  (+28.7% over best seed); saved via API. Behaviour unchanged.
+
+### W2 — eviction-chain education: FIRST VERSION DONE (2026-10-30)
+- `Individual.TryEvictChainMove(maxEvict)`: pick class -> target candidate ->
+  if blocked, evict classes sharing groups on the same date -> pin target ->
+  greedy reinsert evicted -> accept if Estimate >= before (full snapshot
+  rollback otherwise). Returns a clone; original state never mutated.
+- Operator 11 `PopulationEvictChainItc` (guarded by `ExtraItcOperators >= 3`;
+  falls back to chain when disabled => default behaviour unchanged).
+- Param `EvictChainMaxClasses` (default 8).
+- IMPORTANT: op11 needs shared groups in the DTO to identify blockers ->
+  converter now uses `CLUSTER_CAP = 100000` (per-constraint SA/NO cliques;
+  702/711 classes carry cluster groups). ITC-only; AcaTime untouched.
+
+Measured (tg-fal17 full, same feasibility seed 22,267, 120 s, official scorer):
+
+| op | est (proxy) | official after room repair |
+|----|-------------|----------------------------|
+| op9 (class scan) | 983,352 | 17,332 |
+| op11 (evict chain) | 989,348 | **13,184 (-24%)** |
+
+Artifacts: out/tg-fal17/sol-ga-op11-13184.json, solution-ga-op11.xml,
+run-genetic-20261030-143739.json.
+
+Next: W2b — fold eviction into the default ITC cycle and combine with op9/op10;
+then W3 crossover, W4 exact sub-neighbourhood repair, W5 room-aware fitness.
+
+
+### W2b — ITC adapter cycle: DONE (2026-10-30)
+- Param `Adapter` ("series" default | "itc"): when "itc", the default cycle is
+  ITC-only: 9 -> 10 -> 11 (class scan, double scan, eviction chain), bypassing
+  the legacy series ops (which cannot accumulate gains on ITC).
+- Measured (tg-fal17 full, feasibility seed 22,267, 180 s, official after room
+  repair): **10,200** feasible (time 3336, room 748, dist 139).
+
+### W4 — bounded backtracking reinsert in eviction: DONE (first version)
+- Reinsertion of evicted classes is now a DFS with a node cap
+  (`EvictChainNodeCap`, default 400) instead of one-shot greedy.
+- Measured (op11-only, 120 s, same seed): official 13,184 -> **11,176**
+  (time 4080, room 556, dist 123).
+
+Current GA-vs-pipeline scoreboard (tg-fal17 full, official scorer):
+
+| method | budget | official |
+|---|---|---|
+| feasibility seed | - | 22,267 |
+| GA op9 (class scan) | 120 s | 17,332 |
+| GA op11 greedy | 120 s | 13,184 |
+| GA op11 + backtracking | 120 s | 11,176 |
+| GA Adapter=itc (9/10/11) | 180 s | **10,200** |
+| pipeline (feasibility -> optimizer -> targeted LNS) | ~10 min | **7,800** |
+
+The GA now improves the seed by ~54%; remaining gap to the LNS pipeline is
+the missing long-run/global search (W3 crossover, W5 room-aware fitness).
+
+
+### Long-run outcomes (2026-10-30, final for this round)
+| run | seed | budget | est (proxy) | official (feasible) |
+|-----|------|--------|-------------|---------------------|
+| Adapter=itc | feasibility 22,267 | 180 s | 990,700 (9,300) | 10,200 |
+| Adapter=itc | feasibility 22,267 | 600 s | 991,616 (8,384) | 11,318 |
+| Adapter=itc | optimised 11,450 | 300 s | 991,912 (8,088) | **9,424** |
+
+Key observation: proxy (time+dist, rooms excluded) improves monotonically with
+budget, but OFFICIAL cost does not, because room assignment/penalties are
+outside the GA objective (room-pass variance between runs). This justifies W5
+(room-aware fitness) as the next quality lever; W3 crossover remains optional.
+
+Best GA official vs references: 9,424 (GA) vs 7,800 (LNS pipeline) vs 8,990
+(UniTime out-of-box) vs 4,215 (proven optimum). The GA now improves a strong
+optimised baseline by 18% and lands within ~5% of UniTime's out-of-box figure.
+
+Artifacts: out/tg-fal17/sol-ga-9424.json, solution-ga-9424.xml, run jsons
+run-genetic-20261030-145014.json / -145514.json.

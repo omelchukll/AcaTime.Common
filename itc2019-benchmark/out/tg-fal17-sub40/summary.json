@@ -1,0 +1,37 @@
+{
+ "instance": "tg-fal17-sub40",
+ "classes": 40,
+ "meetings_total": 48,
+ "rooms": 23,
+ "roomless": 2,
+ "time_candidates": 708,
+ "distinct_starts": [
+  114,
+  125,
+  136,
+  147,
+  164,
+  168,
+  179,
+  190,
+  201
+ ],
+ "weights": {
+  "time": 2,
+  "room": 1,
+  "distribution": 20,
+  "student": 0
+ },
+ "distributions_by": [
+  [
+   "SameAttendeesHARD",
+   2
+  ]
+ ],
+ "pairs": {
+  "soft": 0,
+  "hard": 182
+ },
+ "unknown_soft_est_types": [],
+ "students": 0
+}

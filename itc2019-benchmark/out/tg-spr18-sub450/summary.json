@@ -1,0 +1,76 @@
+{
+ "instance": "tg-spr18-sub450",
+ "classes": 450,
+ "meetings_total": 528,
+ "rooms": 24,
+ "roomless": 14,
+ "time_candidates": 7088,
+ "distinct_starts": [
+  102,
+  114,
+  126,
+  138,
+  150,
+  156,
+  162,
+  174,
+  186,
+  198
+ ],
+ "weights": {
+  "time": 2,
+  "room": 1,
+  "distribution": 20,
+  "student": 0
+ },
+ "distributions_by": [
+  [
+   "DifferentDaysHARD",
+   15
+  ],
+  [
+   "Precedencesoft",
+   22
+  ],
+  [
+   "PrecedenceHARD",
+   4
+  ],
+  [
+   "SameAttendeesHARD",
+   36
+  ],
+  [
+   "SameDayssoft",
+   4
+  ],
+  [
+   "SameDaysHARD",
+   11
+  ],
+  [
+   "SameRoomsoft",
+   9
+  ],
+  [
+   "SameRoomHARD",
+   1
+  ],
+  [
+   "SameTimesoft",
+   4
+  ],
+  [
+   "SameTimeHARD",
+   11
+  ]
+ ],
+ "pairs": {
+  "soft": 1041,
+  "hard": 52503
+ },
+ "unknown_soft_est_types": [
+  9
+ ],
+ "students": 0
+}
