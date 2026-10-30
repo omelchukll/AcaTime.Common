@@ -197,7 +197,8 @@ namespace AcaTime.Algorithm.Genetic.Utils
                 CheapDirty = src.CheapDirty,
                 CheapPrevDate = src.CheapPrevDate,
                 CheapPrevPair = src.CheapPrevPair,
-                FlatCode = src.FlatCode
+                FlatCode = src.FlatCode,
+                FlatSetSeq = src.FlatSetSeq
             };
 
             return clone;

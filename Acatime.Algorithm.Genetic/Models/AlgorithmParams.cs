@@ -45,6 +45,35 @@ namespace AcaTime.Algorithm.Genetic.Models
         public double DomainsTemperature { get; set; }
 
         /// <summary>
+        /// Шлях до зовнішнього (зовнішньо знайденого) допустимого розкладу.
+        /// Якщо задано, юніт стартує з нього замість конструктивного DFS
+        /// (домени слотів НЕ звужуються: оператори далі можуть перепризначати слоти).
+        /// </summary>
+        public string SeedSchedule { get; set; }
+
+        /// <summary>Діагностика скану мутацій (тимчасово).</summary>
+        public bool MutationDiagnostics { get; set; }
+
+        /// <summary>
+        /// Кількість додаткових ITC-операторів (0 = вимкнено; 1 = op9; 2 = op9+op10).
+        /// Старі оператори та їх цикл не змінюються при 0.
+        /// </summary>
+        public int ExtraItcOperators { get; set; }
+
+        /// <summary>Максимум класів, що виселяються одним ITC-EVICT-CHAIN ходом.</summary>
+        public int EvictChainMaxClasses { get; set; }
+
+        /// <summary>
+        /// Семантичний адаптер операторів: "series" (типово, поведінка AcaTime)
+        /// або "itc" (цикл ITC-операторів: класовий скан, подвійний скан,
+        /// eviction-chain). Типово series — AcaTime не змінюється.
+        /// </summary>
+        public string Adapter { get; set; }
+
+        /// <summary>Ліміт вузлів backtracking-вставки у ITC-EVICT-CHAIN.</summary>
+        public int EvictChainNodeCap { get; set; }
+
+        /// <summary>
         /// Кількість ітерацій алгоритму
         /// </summary>
         public int GeneticIterations { get; set; }
@@ -171,6 +200,12 @@ namespace AcaTime.Algorithm.Genetic.Models
             DomainsTopK = parameters.ContainsKey("DomainsTopK") ? int.Parse(parameters["DomainsTopK"]) : 1;
             SlotsTemperature = parameters.ContainsKey("SlotsTemperature") ? double.Parse(parameters["SlotsTemperature"], CultureInfo.InvariantCulture) : 1;
             DomainsTemperature = parameters.ContainsKey("DomainsTemperature") ? double.Parse(parameters["DomainsTemperature"], CultureInfo.InvariantCulture) : 1;
+            SeedSchedule = parameters.ContainsKey("SeedSchedule") ? parameters["SeedSchedule"] : null;
+            MutationDiagnostics = parameters.ContainsKey("MutationDiagnostics") && parameters["MutationDiagnostics"] == "1";
+            ExtraItcOperators = parameters.ContainsKey("ExtraItcOperators") ? int.Parse(parameters["ExtraItcOperators"]) : 0;
+            EvictChainMaxClasses = parameters.ContainsKey("EvictChainMaxClasses") ? int.Parse(parameters["EvictChainMaxClasses"]) : 8;
+            Adapter = parameters.ContainsKey("Adapter") ? parameters["Adapter"] : "series";
+            EvictChainNodeCap = parameters.ContainsKey("EvictChainNodeCap") ? int.Parse(parameters["EvictChainNodeCap"]) : 400;
 
             GeneticIterations = parameters.ContainsKey("GeneticIterations") ? int.Parse(parameters["GeneticIterations"]) : 100;
             InitialPopulationSize = parameters.ContainsKey("InitialPopulationSize")

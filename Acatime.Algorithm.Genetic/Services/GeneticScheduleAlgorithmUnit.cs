@@ -14,6 +14,7 @@ using System.Runtime.CompilerServices;
 using AcaTime.Algorithm.Genetic.Models.Genetic;
 
 
+using AcaTime.Algorithm.Genetic.Services.Operations;
 namespace AcaTime.Algorithm.Genetic.Services;
 
 /// <summary>
@@ -72,6 +73,7 @@ public class GeneticScheduleAlgorithmUnit
         this.logger = logger;
         UserFunctions = userFunctions;
         Parameters = parameters;
+        _operations ??= new SeriesOperations(this);
     }
 
     /// <summary>
@@ -259,9 +261,10 @@ public class GeneticScheduleAlgorithmUnit
         
         private bool isInit;
         private readonly Random _random = new();
-        private readonly double[] operationRewards = new double[9];
-        private readonly int[] operationAttempts = new int[9];
-        private readonly long[] operationMilliseconds = new long[9];
+        private IGeneticOperations _operations;
+        private readonly double[] operationRewards = new double[13];
+        private readonly int[] operationAttempts = new int[13];
+        private readonly long[] operationMilliseconds = new long[13];
         
         private void PreparePrivateGeneticCache()
         {
@@ -332,9 +335,11 @@ public class GeneticScheduleAlgorithmUnit
 
             var operation = Parameters.OnlyOperation >= 0
                 ? Parameters.OnlyOperation
-                : Parameters.AdaptiveOperationPortfolio
-                    ? SelectOperation()
-                    : iteration % 9;
+                : string.Equals(Parameters.Adapter, "itc", StringComparison.OrdinalIgnoreCase)
+                    ? 9 + (iteration % 3) // ITC-портфель: класовий скан, подвійний, eviction-chain
+                    : Parameters.AdaptiveOperationPortfolio
+                        ? SelectOperation()
+                        : iteration % (9 + Parameters.ExtraItcOperators);
             // паралельні лінії: потомки йдуть у ВЛАСНИЙ список лінії (не в
             // спільне newGeneration — race); sequential шлях лишає field
             output ??= newGeneration;
@@ -342,37 +347,7 @@ public class GeneticScheduleAlgorithmUnit
             var scoreBeforeOperation = individual.currentEstimation;
             var opStopwatch = System.Diagnostics.Stopwatch.StartNew();
 
-            switch (operation)
-            {
-                // цикл 1:2:1:1:3 — ОПТИМУМ знайдено bake-off'ами 20260830/31:
-                // chain 4/8 = +17066 (голод на long-series), 3/8 = +29108-30416.
-                case 0:
-                case 6:
-                case 7:
-                    PopulationChainRelocate(individual, output);
-                    break;
-                case 3:
-                    PopulationMutationsForShortSeries(individual, output);
-                    break;
-                case 1:
-                case 4:
-                    PopulationMutationsForLongSeries(individual, output);
-                    break;
-                case 2:
-                    PopulationSwapGroupSubjects(individual, output);
-                    break;
-                case 5:
-                    PopulationDestroyRepair(individual, output);
-                    break;
-                case 8:
-                    // HOTSPOT-RELOCATE: перший цільовий op (рушій вказує
-                    // найгарячіші клітинки — generic через декомпозицію)
-                    PopulationHotspotRelocate(individual, output);
-                    break;
-                default:
-                    PopulationChainRelocate(individual, output);
-                    break;
-            }
+            _operations.Run(operation, individual, output);
 
             opStopwatch.Stop();
             var scoreAfterOperation = output
@@ -1137,7 +1112,7 @@ public class GeneticScheduleAlgorithmUnit
         private List<Individual> population = new List<Individual>();
         private List<Individual> newGeneration = new List<Individual>();
 
-        private void PopulationMutationsForLongSeries(Individual individual, List<Individual> output)
+        internal void PopulationMutationsForLongSeries(Individual individual, List<Individual> output)
         {
             var newPop = TryMutationTournament(
                 individual, 4, -1, out var mutatedSeriesDomain);
@@ -1163,7 +1138,7 @@ public class GeneticScheduleAlgorithmUnit
             }
         }
 
-        private void PopulationMutationsForShortSeries(Individual individual, List<Individual> output)
+        internal void PopulationMutationsForShortSeries(Individual individual, List<Individual> output)
         {
             var clonedIndividual = TryMutationTournament(
                 individual, -1, 3, out var mutatedSeriesDomain);
@@ -1186,11 +1161,67 @@ public class GeneticScheduleAlgorithmUnit
             }
         }
 
+        /// <summary>
+        /// ITC-оператор: мутація цілого класу (скан доменів першого слоту серії)
+        /// без фільтра IsLowDaysDanger, який в ITC-кодуванні (1-заняттєві серії)
+        /// відсікав усі класи. Старі оператори не змінюються.
+        /// </summary>
+        internal void PopulationClassMutationsItc(Individual individual, List<Individual> output)
+        {
+            var clonedIndividual = TryMutationTournament(individual, -1, 3, out _, itcMode: true);
+            if (clonedIndividual == null)
+                return;
+            if (clonedIndividual.currentEstimation >= individual.currentEstimation)
+                output.Add(clonedIndividual);
+        }
+
+        /// <summary>
+        /// ITC-оператор: два послідовні класові скани (використовується, коли
+        /// жоден одиночний хід не покращує оцінку — локальні плато).
+        /// </summary>
+        /// <summary>
+        /// ITC-EVICT-CHAIN: освіта потомка цілочисельним виселенням блокувальників
+        /// (потрібні спільні групи в DTO та ExtraItcOperators >= 3).
+        /// </summary>
+        internal void PopulationEvictChainItc(Individual individual, List<Individual> output)
+        {
+            if (Parameters.ExtraItcOperators < 3)
+            {
+                PopulationChainRelocate(individual, output);
+                return;
+            }
+            var clone = individual.TryEvictChainMove(Parameters.EvictChainMaxClasses);
+            if (clone == null)
+                return;
+            if (clone.currentEstimation >= individual.currentEstimation)
+                output.Add(clone);
+        }
+
+        internal void PopulationDoubleClassMutationItc(Individual individual, List<Individual> output)
+        {
+            var clone = CloneHelper.clone(individual);
+            clone.currentEstimation = individual.currentEstimation;
+            var used = new HashSet<int>();
+            var first = clone.TryBestDomainMutation(
+                clone.currentEstimation, -1, 3, used,
+                out _, out _, out _, Parameters.MutationDomainCandidates, itcMode: true);
+            if (first == null)
+                return;
+            var second = clone.TryBestDomainMutation(
+                clone.currentEstimation, -1, 3, used,
+                out _, out _, out _, Parameters.MutationDomainCandidates, itcMode: true);
+            if (second == null)
+                return;
+            if (clone.currentEstimation >= individual.currentEstimation)
+                output.Add(clone);
+        }
+
         private Individual? TryMutationTournament(
             Individual individual,
             int minSeriesLength,
             int maxSeriesLength,
-            out KeyValuePair<int, DomainValue>? selectedMutation)
+            out KeyValuePair<int, DomainValue>? selectedMutation,
+            bool itcMode = false)
         {
             selectedMutation = null;
             Individual? bestCandidate = null;
@@ -1216,7 +1247,8 @@ public class GeneticScheduleAlgorithmUnit
                     out var mutation,
                     out var appliedTrackers,
                     out var appliedOriginalDomains,
-                    Parameters.MutationDomainCandidates);
+                    Parameters.MutationDomainCandidates,
+                    itcMode);
 
                 if (mutated == null || mutation == null)
                     continue;
@@ -1266,7 +1298,7 @@ public class GeneticScheduleAlgorithmUnit
         }
         
         // особливість цієї стратегії - вона створює альтернативні варіанти розкладу з такою ж оцінкою
-        private void PopulationSwapGroupSubjects(Individual individual, List<Individual> output)
+        internal void PopulationSwapGroupSubjects(Individual individual, List<Individual> output)
         {
             var clonedIndividual = individual.clone();
             clonedIndividual.currentEstimation = individual.currentEstimation;
@@ -1328,7 +1360,7 @@ public class GeneticScheduleAlgorithmUnit
             }
         }
 
-        private void PopulationHotspotRelocate(Individual individual, List<Individual> output)
+        internal void PopulationHotspotRelocate(Individual individual, List<Individual> output)
         {
             // v2: глибший скан (8 гарячих клітинок, 25 доменів) — v1 вичерпував
             // простір за ~5мс і слот майже нічого не давав
@@ -1343,7 +1375,7 @@ public class GeneticScheduleAlgorithmUnit
             output.Add(relocated);
         }
 
-        private void PopulationChainRelocate(Individual individual, List<Individual> output)
+        internal void PopulationChainRelocate(Individual individual, List<Individual> output)
         {
             var relocated = Parameters.ChainDirected
                 ? individual.TryChainRelocate(600, 8)
@@ -1358,7 +1390,7 @@ public class GeneticScheduleAlgorithmUnit
             output.Add(relocated);
         }
 
-        private void PopulationDestroyRepair(Individual individual, List<Individual> output)
+        internal void PopulationDestroyRepair(Individual individual, List<Individual> output)
         {
             var repaired = individual.TryDestroyRepair(
                 Parameters.DestroyRepairSeriesCount,

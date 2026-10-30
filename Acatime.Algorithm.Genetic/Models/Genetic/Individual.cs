@@ -125,6 +125,7 @@ public class Individual
     
     private bool isInit;
     private readonly Random _random = new();
+    private int _diagCount;
     private void PreparePrivateGeneticCache()
     {
         firstSlotsByGroupSubjects = FirstTrackers
@@ -502,13 +503,14 @@ public class Individual
         out KeyValuePair<int, DomainValue>? selectedMutation,
         out List<SlotTracker>? appliedTrackers,
         out List<DomainValue>? appliedOriginalDomains,
-        int maxDomainCandidates = 0)
+        int maxDomainCandidates = 0,
+        bool itcMode = false)
     {
         selectedMutation = null;
         appliedTrackers = null;
         appliedOriginalDomains = null;
 
-        var firstTracker = SelectMutationSeries(minSeriesLength, maxSeriesLength, usedSeries);
+        var firstTracker = SelectMutationSeries(minSeriesLength, maxSeriesLength, usedSeries, itcMode);
         if (firstTracker == null || firstTracker.SeriesId == null)
             return null;
 
@@ -535,6 +537,7 @@ public class Individual
 
         var bestDomains = new List<DomainValue>();
         var bestScore = int.MinValue;
+        if (Parameters.MutationDiagnostics) logger?.LogWarning($"MUT-DIAG series={firstTracker.SeriesId} len={firstTracker.ScheduleSlot.LessonSeriesLength} domains={domains.Count()} prev={prevEstimation} cur={currentEstimation}");
 
         // пробні стани скану — транзієнтні; верифікація на них заборонена
         using var scanGuard = _cheapEngine is null ? null : new ScanVerifyGuard(_cheapEngine);
@@ -548,6 +551,7 @@ public class Individual
             }
 
             var feasible = ForwardCheck(firstTracker, firstTracker.AssignStep);
+            if (Parameters.MutationDiagnostics && _diagCount++ < 10) logger?.LogWarning($"MUT-DIAG trial {firstTracker.ScheduleSlot.Date:MM-dd}/{firstTracker.ScheduleSlot.PairNumber} res={res} feas={feasible}");
             if (feasible && res >= prevEstimation)
             {
                 if (res > bestScore)
@@ -579,6 +583,172 @@ public class Individual
     }
 
     /// <summary>
+    /// ITC-оператор освіти (eviction chain): вибирає клас, цільовий домен і,
+    /// якщо домен заблокований, виселяє класи-блокувальники (спільні групи,
+    /// та сама дата), ставить ціль, жадібно повертає виселених. Приймає лише
+    /// стан з оцінкою >= поточної. Повертає клон або null (стан не змінено).
+    /// Потребує спільних груп у DTO (кластери hard-обмежень).
+    /// </summary>
+    internal Individual? TryEvictChainMove(int maxEvict = 8)
+    {
+        if (!isInit)
+            PreparePrivateGeneticCache();
+
+        var classTrackers = FirstTrackers.Where(t => t.IsAssigned && t.SeriesId.HasValue).ToList();
+        if (classTrackers.Count == 0)
+            return null;
+
+        var pick = classTrackers[_random.Next(classTrackers.Count)];
+        var gsId = pick.ScheduleSlot.GroupSubject.Id;
+        var seriesId = pick.SeriesId;
+
+        var before = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
+        var work = CloneHelper.clone(this);
+        work.currentEstimation = before;
+
+        // ВАЖЛИВО: після клонування об'єкти Root інші — беремо клас і трекер
+        // з клону (work), інакше work.Slots[оригінальний ScheduleSlotDTO] кидає.
+        var first = work.Slots.Values.FirstOrDefault(t =>
+            t.ScheduleSlot.GroupSubject.Id == gsId && t.SeriesId == seriesId && t.IsFirstTrackerInSeries);
+        if (first == null)
+            return null;
+        var gs = first.ScheduleSlot.GroupSubject;
+        if (first.AvailableDomains.Count <= 1)
+            return null;
+
+        var domains = first.AvailableDomains.OrderBy(_ => _random.Next()).ToList();
+        var target = domains[0];
+        if (target.Date.Date == first.ScheduleSlot.Date.Date && target.PairNumber == first.ScheduleSlot.PairNumber && domains.Count > 1)
+            target = domains[1];
+
+        // знімок стану для відкату
+        var snapshot = work.Slots.Values
+            .Where(t => t.IsAssigned)
+            .Select(t => (t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber }))
+            .ToList();
+
+        List<SlotTracker> SeriesOf(SlotTracker t) => t.ScheduleSlot.GroupSubject.ScheduleSlots
+            .Select(s => work.Slots[s])
+            .Where(x => x.SeriesId == t.SeriesId)
+            .OrderBy(x => x.ScheduleSlot.LessonNumber)
+            .ToList();
+
+        void UnassignClass(GroupSubjectDTO g)
+        {
+            foreach (var s in g.ScheduleSlots)
+            {
+                var tr = work.Slots[s];
+                if (tr.IsAssigned)
+                    work.SetSlotUnAssigned(tr);
+            }
+        }
+
+        bool TryPlace(SlotTracker f, DomainValue dom)
+        {
+            var series = SeriesOf(f);
+            foreach (var t in series.Where(x => !x.IsFirstTrackerInSeries && x != f))
+                work.SetSlotUnAssigned(t);
+            if (!work.ValidateAssignment(f, dom, work.GetAssignedSlots()))
+                return false;
+            work.SetSlotAssignedGenetic(f, dom);
+            return work.ApplySynchronizedDomainPatternGenetic(f, work.GetAssignedSlots());
+        }
+
+        void Restore()
+        {
+            // повний відкат: знімаємо все і відновлюємо знімок
+            foreach (var t in work.Slots.Values)
+                if (t.IsAssigned)
+                    work.SetSlotUnAssigned(t);
+            foreach (var (t, d) in snapshot)
+                work.SetSlotAssignedGenetic(t, d);
+        }
+
+        // 1) пряма спроба (без виселення)
+        if (TryPlace(first, target))
+        {
+            var est = work.Estimate();
+            if (est >= before)
+            {
+                work.currentEstimation = est;
+                return work;
+            }
+        }
+        Restore();
+
+        // 2) виселення блокувальників: класи зі спільними групами на ту саму дату
+        var groupIds = new HashSet<long>(gs.Groups.Select(g => g.Id));
+        var targetDate = target.Date.Date;
+        var blockers = new List<GroupSubjectDTO>();
+        var seen = new HashSet<long>();
+        foreach (var t in work.Slots.Values)
+        {
+            if (!t.IsAssigned)
+                continue;
+            var other = t.ScheduleSlot.GroupSubject;
+            if (other.Id == gs.Id)
+                continue;
+            if (t.ScheduleSlot.Date.Date != targetDate)
+                continue;
+            if (!other.Groups.Any(g => groupIds.Contains(g.Id)))
+                continue;
+            if (seen.Add(other.Id))
+                blockers.Add(other);
+            if (blockers.Count >= maxEvict)
+                break;
+        }
+        if (blockers.Count == 0)
+            return null;
+
+        foreach (var b in blockers)
+            UnassignClass(b);
+        UnassignClass(gs);
+
+        if (!TryPlace(first, target))
+        {
+            Restore();
+            return null;
+        }
+
+        // 3) повернення виселених: backtracking з лімітом вузлів (W4)
+        var order = blockers.OrderBy(_ => _random.Next()).ToList();
+        var nodeCap = Math.Max(10, Parameters.EvictChainNodeCap);
+        var nodes = 0;
+        bool Reinsert(int idx)
+        {
+            if (idx >= order.Count)
+                return true;
+            if (++nodes > nodeCap)
+                return false;
+            var b = order[idx];
+            var bt = b.ScheduleSlots.Select(s => work.Slots[s]).FirstOrDefault(x => x.IsFirstTrackerInSeries);
+            if (bt == null)
+                return false;
+            foreach (var dom in bt.AvailableDomains.OrderBy(_ => _random.Next()).ToList())
+            {
+                if (TryPlace(bt, dom))
+                {
+                    if (Reinsert(idx + 1))
+                        return true;
+                }
+                UnassignClass(b);
+            }
+            return false;
+        }
+        if (!Reinsert(0))
+        {
+            Restore();
+            return null;
+        }
+
+        var after = work.Estimate();
+        if (after < before)
+            return null;
+        work.currentEstimation = after;
+        return work;
+    }
+
+    /// <summary>
     /// Відкочує серію (трекери) до доменів, зафіксованих до скану мутації:
     /// єдиний спосіб повернути individual у стан після застосованого
     /// переможного домену — той самий патерн, що використовується між
@@ -587,7 +757,8 @@ public class Individual
     internal void UndoSeriesPlacement(List<SlotTracker> seriesTrackers, List<DomainValue> cacheDomains)
         => RestoreSeriesPlacement(seriesTrackers, cacheDomains);
 
-    private SlotTracker? SelectMutationSeries(int minSeriesLength, int maxSeriesLength, HashSet<int> usedSeries)
+    private SlotTracker? SelectMutationSeries(int minSeriesLength, int maxSeriesLength, HashSet<int> usedSeries,
+        bool itcMode = false)
     {
         var hasMinSeriesLimit = minSeriesLength != -1;
         var hasMaxSeriesLimit = maxSeriesLength != -1;
@@ -595,7 +766,11 @@ public class Individual
             .Where(e =>
                 e.SeriesId.HasValue &&
                 !usedSeries.Contains(e.SeriesId.Value) &&
-                !e.IsLowDaysDanger &&
+                // ITC-режим: 1-заняттєві серії завжди мають IsLowDaysDanger=true
+                // (перевірка "неповного останнього тижня" тривіально істинна),
+                // тому фільтр low-days ховав від мутацій усі класи ITC-кодування.
+                (itcMode || !e.IsLowDaysDanger) &&
+                (!itcMode || e.AvailableDomains.Count > 1) &&
                 (!hasMinSeriesLimit || e.ScheduleSlot.LessonSeriesLength >= minSeriesLength) &&
                 (!hasMaxSeriesLimit || e.ScheduleSlot.LessonSeriesLength <= maxSeriesLength))
             .ToList();
@@ -609,7 +784,7 @@ public class Individual
 
         // зміщення до серій з найменшою кількістю доменів: їх скан дешевший,
         // а саме їхні переміщення розблоковують переміщення інших серій
-        if (list.Count > 8)
+        if (!itcMode && list.Count > 8)
         {
             list = list.OrderBy(x => x.AvailableDomains.Count)
                 .ThenByDescending(x => x.ScheduleSlot.LessonSeriesLength)

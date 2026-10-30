@@ -114,6 +114,52 @@ internal sealed class FlatBitsets
         rows[entity][w] &= ~(1ul << (code & 63));
     }
 
+    // --- Діагностика дрейфу: журнал 1→0 очищень учительських бітів. ---
+    // Записуємо кожне реальне стирання (хто: IsAssigned/FlatCode/серія
+    // порушника). При MISSING-дрейфі верифікатор виводить записи по
+    // (teacher, code) жертви після її останнього SET — рядок журналу
+    // прямо називає механізм (спіймано: series=935 assigned@code стер
+    // спільний з series=934 біт — транзієнтна співвідніманість клітинки
+    // одного вчителя двома серіями; виправлення — лічильники, окремо).
+    internal static long MirrorSeq;
+    private const int RingCap = 4096;
+    private static readonly long[] RingSeq = new long[RingCap];
+    private static readonly int[] RingTeacher = new int[RingCap];
+    private static readonly int[] RingCode = new int[RingCap];
+    private static readonly int[] RingOffAssigned = new int[RingCap];
+    private static readonly int[] RingOffFlat = new int[RingCap];
+    private static readonly int[] RingOffSeries = new int[RingCap];
+    private static int RingPos;
+
+    private void ClearTeacherBitLogged(SlotTracker t, int teacherIdx, int code)
+    {
+        var w = code >> 6;
+        var wasSet = teacherIdx < _teacher.Length && w < _teacher[teacherIdx].Length
+                     && (_teacher[teacherIdx][w] & (1ul << (code & 63))) != 0;
+        ClearBit(_teacher, teacherIdx, code);
+        if (!wasSet) return;
+        var s = System.Threading.Interlocked.Increment(ref MirrorSeq);
+        var p = RingPos;
+        RingSeq[p] = s;
+        RingTeacher[p] = teacherIdx;
+        RingCode[p] = code;
+        RingOffAssigned[p] = t.IsAssigned ? 1 : 0;
+        RingOffFlat[p] = t.FlatCode;
+        RingOffSeries[p] = t.SeriesId ?? -1;
+        RingPos = (p + 1) & (RingCap - 1);
+    }
+
+    internal static string DumpRingFor(int teacherIdx, int code, long afterSeq)
+    {
+        var lines = new System.Collections.Generic.List<string>();
+        for (var i = 0; i < RingCap; i++)
+        {
+            if (RingSeq[i] <= afterSeq || RingTeacher[i] != teacherIdx || RingCode[i] != code) continue;
+            lines.Add($"clear-log: seq={RingSeq[i]} offAssigned={RingOffAssigned[i]} offFlatCode={RingOffFlat[i]} offSeries={RingOffSeries[i]}");
+        }
+        return lines.Count == 0 ? "clear-log: (порожньо)" : string.Join(" | ", lines);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void IncrementCount(int[][] rows, int entity, int code)
     {
@@ -174,6 +220,7 @@ internal sealed class FlatBitsets
         foreach (var g in t.ScheduleSlot.GroupSubject.Groups)
             IncrementCount(_group, Tables.GroupCode(g.Id), code);
         t.FlatCode = code;
+        t.FlatSetSeq = System.Threading.Interlocked.Increment(ref MirrorSeq);
         return true;
     }
 
@@ -181,7 +228,7 @@ internal sealed class FlatBitsets
     internal void NoteUnassigned(SlotTracker t)
     {
         if (!Enabled || t.FlatCode < 0) return;
-        ClearBit(_teacher, Tables.TeacherCode(t.ScheduleSlot.GroupSubject.Teacher.Id), t.FlatCode);
+        ClearTeacherBitLogged(t, Tables.TeacherCode(t.ScheduleSlot.GroupSubject.Teacher.Id), t.FlatCode);
         foreach (var g in t.ScheduleSlot.GroupSubject.Groups)
             DecrementCount(_group, Tables.GroupCode(g.Id), t.FlatCode);
         t.FlatCode = -1;
@@ -200,13 +247,14 @@ internal sealed class FlatBitsets
         var newCode = Tables.DateCode(t.ScheduleSlot.Date, t.ScheduleSlot.PairNumber);
         if (newCode < 0) { Disable("unknown-date-move"); return; }
         if (newCode == t.FlatCode) return;
-        ClearBit(_teacher, Tables.TeacherCode(t.ScheduleSlot.GroupSubject.Teacher.Id), t.FlatCode);
+        ClearTeacherBitLogged(t, Tables.TeacherCode(t.ScheduleSlot.GroupSubject.Teacher.Id), t.FlatCode);
         foreach (var g in t.ScheduleSlot.GroupSubject.Groups)
             DecrementCount(_group, Tables.GroupCode(g.Id), t.FlatCode);
         SetBit(_teacher, Tables.TeacherCode(t.ScheduleSlot.GroupSubject.Teacher.Id), newCode);
         foreach (var g in t.ScheduleSlot.GroupSubject.Groups)
             IncrementCount(_group, Tables.GroupCode(g.Id), newCode);
         t.FlatCode = newCode;
+        t.FlatSetSeq = System.Threading.Interlocked.Increment(ref MirrorSeq);
     }
 
     internal void ResetAll()
@@ -288,7 +336,7 @@ internal sealed class FlatBitsets
             {
                 drift++;
                 if (logOffender != null && logged++ < 3)
-                    logOffender($"teacher-bit MISSING: series={t.SeriesId} live={t.ScheduleSlot.Date.Date}/{t.ScheduleSlot.PairNumber} flatCode={t.FlatCode} expectedCode={code}");
+                    logOffender($"teacher-bit MISSING: series={t.SeriesId} live={t.ScheduleSlot.Date.Date}/{t.ScheduleSlot.PairNumber} flatCode={t.FlatCode} expectedCode={code} setSeq={t.FlatSetSeq} :: {DumpRingFor(ti, code, t.FlatSetSeq)}");
             }
             foreach (var g in t.ScheduleSlot.GroupSubject.Groups)
             {

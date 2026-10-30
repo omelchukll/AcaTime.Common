@@ -21,6 +21,7 @@ namespace AcaTime.Algorithm.Genetic.Models
         /// assign, знімається при unassign, перепoint-иться при move.
         /// </summary>
         internal int FlatCode = -1;
+        internal long FlatSetSeq;
 
         /// <summary>
         /// Слот, для якого ведеться трекінг.

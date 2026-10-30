@@ -73,6 +73,80 @@ namespace AcaTime.Algorithm.Genetic.Services
             Parameters = parameters;
         }
 
+
+        /// <summary>
+        /// Застосовує зовнішній допустимий розклад як стартовий стан.
+        /// Формат: {"results":[{"slots":[{"classId":..,"date":"YYYY-MM-DD","pair":..}]}]}
+        /// Домени слотів не змінюються (повна свобода для операторів далі).
+        /// </summary>
+        private bool ApplySeedSchedule(string path)
+        {
+            try
+            {
+                if (!System.IO.File.Exists(path))
+                    return false;
+
+                using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(path));
+                var slotsElement = doc.RootElement.GetProperty("results")[0].GetProperty("slots");
+
+                var cells = new Dictionary<long, List<(DateTime Date, int Pair)>>();
+                foreach (var el in slotsElement.EnumerateArray())
+                {
+                    long cid = el.GetProperty("classId").GetInt64();
+                    if (!DateTime.TryParse(el.GetProperty("date").GetString(), out var dt))
+                        continue;
+                    int pair = el.GetProperty("pair").GetInt32();
+                    if (!cells.TryGetValue(cid, out var list))
+                        cells[cid] = list = new List<(DateTime, int)>();
+                    list.Add((dt.Date, pair));
+                }
+
+                foreach (var tracker in Slots.Values.Where(x => x.IsAssigned).ToList())
+                    SetSlotUnAssigned(tracker);
+
+                slotsByStep.Clear();
+                slotsByStep[1] = new List<SlotTracker>();
+
+                int assignedCount = 0;
+                foreach (var gs in Root.GroupSubjects)
+                {
+                    if (!cells.TryGetValue(gs.Id, out var classCells))
+                        continue;
+                    var subjectSlots = gs.ScheduleSlots;
+                    if (classCells.Count != subjectSlots.Count)
+                    {
+                        logger.LogWarning($"{algorithmName}: SeedSchedule: {classCells.Count} cells for {subjectSlots.Count} slots (class {gs.Id})");
+                        return false;
+                    }
+                    classCells.Sort((a, b) => a.Date != b.Date ? a.Date.CompareTo(b.Date) : a.Pair.CompareTo(b.Pair));
+                    var ordered = subjectSlots.OrderBy(s => s.LessonNumber).ToList();
+                    for (int i = 0; i < ordered.Count; i++)
+                    {
+                        SetSlotAssigned(Slots[ordered[i]],
+                            new DomainValue { Date = classCells[i].Date, PairNumber = classCells[i].Pair }, 1);
+                        assignedCount++;
+                    }
+                }
+
+                if (assignedCount != Slots.Count)
+                {
+                    logger.LogWarning($"{algorithmName}: SeedSchedule неповний: {assignedCount}/{Slots.Count}");
+                    return false;
+                }
+
+                unassignedFirstSlots?.Clear();
+                lastAssignedSlot = Slots.Values.Last(x => x.IsAssigned).ScheduleSlot;
+                lastProcessingSlot = lastAssignedSlot;
+                logger.LogInformation($"{algorithmName}: SeedSchedule застосовано, призначено {assignedCount} слотів");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning($"{algorithmName}: SeedSchedule помилка: {ex.Message}");
+                return false;
+            }
+        }
+
         private void PreparePrivateCash()
         {
             firstSlotsByGroupSubjects = FirstTrackers
@@ -104,8 +178,20 @@ namespace AcaTime.Algorithm.Genetic.Services
 
             try
             {
-                // Запуск рекурсії для пошуку розкладу
-                success = AssignSlots(1);
+                if (!string.IsNullOrWhiteSpace(Parameters.SeedSchedule))
+                {
+                    success = ApplySeedSchedule(Parameters.SeedSchedule);
+                    if (!success)
+                    {
+                        logger.LogWarning($"{algorithmName}: не вдалося застосувати SeedSchedule, запускаємо звичайний пошук");
+                        success = AssignSlots(1);
+                    }
+                }
+                else
+                {
+                    // Запуск рекурсії для пошуку розкладу
+                    success = AssignSlots(1);
+                }
             }
             catch (OperationCanceledException)
             {
