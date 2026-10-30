@@ -42,9 +42,10 @@ Feasibility + optimisation layer in `itc2019-benchmark/tools/`:
   Components: time 2,732 (x2), room 436, dist 95 (x20).
 - Baseline ladder: feasibility seed 22,267 -> optimizer 11,450 -> targeted LNS
   9,041 -> 7,938 -> **7,800**.
-- Reference: proven optimum 4,215 (Holm/Mikkelsen); published solver values
-  include 5,817 / 6,774 / 8,044; UniTime out-of-box 8,990. So 7,800 sits
-  between the 6,774 and 8,044 published values.
+- Reference: proven optimum 4,215 (Holm/Mikkelsen); competition finalists
+  6,774 / 7,358 / 8,044 (plus 4,215 for Holm and Rappos); UniTime 2-h average
+  5,817. So 7,800 sits between the 7,358 and 8,044 finalist values, but above
+  UniTime's 2-h average.
 
 ### GA on ITC (adapted operators, measured)
 - `SeedSchedule` starts units from a feasible schedule without narrowing
@@ -151,9 +152,10 @@ W7. Experimental protocol and write-up
 | near-optimal | ~4,500-5,000 | W2-W5 + extensive tuning + multi-day compute | research scale |
 | match optimum 4,215 | 4,215 | MIP/lower-bound method | not a GA target |
 
-Competition context: winners 4,215 (proven optimal), published values
-5,817 / 6,774 / 8,044; UniTime 8,990. "Competitive" should be stated as
-mid-field with stated budgets, not as beating MIP solvers.
+Competition context: winners 4,215 (proven optimal), finalists 6,774 / 7,358 /
+8,044; UniTime 2-h average 5,817. "Competitive" should be stated as lower
+mid-field among finalists with stated budgets, not as beating MIP solvers or
+UniTime.
 
 ---
 
@@ -264,9 +266,12 @@ budget, but OFFICIAL cost does not, because room assignment/penalties are
 outside the GA objective (room-pass variance between runs). This justifies W5
 (room-aware fitness) as the next quality lever; W3 crossover remains optional.
 
-Best GA official vs references: 9,424 (GA) vs 7,800 (LNS pipeline) vs 8,990
-(UniTime out-of-box) vs 4,215 (proven optimum). The GA now improves a strong
-optimised baseline by 18% and lands within ~5% of UniTime's out-of-box figure.
+Best GA official vs references: 9,424 (GA) vs 7,800 (LNS pipeline) vs 5,817
+(UniTime 2-h average) vs 6,774 (best non-optimal finalist) vs 4,215 (proven
+optimum). The GA improves a strong optimised baseline by 18%, but remains
+behind all competition finalists and UniTime. The earlier "8,990 UniTime"
+comparison was a misreading: 8,990 is the first ITC milestone, not a solver
+result.
 
 Artifacts: out/tg-fal17/sol-ga-9424.json, solution-ga-9424.xml, run jsons
 run-genetic-20261030-145014.json / -145514.json.

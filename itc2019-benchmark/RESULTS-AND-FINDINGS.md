@@ -18,13 +18,15 @@ existing AcaTime algorithms and our extensions on it. The constructive
 Default DFS hits a structural wall at ~500 classes; a dedicated feasibility
 layer (min-conflicts) plus cost optimisation (targeted large-neighbourhood
 search) solves the full 711-class instance at **7,800 official cost**
-(feasible; optimum 4,215; mid-field among published solvers). The GA, kept
-byte-identical for the AcaTime task, was extended with opt-in ITC operators
-(class scans, eviction chains with backtracking, ITC-only operator cycle) and
-seeded from feasible solutions; it improves a raw feasible seed by ~54%
-(22,267 -> 10,200) and improves an already-optimised baseline from 11,450 to
-**9,424** official in 300 s. All AcaTime behaviour is preserved (regression
-verified); all ITC work is additive and off by default.
+(feasible; between the 7,358 and 8,044 competition-finalist results; optimum
+4,215; above UniTime's 2-h average of 5,817). The GA, kept byte-identical for
+the AcaTime task, was extended with opt-in ITC operators (class scans,
+eviction chains with backtracking, ITC-only operator cycle) and seeded from
+feasible solutions; it improves a raw feasible seed by ~54% (22,267 -> 10,200)
+and improves an already-optimised baseline from 11,450 to **9,424** official
+in 300 s, though it remains behind all five competition finalists and
+UniTime. All AcaTime behaviour is preserved (regression verified); all ITC
+work is additive and off by default.
 
 ---
 
@@ -41,8 +43,9 @@ exactly when giant SameAttendees/NotOverlap cliques enter the cut
 mitigations tested and shown ineffective (see F1).
 
 C3. **Feasibility-first optimisation pipeline**: min-conflicts feasibility +
-room assignment + targeted LNS reaches a certified mid-field result on the
-full instance (7,800 vs 8,990 UniTime out-of-box, 4,215 optimum).
+room assignment + targeted LNS reaches a certified result of 7,800 on the
+full instance (competition finalists 6,774 / 7,358 / 8,044, plus two 4,215
+optima; UniTime 2-h average 5,817; optimum 4,215).
 
 C4. **Domain-adapter GA**: one GA core with a series adapter (AcaTime,
 unchanged) and an opt-in ITC adapter (class-pattern operators, eviction-chain
@@ -108,8 +111,11 @@ highest-degree class; every subset contains the previous one.
 
 Artifacts: `sol-targeted-7800.json`, `solution-targeted.xml`.
 
-Reference points (official ITC2019): proven optimum 4,215; published solver
-values include 5,817 / 6,774 / 8,044; UniTime out-of-box 8,990.
+Reference points (official ITC2019): proven optimum 4,215; competition
+finalists 6,774 (Lemos), 7,358 (Er-rhaimini), 8,044 (Gashi), with Holm and
+Rappos also reaching 4,215; UniTime 2-h average 5,817 (10 runs, journal
+Table 7). Note: the earlier "UniTime out-of-box 8,990" was a misreading —
+8,990 is the ITC 2019 first milestone (M1), not a UniTime result.
 
 ### 4.3 GA on ITC (official scorer; all final solutions feasible)
 

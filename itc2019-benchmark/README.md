@@ -362,11 +362,14 @@ Results (tg-fal17 reduced, official scorer as referee):
 | targeted LNS, second warm start (best) | **7800** | 2732 | 436 | 95 |
 
 Context vs official ITC2019 (tg-fal17 reduced): proven optimum 4215
-(Holm/Mikkelsen), published solver values in the 2025 journal comparison
-4,215 / 5,817 / 6,774 / 8,044, UniTime out-of-box 8,990. 7800 is between the
-6,774 and 8,044 published values — mid-field quality, 1.85x the optimum,
-better than UniTime's out-of-the-box result. Remaining gap is dominated by
-soft SameDays violations (83 units = 1660) and time penalties 2732 (x2).
+(Holm/Mikkelsen); competition finalists 6,774 (Lemos), 7,358 (Er-rhaimini),
+8,044 (Gashi), with Holm and Rappos also reaching 4,215; UniTime 2-h average
+5,817 (10 runs, 2022 journal comparison). 7800 is between the 7,358 and 8,044
+finalist results — lower mid-field among finalists, 1.85x the optimum, but
+above UniTime's 2-h average. The earlier "UniTime out-of-box 8,990" was a
+misreading: 8,990 is the ITC 2019 first milestone (M1), not a solver result.
+Remaining gap is dominated by soft SameDays violations (83 units = 1660) and
+time penalties 2732 (x2).
 
 Artifacts: out/tg-fal17/sol-targeted-7800.json,
 out/tg-fal17/solution-targeted.xml (ITC-canonical).
