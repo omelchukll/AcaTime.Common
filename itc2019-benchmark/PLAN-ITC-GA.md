@@ -43,9 +43,9 @@ Feasibility + optimisation layer in `itc2019-benchmark/tools/`:
 - Baseline ladder: feasibility seed 22,267 -> optimizer 11,450 -> targeted LNS
   9,041 -> 7,938 -> **7,800**.
 - Reference: proven optimum 4,215 (Holm/Mikkelsen); competition finalists
-  6,774 / 7,358 / 8,044 (plus 4,215 for Holm and Rappos); UniTime 2-h average
-  5,817. So 7,800 sits between the 7,358 and 8,044 finalist values, but above
-  UniTime's 2-h average.
+  6,774 / 7,358 / 8,044 (plus 4,215 for Holm and Rappos); UniTime 2-h best
+  5,817, 50-run average 6,644. So 7,800 sits between the 7,358 and 8,044
+  finalist values, but above both UniTime figures.
 
 ### GA on ITC (adapted operators, measured)
 - `SeedSchedule` starts units from a feasible schedule without narrowing
@@ -156,7 +156,7 @@ W7. Experimental protocol and write-up
 | match optimum 4,215 | 4,215 | MIP/lower-bound method | not a GA target |
 
 Competition context: winners 4,215 (proven optimal), finalists 6,774 / 7,358 /
-8,044; UniTime 2-h average 5,817. "Competitive" should be stated as lower
+8,044; UniTime 2-h best 5,817 (50-run average 6,644). "Competitive" should be stated as lower
 mid-field among finalists with stated budgets, not as beating MIP solvers or
 UniTime.
 
@@ -273,8 +273,8 @@ outside the GA objective (room-pass variance between runs). This justified W5
 next lever.
 
 Best GA official vs references: 9,424 (GA) vs 7,800 (LNS pipeline) vs 5,817
-(UniTime 2-h average) vs 6,774 (best non-optimal finalist) vs 4,215 (proven
-optimum). The GA improves a strong optimised baseline by 18%, but remains
+(UniTime 2-h best; 6,644 50-run average) vs 6,774 (best non-optimal finalist)
+vs 4,215 (proven optimum). The GA improves a strong optimised baseline by 18%, but remains
 behind all competition finalists and UniTime. The earlier "8,990 UniTime"
 comparison was a misreading: 8,990 is the first ITC milestone, not a solver
 result.
@@ -293,7 +293,8 @@ run-genetic-20261030-145014.json / -145514.json.
   collisions. Joint `solve.py InitSol=...` repair is required.
 - Best certified after repair: **7,310** (time 2,684, room 422, dist 76),
   feasible, official scorer. This is 490 better than 7,800 and better than the
-  7,358/8,044 finalists; still behind 6,774, 5,817 and 4,215.
+  7,358/8,044 finalists; still behind 6,774, UniTime's 5,817 best (6,644
+  average) and 4,215.
 - Status: "GA + room-aware repair, best of 312 repair restarts", not a pure GA
   result. Artifacts: out/tg-fal17/ga-recheck/r2/rep-s296.json,
   solution-ga-7310.xml. This makes W5 (room-aware fitness) the clear next step.

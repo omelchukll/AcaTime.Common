@@ -19,7 +19,7 @@ Default DFS hits a structural wall at ~500 classes; a dedicated feasibility
 layer (min-conflicts) plus cost optimisation (targeted large-neighbourhood
 search) solves the full 711-class instance at **7,800 official cost**
 (feasible; between the 7,358 and 8,044 competition-finalist results; optimum
-4,215; above UniTime's 2-h average of 5,817). The GA, kept byte-identical for
+4,215; above UniTime's 5,817 best-2h result and its 6,644 50-run average). The GA, kept byte-identical for
 the AcaTime task, was extended with opt-in ITC operators (class scans,
 eviction chains with backtracking, ITC-only operator cycle) and seeded from
 feasible solutions; it improves a raw feasible seed by ~54% (22,267 -> 10,200)
@@ -50,7 +50,7 @@ mitigations tested and shown ineffective (see F1).
 C3. **Feasibility-first optimisation pipeline**: min-conflicts feasibility +
 room assignment + targeted LNS reaches a certified result of 7,800 on the
 full instance (competition finalists 6,774 / 7,358 / 8,044, plus two 4,215
-optima; UniTime 2-h average 5,817; optimum 4,215).
+optima; UniTime 2-h best 5,817, 50-run average 6,644; optimum 4,215).
 
 C4. **Domain-adapter GA**: one GA core with a series adapter (AcaTime,
 unchanged) and an opt-in ITC adapter (class-pattern operators, eviction-chain
@@ -124,9 +124,10 @@ Artifacts: `sol-targeted-7800.json`, `solution-targeted.xml`.
 
 Reference points (official ITC2019): proven optimum 4,215; competition
 finalists 6,774 (Lemos), 7,358 (Er-rhaimini), 8,044 (Gashi), with Holm and
-Rappos also reaching 4,215; UniTime 2-h average 5,817 (10 runs, journal
-Table 7). Note: the earlier "UniTime out-of-box 8,990" was a misreading —
-8,990 is the ITC 2019 first milestone (M1), not a UniTime result.
+Rappos also reaching 4,215; UniTime's 2-h result is 5,817 (journal Table 7;
+the earlier 50-run 2-h experiment reports best 5,795 and average 6,644).
+Note: the earlier "UniTime out-of-box 8,990" was a misreading — 8,990 is the
+ITC 2019 first milestone (M1), not a UniTime result.
 
 ### 4.3 GA on ITC (official scorer; all final solutions feasible)
 
@@ -405,8 +406,8 @@ the independent scorer:
 The 7,800 solution has time 2,732, room 436, distribution 95. The new solution
 improves all three components: time -96, room -14, distribution -380; total
 **-490 (-6.3%)**. It is better than the 7,358 (Er-rhaimini) and 8,044 (Gashi)
-finalists, but still behind 6,774 (Lemos), 5,817 (UniTime 2-h average) and
-4,215 (proven optimum).
+finalists, but still behind 6,774 (Lemos), UniTime's 5,817 best-2h result
+(50-run average 6,644) and 4,215 (proven optimum).
 
 ### 11.3 The critical caveat: GA output is not room-feasible
 

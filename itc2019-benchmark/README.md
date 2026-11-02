@@ -378,11 +378,12 @@ Results (tg-fal17 reduced, official scorer as referee):
 
 Context vs official ITC2019 (tg-fal17 reduced): proven optimum 4215
 (Holm/Mikkelsen); competition finalists 6,774 (Lemos), 7,358 (Er-rhaimini),
-8,044 (Gashi), with Holm and Rappos also reaching 4,215; UniTime 2-h average
-5,817 (10 runs, 2022 journal comparison). 7800 is between the 7,358 and 8,044
-finalist results — lower mid-field among finalists, 1.85x the optimum, but
-above UniTime's 2-h average. The earlier "UniTime out-of-box 8,990" was a
-misreading: 8,990 is the ITC 2019 first milestone (M1), not a solver result.
+8,044 (Gashi), with Holm and Rappos also reaching 4,215; UniTime's 2-h result
+is 5,817 (journal Table 7; the earlier 50-run 2-h experiment reports best
+5,795 and average 6,644). 7800 is between the 7,358 and 8,044 finalist results
+— lower mid-field among finalists, 1.85x the optimum, but above both UniTime
+figures. The earlier "UniTime out-of-box 8,990" was a misreading: 8,990 is the
+ITC 2019 first milestone (M1), not a solver result.
 Remaining gap is dominated by soft SameDays violations (83 units = 1660) and
 time penalties 2732 (x2).
 
@@ -416,8 +417,8 @@ adapter is not inert on the 7,800 solution. However, the raw GA output is
 official cost appears only after `solve.py InitSol=<GA output>` performs joint
 time+room repair. The best certified solution is **7,310** (time 2,684, room 422,
 distribution 76), better than 7,800 by 490 points and better than the 7,358 and
-8,044 finalists; it remains behind 6,774, UniTime's 5,817 average and the 4,215
-optimum. This is a "GA + room-aware repair, best of 312 restarts" result, not a
+8,044 finalists; it remains behind 6,774, UniTime's 5,817 best-2h result
+(average 6,644) and the 4,215 optimum. This is a "GA + room-aware repair, best of 312 restarts" result, not a
 standalone GA result; it is direct evidence for W5. Artifacts:
 `out/tg-fal17/ga-recheck/r2/rep-s296.json` and `solution-ga-7310.xml`.
 
