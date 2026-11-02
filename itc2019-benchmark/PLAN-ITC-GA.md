@@ -134,6 +134,9 @@ W6. Second instance: tg-spr18
      validate Precedence/DifferentDays hard handling end-to-end.
    - Acceptance: certified feasible tg-spr18 solution with official cost and
      comparison to 12,704 (proven optimum).
+   - Scale note: tg-fal17 (711 classes) and tg-spr18 (676) are both small.
+     After W6, use iku-fal17 (2,641 classes, no students) as the first genuine
+     scale test; agh-fal17 (5,081, with students) requires sectioning.
 
 W7. Experimental protocol and write-up
    - Seeds x runs, mean+best, stated budgets/hardware; ablations: seed ->

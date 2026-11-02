@@ -14,6 +14,15 @@ room unavailability/travel, distribution constraints, weighted cost) are mapped
 back to exactly one ITC solution, scored by `tools/score.py` implementing the
 official PATAT-2018 formulas. Results are therefore **official ITC 2019 costs**.
 
+**Instance scale.** tg-fal17 is an **Early/Small** ITC 2019 instance: 711
+classes, 36 courses, no students (official table). It is not one of the largest:
+the Early set alone goes up to 2,641 classes, and the medium/late sets include
+agh-fal17 (5,081), pu-proj-fal19 (8,813), muni-pdfx-fal17 (3,717) and
+iku-spr18 (2,782). Its difficulty comes from constraint density (79,299 hard
+class pairs, 459 hard distributions), not raw size. The 6.9k result is a
+small-instance result; iku-fal17 (2,641, no students) is the natural next scale
+test.
+
 Known deviations (documented, all conservative / guidance-level only):
 
 1. **Search-side hard-constraint checks are conservative.** The solver rejects a

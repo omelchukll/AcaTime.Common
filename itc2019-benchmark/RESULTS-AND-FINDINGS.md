@@ -239,8 +239,16 @@ slack.
   6,889). The scorer remains the referee.
 - Sub-instance ladder results are on nested subsets with unknown optima; only
   full-instance numbers are directly comparable to published results.
-- Single full instance so far (tg-fal17); a second instance is required for a
-  generality claim (tg-spr18; W6). The 6,889 result is a chained run; the
+- Single full instance so far, and it is an **Early/Small** ITC instance:
+  tg-fal17 has 711 classes, 36 courses and no students (official ITC table).
+  It is not one of the largest: the competition includes 1,239-2,641-class
+  Early instances, and late/medium instances such as agh-fal17 (5,081),
+  pu-proj-fal19 (8,813), muni-pdfx-fal17 (3,717) and iku-spr18 (2,782).
+  Its difficulty is density (79,299 hard class pairs; 459 hard distributions),
+  not raw size. The 6.9k result therefore does not establish scalability to
+  medium/large instances. A second instance (tg-spr18, 676 classes) is still
+  small; iku-fal17 (2,641 classes, no students) or agh-fal17 (5,081, with
+  students) are the real scale tests. The 6,889 result is a chained run; the
   independent 600 s results are 6,919/6,930, and independent 300 s runs give
   median 7,325. Report both.
 - Budgets differ from the competition (minutes vs unlimited); state them in
@@ -322,7 +330,9 @@ SERVER_URL=http://localhost:5129/ ALGORITHM_NAME=Genetic \
    (6,930 -> 6,889 moved actual room cost but not the proxy).
 3. **W6 — second instance tg-spr18**: enforce hard SameRoom (room phase and/or
    time-search penalty), validate Precedence/DifferentDays hard handling;
-   produce a certified tg-spr18 result vs the 12,704 optimum.
+   produce a certified tg-spr18 result vs the 12,704 optimum. tg-spr18 is also
+   small (676 classes); after it, iku-fal17 (2,641 classes, no students) is the
+   first genuine scale test.
 4. **Experimental protocol for the paper**: multiple seeds/runs, mean+best,
    stated budgets/hardware, ablations (seed -> W2 -> W4 -> W2b -> W5 -> W3),
    and a comparison table vs official solvers for both instances.
