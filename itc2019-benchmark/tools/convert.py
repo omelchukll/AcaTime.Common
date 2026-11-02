@@ -12,6 +12,12 @@ rules from seeing cross-class interactions (all inter-class semantics live in th
 generated constraint scripts).
 
 Usage: python3 tools/convert.py data/tg-fal17_reduced.xml [outdir_base]
+       [--room-aware | --room-aware-exact]
+
+--room-aware writes api-scheduledata-roomaware.json with a per-meeting room
+relaxation in the generated objective; --room-aware-exact writes
+api-scheduledata-roomaware-exact.json with one room per class. The default DTO
+is untouched in both cases.
 """
 
 import json
@@ -228,7 +234,7 @@ def compute_derived(inst):
     inst["classIndexByClassId"] = meta_index
 
 
-def build_dto(inst):
+def build_dto(inst, room_aware=False, room_exact=False):
     classes = inst["classes"]
     starts = inst["starts"]
     base = SG.BASE_DATE
@@ -320,7 +326,9 @@ def build_dto(inst):
                                   SelectorScript=None,
                                   MainScript=SG.gen_official_cost(inst, cm, travels, pairs,
                                                                   inst["weights"]["time"],
-                                                                  inst["weights"]["distribution"]))],
+                                                                  inst["weights"]["distribution"],
+                                                                  room_aware=room_aware,
+                                                                  room_exact=room_exact))],
         ScheduleSlotEstimations=[dict(Id=2, Name="itc-time-guidance",
                                       Description="candidate time penalty guidance",
                                       SelectorScript=None,
@@ -388,20 +396,30 @@ def apply_pin(inst, pin_path):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != "--pin"]
+    room_exact = "--room-aware-exact" in sys.argv
+    room_aware = room_exact or "--room-aware" in sys.argv
+    args = [a for a in sys.argv[1:]
+            if a not in ("--pin", "--room-aware", "--room-aware-exact")]
     pin_path = sys.argv[sys.argv.index("--pin") + 1] if "--pin" in sys.argv else None
     src = args[0]
     inst = parse_instance(src)
     compute_derived(inst)
     if pin_path:
         apply_pin(inst, pin_path)
-    dto, cm, travels, partners, pairs = build_dto(inst)
+    dto, cm, travels, partners, pairs = build_dto(
+        inst, room_aware=room_aware, room_exact=room_exact)
 
-    out_base = sys.argv[2] if len(sys.argv) > 2 else "."
+    out_base = args[1] if len(args) > 1 and args[1] != "--pin" else "."
     outdir = os.path.join(out_base, "out", inst["name"])
     os.makedirs(outdir, exist_ok=True)
+    if room_exact:
+        dto_name = "api-scheduledata-roomaware-exact.json"
+    elif room_aware:
+        dto_name = "api-scheduledata-roomaware.json"
+    else:
+        dto_name = "api-scheduledata.json"
 
-    with open(os.path.join(outdir, "api-scheduledata.json"), "w") as f:
+    with open(os.path.join(outdir, dto_name), "w") as f:
         json.dump(dto, f, separators=(",", ":"))
 
     meta = dict(
@@ -425,8 +443,11 @@ def main():
     with open(os.path.join(outdir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
     print(json.dumps(summary, indent=1))
-    mb = os.path.getsize(os.path.join(outdir, "api-scheduledata.json")) / 1e6
-    print("api-scheduledata.json: %.1f MB" % mb)
+    if room_aware:
+        mode = "exact one-room-per-class" if room_exact else "per-meeting relaxation"
+        print("room-aware objective: enabled (%s; generated estimator adds room penalty + collision penalty)" % mode)
+    mb = os.path.getsize(os.path.join(outdir, dto_name)) / 1e6
+    print("%s: %.1f MB" % (dto_name, mb))
 
 
 if __name__ == "__main__":

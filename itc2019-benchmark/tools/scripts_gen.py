@@ -25,6 +25,11 @@ Solver-side (search-time) hard-constraint enforcement is CONSERVATIVE for the
 class-level relation formulas: rejection happens if ANY pair of matching candidates
 violates the formula. The scorer applies the exact official semantics on the final
 chosen candidates.
+
+Optional room-aware objective (converter --room-aware): the generated
+itc-official-cost script also computes a greedy room assignment and adds room
+penalties + a collision penalty. It is opt-in; the default generated script is
+byte-identical to the pre-W5 one.
 """
 
 BASE_DATE = (2025, 9, 1)  # start-of-season Monday
@@ -79,6 +84,75 @@ def build_candidate_arrays(meta):
         cl_off.append(len(c_start))
     return dict(cl_ids=cl_ids, c_start=c_start, c_len=c_len, c_pen=c_pen,
                 c_d=c_d, c_w=c_w, cl_off=cl_off, starts=meta["starts"])
+
+
+def _room_blocked(unavail, week, dow, start, length):
+    """Same semantics as tools/roomsearch.py: unavailable window overlaps."""
+    for u in unavail:
+        if isinstance(u, dict):
+            ud, us, ul, uw = u["days"], u["start"], u["length"], u["weeks"]
+        else:
+            ud, us, ul, uw = u
+        if dow < len(ud) and week < len(uw) and ud[dow] == "1" and uw[week] == "1" \
+                and start < us + ul and us < start + length:
+            return True
+    return False
+
+
+def build_room_arrays(meta):
+    """Room data for the ITC room-aware objective.
+
+    The GA never assigns rooms in ITC mode (rooms are a post-pass), so fitness
+    must reason about a *feasible room assignment for the current time
+    structure* without persisting it. We encode:
+      - per candidate: a bitmask of rooms that are allowed (capacity and
+        unavailability) at that candidate's meetings;
+      - per candidate: the set of pair slots whose start lies inside the
+        meeting interval (room occupancy is checked/marked there);
+      - per class/room: the official room penalty.
+    The generated estimator greedily assigns rooms per date/pair cell, adds the
+    room penalties, and charges a large penalty for each collision. It is a
+    heuristic (a greedy interval/list assignment), so it is used only in the
+    opt-in `--room-aware` conversion; the scorer stays the referee.
+    """
+    rooms = meta["rooms"]
+    rids = sorted(int(r) for r in rooms)
+    rix = {rid: i for i, rid in enumerate(rids)}
+    n_rooms = len(rids)
+    classes = meta["classes"]
+
+    has_room, clr_nrooms, c_rmask, c_pcell = [], [], [], []
+    clr_pen = [0] * (len(classes) * n_rooms)
+    for ci, c in enumerate(classes):
+        has_room.append(1 if c["hasRoom"] else 0)
+        clr_nrooms.append(len(c["rooms"]) if c["hasRoom"] else 0)
+        for t in c["times"]:
+            mask = 0
+            meetings = [(wi, di) for wi, chw in enumerate(t["weeks"]) if chw == "1"
+                        for di, chd in enumerate(t["days"]) if chd == "1"]
+            if c["hasRoom"]:
+                for r in c["rooms"]:
+                    rid = int(r["id"])
+                    rt = rooms.get(str(rid)) or rooms.get(rid)
+                    if rt is None or int(rt["capacity"]) < int(c["limit"]):
+                        continue
+                    if any(_room_blocked(rt["unavailable"], w, d, t["start"], t["length"])
+                           for (w, d) in meetings):
+                        continue
+                    mask |= 1 << rix[rid]
+            c_rmask.append(mask)
+            pc = 0
+            for p, s in enumerate(meta["starts"]):
+                if s >= t["start"] and s < t["start"] + t["length"]:
+                    pc |= 1 << p
+            c_pcell.append(pc)
+        for r in c["rooms"]:
+            rid = int(r["id"])
+            if rid in rix:
+                clr_pen[ci * n_rooms + rix[rid]] = int(r.get("penalty", 0))
+    return dict(n_rooms=n_rooms, has_room=has_room, clr_nrooms=clr_nrooms,
+                n_buckets=max(clr_nrooms, default=0) + 1, c_rmask=c_rmask,
+                c_pcell=c_pcell, clr_pen=clr_pen)
 
 
 def build_travel_arrays(meta, pin_rooms=None):
@@ -472,7 +546,7 @@ OFFICIAL_COST_BODY = """
         if (chosen[ci] < 0) nMixed++;
         else timePen += C_PEN[chosen[ci]];
     }}
-
+{room_eval}
     for (int section = 0; section < 2; section++)
     {{
         int[] OFF = section == 0 ? SO_OFF : HA_OFF;
@@ -584,17 +658,146 @@ OFFICIAL_COST_BODY = """
             }}
         }}
     }}
-    long score = ({w_offset}L - {w_time}L * timePen - {w_dist}L * distPen
+    long score = ({w_offset}L - {w_time}L * timePen - {w_dist}L * distPen{room_terms}
                  - 1_000_000_000L * (nMixed + nHardVio) - unknownPen);
     if (score < int.MinValue) score = int.MinValue;
     return (int)score;
 }})"""
 
 
-def gen_official_cost(meta, cm, travels, pairs, w_time, w_dist):
-    return (_helper_block(meta, cm, travels, pairs=pairs)
-            + OFFICIAL_COST_BODY.format(
-                unsupported=UNKNOWN_PEN, w_offset=W_OFFSET, w_time=w_time, w_dist=w_dist))
+ROOM_CONFLICT_PEN = 1_000_000
+
+ROOM_ARRAYS = """
+int N_ROOMS = {n_rooms};
+int N_ROOM_BUCKETS = {n_buckets};
+{clr_has}
+{clr_nrooms}
+{c_rmask}
+{c_pcell}
+{clr_pen}
+"""
+
+ROOM_EVAL_BODY = """
+    long roomPen = 0;
+    int roomConf = 0;
+    int[] occ = new int[TOTAL_DAYS * STARTS.Length];
+    for (int pass = 0; pass < N_ROOM_BUCKETS; pass++)
+    {
+        foreach (var gs in season.GroupSubjects)
+        {
+            int ci = cix(gs.Id);
+            if (ci < 0 || CLR_HAS[ci] == 0 || CLR_NROOMS[ci] != pass) continue;
+            int k = chosen[ci];
+            if (k < 0) continue;
+            int rm = C_RMASK[k];
+            int pc = C_PCELL[k];
+            // Default W5 relaxation: assign a room per meeting. The final
+            // roomsearch pass enforces the official one-room-per-class rule.
+            foreach (var slot in gs.ScheduleSlots)
+            {
+                if (slot.Date == DateTime.MinValue) continue;
+                int di = (int)(slot.Date.Date - BASE_).TotalDays;
+                if (di < 0 || di >= TOTAL_DAYS) { roomConf++; continue; }
+                if (rm == 0) { roomConf++; roomPen += 100000; continue; }
+                int free = rm;
+                for (int p = 0; p < STARTS.Length; p++)
+                    if (((pc >> p) & 1) != 0) free &= ~occ[di * STARTS.Length + p];
+                int pick = -1, bestPen = int.MaxValue;
+                int pool = free != 0 ? free : rm;
+                if (free == 0) roomConf++;
+                for (int r = 0; r < N_ROOMS; r++)
+                    if (((pool >> r) & 1) != 0)
+                    {
+                        int pen = CLR_PEN[ci * N_ROOMS + r];
+                        if (pen < bestPen) { bestPen = pen; pick = r; }
+                    }
+                if (pick < 0) { roomConf++; continue; }
+                roomPen += bestPen;
+                for (int p = 0; p < STARTS.Length; p++)
+                    if (((pc >> p) & 1) != 0) occ[di * STARTS.Length + p] |= (1 << pick);
+            }
+        }
+    }
+"""
+
+ROOM_EVAL_BODY_PER_CLASS = """
+    long roomPen = 0;
+    int roomConf = 0;
+    int[] occ = new int[TOTAL_DAYS * STARTS.Length];
+    for (int pass = 0; pass < N_ROOM_BUCKETS; pass++)
+    {
+        foreach (var gs in season.GroupSubjects)
+        {
+            int ci = cix(gs.Id);
+            if (ci < 0 || CLR_HAS[ci] == 0 || CLR_NROOMS[ci] != pass) continue;
+            int k = chosen[ci];
+            if (k < 0) continue;
+            int rm = C_RMASK[k];
+            int pc = C_PCELL[k];
+            // Official ITC assigns ONE room per class (all its meetings), not
+            // one per meeting. Check the room against every meeting cell.
+            int free = rm;
+            bool seen = false;
+            foreach (var slot in gs.ScheduleSlots)
+            {
+                if (slot.Date == DateTime.MinValue) continue;
+                int di = (int)(slot.Date.Date - BASE_).TotalDays;
+                if (di < 0 || di >= TOTAL_DAYS) continue;
+                seen = true;
+                for (int p = 0; p < STARTS.Length; p++)
+                    if (((pc >> p) & 1) != 0) free &= ~occ[di * STARTS.Length + p];
+            }
+            if (!seen) continue;
+            if (rm == 0) { roomConf++; roomPen += 100000; continue; }
+            int pick = -1, bestPen = int.MaxValue;
+            int pool = free != 0 ? free : rm;
+            if (free == 0) roomConf++;
+            for (int r = 0; r < N_ROOMS; r++)
+                if (((pool >> r) & 1) != 0)
+                {
+                    int pen = CLR_PEN[ci * N_ROOMS + r];
+                    if (pen < bestPen) { bestPen = pen; pick = r; }
+                }
+            if (pick < 0) { roomConf++; continue; }
+            roomPen += bestPen;
+            foreach (var slot in gs.ScheduleSlots)
+            {
+                if (slot.Date == DateTime.MinValue) continue;
+                int di = (int)(slot.Date.Date - BASE_).TotalDays;
+                if (di < 0 || di >= TOTAL_DAYS) continue;
+                for (int p = 0; p < STARTS.Length; p++)
+                    if (((pc >> p) & 1) != 0) occ[di * STARTS.Length + p] |= (1 << pick);
+            }
+        }
+    }
+"""
+
+ROOM_SCORE_TERMS = " - 1L * roomPen - %dL * roomConf" % ROOM_CONFLICT_PEN
+
+
+def gen_official_cost(meta, cm, travels, pairs, w_time, w_dist, room_aware=False, room_exact=False):
+    parts = _helper_block(meta, cm, travels, pairs=pairs)
+    if room_aware:
+        ra = build_room_arrays(meta)
+        parts += "\n" + ROOM_ARRAYS.format(
+            n_rooms=ra["n_rooms"],
+            n_buckets=ra["n_buckets"],
+            clr_has=_c_arrays("CLR_HAS", ra["has_room"]),
+            clr_nrooms=_c_arrays("CLR_NROOMS", ra["clr_nrooms"]),
+            c_rmask=_c_arrays("C_RMASK", ra["c_rmask"]),
+            c_pcell=_c_arrays("C_PCELL", ra["c_pcell"]),
+            clr_pen=_c_arrays("CLR_PEN", ra["clr_pen"]))
+        body = OFFICIAL_COST_BODY.format(
+            unsupported=UNKNOWN_PEN, w_offset=W_OFFSET, w_time=w_time, w_dist=w_dist,
+            room_eval="__ROOM_EVAL__", room_terms="__ROOM_TERMS__")
+        body = body.replace("__ROOM_EVAL__",
+                            ROOM_EVAL_BODY_PER_CLASS if room_exact else ROOM_EVAL_BODY)
+        body = body.replace("__ROOM_TERMS__", ROOM_SCORE_TERMS)
+    else:
+        body = OFFICIAL_COST_BODY.format(
+            unsupported=UNKNOWN_PEN, w_offset=W_OFFSET, w_time=w_time, w_dist=w_dist,
+            room_eval="", room_terms="")
+    return parts + body
 
 
 # ----------------------------------------------------------------------------

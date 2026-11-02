@@ -1,8 +1,9 @@
 # AcaTime × ITC 2019 benchmark bridge
 
 Adaptation of ITC 2019 (PATAT 2018; Müller, Rudová, Müllerová) competition
-instances to AcaTime's solver, for benchmark experiments **without any changes to
-the algorithm code**. All artifacts live here; `AcaTime.Algorithm.*` is untouched.
+instances to AcaTime's solver. The transformation itself needs no algorithm
+changes; the later GA adaptation is strictly opt-in (defaults preserve the
+original AcaTime behaviour — see the GA sections below). All artifacts live here.
 
 ## Scientific framing
 
@@ -22,10 +23,13 @@ Known deviations (documented, all conservative / guidance-level only):
 2. **SameAttendees travel:** rooms are not visible to constraint scripts, so the
    solver enforces `gap >= max_travel(candidate rooms)`; the scorer applies the
    exact room-dependent rule.
-3. **Room preference is not optimized during search.** Rooms are re-assigned in a
-   post-pass (`tools/post.py`) at class granularity (one room per class, minimal
-   penalty, respecting unavailability and occupancy). The GA/DFS estimation
-   therefore excludes the room-penalty criterion (weight 1 in tg-fal17).
+3. **Room preference is not optimized by default.** The standard conversion and
+   post-pass (`tools/post.py`) assign rooms at class granularity (one room per
+   class, respecting unavailability and occupancy), and the default GA objective
+   excludes the room criterion (weight 1 in tg-fal17). The opt-in
+   `--room-aware` conversion adds a room-feasibility/penalty proxy to the GA
+   fitness; the official room assignment still happens in the post-pass and the
+   scorer remains the referee (see W5 below).
 4. **Student sectioning**: not modeled. For tg-fal17 the student weight is 0 and
    there are no students, so costs are exact. Student-bearing instances would be
    "handicapped" runs (fixed external sectioning) and must be labeled as such.
@@ -51,6 +55,7 @@ Known deviations (documented, all conservative / guidance-level only):
     index; intra-class pattern consistency (all meetings from ONE candidate).
   * *Schedule estimation*: official-cost proxi = 1_000_000 − w_time·ΣtimePen −
     w_dist·ΣsoftPairPen − 1e9·(mixed/hard violations) − 10M·(unsupported soft).
+    With `--room-aware`, also − roomPen − 1e6·roomCollisions (W5).
   * *Slot value estimation*: candidate time-penalty guidance (higher = better).
 
 ## Pipeline
@@ -62,6 +67,7 @@ runner/ (AcaTime.ItcRunner)          local solver host (no server, no DB);
                                      replicates ScheduleGeneratorHost wiring
 tools/post.py                        candidate pinning + room consolidation
                                      -> out/<inst>/run-...-sol.json
+tools/run_from_solution.py           inverse: scored solution -> runner seed
 tools/score.py                       official validation + cost
                                      (+ --emit-xml for ITC-canonical solution)
 ```
@@ -382,9 +388,84 @@ pattern rewrites, or MIP-based large neighborhoods), not more repetitions.
 
 GA on top of the 7800 solution (2026-10-30, final check): seeded op9 run,
 300 s, 1 lineage — best stayed 992636 (= seed proxy 7364), zero accepted
-mutations. The adapted GA adds nothing to the LNS result; the 7800 official
-cost is a PIPELINE result (feasibility -> optimizer -> targeted LNS -> rooms),
-with no GA component.
+mutations. This was a single-run outcome and is superseded by the recheck below.
+
+## Recheck: 3 GA runs from 7,800 + room-aware repair (2026-10-30 late)
+
+Three independent 300 s runs from `seed-7800-run.json` with `Adapter=itc`,
+`ExtraItcOperators=3`, `IgnoreClassrooms=true`, `InitialPopulationSize=1`:
+
+| run | GA estimate | GA proxy | best official after repair | repair restarts |
+|---|---:|---:|---:|---:|
+| 1 | 993,424 | 6,576 | 7,639 | 60 |
+| 2 | 993,172 | 6,828 | **7,310** | 312 |
+| 3 | 992,940 | 7,060 | 9,488 | 24 |
+
+All three runs improved the time+distribution proxy (seed proxy 7,364), so the
+adapter is not inert on the 7,800 solution. However, the raw GA output is
+**room-infeasible**: fixed-time roomsearch stalls at 17/10/11 collisions. The
+official cost appears only after `solve.py InitSol=<GA output>` performs joint
+time+room repair. The best certified solution is **7,310** (time 2,684, room 422,
+distribution 76), better than 7,800 by 490 points and better than the 7,358 and
+8,044 finalists; it remains behind 6,774, UniTime's 5,817 average and the 4,215
+optimum. This is a "GA + room-aware repair, best of 312 restarts" result, not a
+standalone GA result; it is direct evidence for W5. Artifacts:
+`out/tg-fal17/ga-recheck/r2/rep-s296.json` and `solution-ga-7310.xml`.
+
+## W5: room-aware GA fitness (2026-11-02)
+
+The recheck above showed the missing term: rooms are outside the GA objective,
+so raw GA outputs are room-infeasible and only become scoreable after joint
+repair. W5 adds an **opt-in room-aware ITC objective** at conversion time:
+
+```bash
+python3 tools/convert.py data/tg-fal17_reduced.xml . --room-aware
+# writes api-scheduledata-roomaware.json; default DTO is unchanged
+```
+
+The generated `itc-official-cost` script now also computes a greedy room
+assignment for the current time structure: allowed-room masks (capacity +
+unavailability) per candidate, pair cells covered by each meeting interval,
+per-class/room penalties, `1e6` per room collision. The default `--room-aware`
+mode assigns a room per meeting (a relaxation of the official one-room-per-class
+rule); `--room-aware-exact` is the stricter one-room-per-class ablation. It is
+generated code only — no C# core change, no effect on the default DTO
+(byte-identical object verified).
+
+Five independent 300 s runs from the certified 7,800 seed, same GA parameters,
+then `roomsearch.py` to materialise rooms (it reported **0 conflicts and 0
+iterations** in all runs) and the official scorer:
+
+| run | GA estimate | official | time | room | dist |
+|---|---:|---:|---:|---:|---:|
+| r1 | 992,801 | 7,279 | 2,684 | 151 | 88 |
+| r2 | 992,998 | **7,042** | 2,700 | 102 | 77 |
+| r3 | 992,715 | 7,325 | 2,732 | 101 | 88 |
+| r4 | 992,664 | 7,386 | 2,732 | 122 | 90 |
+| r5 | 992,703 | 7,397 | 2,732 | 173 | 88 |
+
+Median **7,325**, best **7,042** — better than the non-room-aware best-after-312-
+restarts result (7,310) and all five runs are room-feasible without repair. Two
+independent 600 s runs reached **6,930** and **6,919** (time 2,684, room
+162/151, dist 70). Two chained 300 s runs from the 6,930 solution reached
+**6,889** (room 121), 115 points (1.7%) above the 6,774 finalist; the second
+chain step made no official progress. Report the chain separately from
+independent runs.
+
+The exact one-room-per-class ablation (`--room-aware-exact`) is slightly weaker
+at 600 s: 7,220 / 7,053. The per-meeting relaxation leaves the time/distribution
+search freer; the final roomsearch still found a valid one-room-per-class
+assignment with zero conflicts in every reported run.
+
+Other seeds: optimised 11,450 -> **8,823** in 300 s (vs 9,424 non-room-aware);
+feasibility 22,267 -> 10,767 in 180 s (slightly worse than the 10,200
+non-room-aware/repair result — room feasibility consumes search effort on weak
+seeds). Full tables and artifacts: `out/tg-fal17/ga-roomaware/SUMMARY.md`.
+
+Caveats: the default GA room objective is a per-meeting relaxation, and it is a
+greedy proxy (actual room penalty can move without a proxy move); room ids are
+still materialised in the post-pass; the 6,889 chain is not an independent-run
+statistic. This does not address tg-spr18's hard SameRoom (W6).
 
 ## Original-task regression status (2026-10-30)
 

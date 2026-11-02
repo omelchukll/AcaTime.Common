@@ -94,3 +94,5 @@ itc2019-benchmark/out/*/run-*.json
 itc2019-benchmark/out/*.xml
 itc2019-benchmark/out/*/meta.json
 itc2019-benchmark/out/*/out/
+itc2019-benchmark/out/*/api-scheduledata-roomaware.json
+itc2019-benchmark/out/*/api-scheduledata-roomaware-exact.json

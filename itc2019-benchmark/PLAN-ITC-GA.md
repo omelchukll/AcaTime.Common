@@ -122,7 +122,7 @@ W4. Exact sub-neighbourhood repair
      exact optimisation (exhaustive/branch-and-bound or OR-Tools CP-SAT).
    - Acceptance: cost gain per wall-clock on tg-fal17; document solver budget.
 
-W5. Fitness completeness
+W5. Fitness completeness — DONE (2026-11-02)
    - Include room feasibility/penalty in the ITC objective (co-optimise rooms
      or at least penalise room-hostile states), and add soft-SD-aware moves
      (SameDays violations dominate remaining cost).
@@ -146,7 +146,7 @@ W7. Experimental protocol and write-up
 
 | level | official tg-fal17 | what it needs | confidence |
 |---|---|---|---|
-| current | 7,800 (pipeline), 16,008 (GA) | — | done |
+| current | 6,889 (room-aware GA chain), 6,919/6,930 (independent 600 s) | W2+W5 | done |
 | mid-field | ~6,500-7,000 | W2 (+W5) | high, days |
 | strong mid-field | ~5,500-6,000 | W2+W3+W4, long runs | good, 1-2 weeks |
 | near-optimal | ~4,500-5,000 | W2-W5 + extensive tuning + multi-day compute | research scale |
@@ -239,7 +239,8 @@ then W3 crossover, W4 exact sub-neighbourhood repair, W5 room-aware fitness.
 - Measured (op11-only, 120 s, same seed): official 13,184 -> **11,176**
   (time 4080, room 556, dist 123).
 
-Current GA-vs-pipeline scoreboard (tg-fal17 full, official scorer):
+Pre-W5 GA-vs-pipeline scoreboard (tg-fal17 full, official scorer; see the W5
+progress section below for room-aware results):
 
 | method | budget | official |
 |---|---|---|
@@ -250,8 +251,9 @@ Current GA-vs-pipeline scoreboard (tg-fal17 full, official scorer):
 | GA Adapter=itc (9/10/11) | 180 s | **10,200** |
 | pipeline (feasibility -> optimizer -> targeted LNS) | ~10 min | **7,800** |
 
-The GA now improves the seed by ~54%; remaining gap to the LNS pipeline is
-the missing long-run/global search (W3 crossover, W5 room-aware fitness).
+The GA now improves the seed by ~54%; W5 (below) closed the room-feasibility
+gap and reached 6,889 chained / 6,919-6,930 independent 600 s. Remaining gap
+to the 6,774 finalist is the local optimum addressed by W3 crossover.
 
 
 ### Long-run outcomes (2026-10-30, final for this round)
@@ -263,8 +265,9 @@ the missing long-run/global search (W3 crossover, W5 room-aware fitness).
 
 Key observation: proxy (time+dist, rooms excluded) improves monotonically with
 budget, but OFFICIAL cost does not, because room assignment/penalties are
-outside the GA objective (room-pass variance between runs). This justifies W5
-(room-aware fitness) as the next quality lever; W3 crossover remains optional.
+outside the GA objective (room-pass variance between runs). This justified W5
+(room-aware fitness), now implemented and measured below; W3 crossover is the
+next lever.
 
 Best GA official vs references: 9,424 (GA) vs 7,800 (LNS pipeline) vs 5,817
 (UniTime 2-h average) vs 6,774 (best non-optimal finalist) vs 4,215 (proven
@@ -275,3 +278,48 @@ result.
 
 Artifacts: out/tg-fal17/sol-ga-9424.json, solution-ga-9424.xml, run jsons
 run-genetic-20261030-145014.json / -145514.json.
+
+### Recheck from the 7,800 LNS seed (2026-10-30 late) — W5 evidence
+- Three independent 300 s runs from `seed-7800-run.json` (same params:
+  `Adapter=itc`, `ExtraItcOperators=3`, `IgnoreClassrooms=true`,
+  `InitialPopulationSize=1`).
+- Seed estimate 992,636 (proxy 7,364). GA estimates: 993,424 / 993,172 /
+  992,940 -> proxy 6,576 / 6,828 / 7,060. All three improved the proxy; the
+  earlier "zero accepted moves" was a single-run outcome.
+- Raw GA output is room-infeasible: fixed-time roomsearch stalls at 17/10/11
+  collisions. Joint `solve.py InitSol=...` repair is required.
+- Best certified after repair: **7,310** (time 2,684, room 422, dist 76),
+  feasible, official scorer. This is 490 better than 7,800 and better than the
+  7,358/8,044 finalists; still behind 6,774, 5,817 and 4,215.
+- Status: "GA + room-aware repair, best of 312 repair restarts", not a pure GA
+  result. Artifacts: out/tg-fal17/ga-recheck/r2/rep-s296.json,
+  solution-ga-7310.xml. This makes W5 (room-aware fitness) the clear next step.
+
+### W5 — room-aware fitness: DONE (first version, 2026-11-02)
+- Opt-in converter flag `--room-aware`; writes `api-scheduledata-roomaware.json`
+  and leaves the default DTO byte-identical (verified by object comparison).
+- Generated `itc-official-cost` script now includes:
+  - per-candidate allowed-room bitmask (capacity + unavailability at that
+    candidate's meetings);
+  - per-candidate pair cells covered by the meeting interval;
+  - per-class/room official penalties;
+  - greedy room assignment ordered by room-list size (fewest first), cost
+    `roomPen + 1_000_000 * collisions`; default mode assigns per meeting
+    (relaxation), `--room-aware-exact` assigns one room per class.
+- No C# core changes; AcaTime default path untouched.
+- Five independent 300 s runs from the 7,800 seed:
+  7,279 / **7,042** / 7,325 / 7,386 / 7,397 (median 7,325, mean 7,286);
+  all roomsearch runs had **0 conflicts / 0 iterations** (no joint repair).
+- Two independent 600 s runs: **6,930 / 6,919**. Chained 300 s from 6,930:
+  **6,889** (time 2,684, room 121, dist 70); another chain step did not improve.
+- Exact one-room-per-class ablation: 7,355 (300 s), 7,220 / 7,053 (600 s);
+  the per-meeting relaxation is stronger because it leaves time/dist freer,
+  while the post-pass still found a valid one-room assignment (0 conflicts).
+- Other seeds: optimised 11,450 -> **8,823** in 300 s (vs 9,424 before);
+  feasibility 22,267 -> 10,767 in 180 s (room feasibility costs weak-seed time).
+- Room-aware proxy is greedy, so actual room cost can move with a flat proxy
+  (6,930 -> 6,889); the official scorer remains the referee.
+- Artifacts: `out/tg-fal17/ga-roomaware/` (+ SUMMARY.md), both room-aware DTOs,
+  seed reconstructions via `tools/run_from_solution.py`.
+- Next: W3 pattern crossover / stronger moves to close the remaining 115-point
+  gap to 6,774; W6 for tg-spr18 hard SameRoom.
