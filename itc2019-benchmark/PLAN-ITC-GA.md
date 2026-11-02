@@ -327,3 +327,22 @@ run-genetic-20261030-145014.json / -145514.json.
   seed reconstructions via `tools/run_from_solution.py`.
 - Next: W3 pattern crossover / stronger moves to close the remaining 115-point
   gap to 6,774; W6 for tg-spr18 hard SameRoom.
+
+### W6 — hard room constraints / iku-fal17: PARTIAL (2026-11-02)
+- Capacity rule corrected: ITC FAQ I1 says class limit is not compared with room
+  capacity; the room list is already suitable. Removed capacity filters from
+  score.py, roomsearch.py, solve.py, roomrepair.py, post.py and the room-aware
+  generator. tg-fal17 scores unchanged.
+- W6a DONE: `GroupRoomSolver` in roomsearch.py enforces hard SameRoom groups
+  (union-find, one room per group, allowed-room intersection); 102 groups
+  recognized on iku.
+- W6b PARTIAL: `roomrepair.py` reduces peak concurrency 263 -> 0 and has
+  peak/no-room/SameRoom/matching-deficiency penalties, but the fixed time
+  structure still has ~24k matching deficiency and ~1.8k room collisions;
+  CP-SAT confirms the fixed-time room model is INFEASIBLE.
+- `convert.py --room-aware` rejects >31 rooms explicitly (iku has 214; room
+  masks are 32-bit); needs room-list arrays or a Python/CP-SAT room-aware path.
+- iku status: time feasible in 44 s; no official score yet. Details:
+  out/iku-fal17/STATUS.md.
+- Next: room-aware time search (matching deficiency inside localsearch, or
+  CP-SAT/LNS co-optimization), then GroupRoomSolver + score; then tg-spr18.

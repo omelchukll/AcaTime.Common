@@ -42,8 +42,6 @@ def allowed_rooms(c, t, rooms):
         rt = rooms.get(str(r["id"])) or rooms.get(r["id"])
         if rt is None:
             continue
-        if rt["capacity"] < c["limit"]:
-            continue
         if any(RS.room_blocked(rt["unavailable"], w, d, s, l) for (w, d, s, l) in ms):
             continue
         ok.append((r["id"], r.get("penalty", 0)))
@@ -243,9 +241,6 @@ def main():
     solver = rebuild()
     solver.solve(time_limit=20, noise=0.1, restart_after=2000,
                  verbose=False, reinit=True)
-    if solver.total_conflicts() > 0 and break_deadlock():
-        print("deadlock broken", flush=True)
-
     def trial(idx, ms, rid):
         old_ms = solver.meetings[idx]
         old_room = solver.room[idx]
@@ -374,6 +369,9 @@ def main():
                             solver.allowed[bi] = b_old_allowed
                             solver.place(bi, b_old_room)
         return False
+
+    if solver.total_conflicts() > 0 and break_deadlock():
+        print("deadlock broken", flush=True)
 
     conf = solver.total_conflicts()
 

@@ -146,8 +146,6 @@ def main():
             feas = []
             for r in cc["rooms"]:
                 rinfo = meta["rooms"][str(r["id"])]
-                if rinfo["capacity"] < cc["limit"]:
-                    continue
                 if all(not room_blocked(rinfo["unavailable"], w, dow, st, ln)
                        for (w, dow, st, ln) in cells):
                     feas.append(r)
@@ -261,8 +259,6 @@ def main():
         cells = cells_of(cand_t)
         for r in cc["rooms"]:
             rinfo = meta["rooms"][str(r["id"])]
-            if rinfo["capacity"] < cc["limit"]:
-                continue
             if any(room_blocked(rinfo["unavailable"], w, dow, st, ln) for (w, dow, st, ln) in cells):
                 continue
             if not any(w == w2 and dow == dow2 and st < s2 + l2 and s2 < st + ln
@@ -302,8 +298,6 @@ def main():
                 cells = cells_of(t)
                 for r in cc["rooms"]:
                     rinfo = meta["rooms"][str(r["id"])]
-                    if rinfo["capacity"] < cc["limit"]:
-                        continue
                     if any(room_blocked(rinfo["unavailable"], w, dow, st, ln)
                            for (w, dow, st, ln) in cells):
                         continue

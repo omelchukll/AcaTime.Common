@@ -134,7 +134,7 @@ def build_room_arrays(meta):
                 for r in c["rooms"]:
                     rid = int(r["id"])
                     rt = rooms.get(str(rid)) or rooms.get(rid)
-                    if rt is None or int(rt["capacity"]) < int(c["limit"]):
+                    if rt is None:
                         continue
                     if any(_room_blocked(rt["unavailable"], w, d, t["start"], t["length"])
                            for (w, d) in meetings):
@@ -779,6 +779,11 @@ def gen_official_cost(meta, cm, travels, pairs, w_time, w_dist, room_aware=False
     parts = _helper_block(meta, cm, travels, pairs=pairs)
     if room_aware:
         ra = build_room_arrays(meta)
+        if ra["n_rooms"] > 31:
+            raise SystemExit(
+                "room-aware script currently encodes rooms as a 32-bit mask; "
+                "instance has %d rooms. Use a room-aware Python search or "
+                "extend the generated arrays to room lists." % ra["n_rooms"])
         parts += "\n" + ROOM_ARRAYS.format(
             n_rooms=ra["n_rooms"],
             n_buckets=ra["n_buckets"],

@@ -238,6 +238,10 @@ slack.
 - The W5 room proxy is a greedy assignment, not an exact min-cost room
   optimizer; actual room cost can improve while the proxy is flat (6,930 ->
   6,889). The scorer remains the referee.
+- **Room capacity is not a criterion**: per ITC FAQ I1, a room in a class
+  domain is already suitable; the scorer and room tools now follow this rule.
+  This matters for iku-fal17, where many class limits exceed the metadata
+  capacity of their listed rooms. tg-fal17 scores are unchanged.
 - Sub-instance ladder results are on nested subsets with unknown optima; only
   full-instance numbers are directly comparable to published results.
 - Single full instance so far, and it is an **Early/Small** ITC instance:
@@ -275,7 +279,9 @@ slack.
   `out/tg-fal17/ga-roomaware/` (r1-r5, r600/r600b, chains, exact ablation,
   weak180, opt11450; each with `sol.json`, `score.json`, `solution.xml`) and
   `out/tg-fal17/ga-roomaware/SUMMARY.md`.
-- Data: `data/tg-fal17_reduced.xml`, `out/tg-fal17/` (DTO, meta, runs).
+- Data: `data/tg-fal17_reduced.xml`, `data/iku-fal17_reduced.xml`
+  (competition-reduced; provenance in `data/README.md`), `out/tg-fal17/` and
+  `out/iku-fal17/` (DTO, meta, runs; W6 status in `out/iku-fal17/STATUS.md`).
 - Docs: `README.md` (methodology/results log), `PLAN-ITC-GA.md` (plan +
   progress log), this file (paper materials).
 - GA code: `AcaTime.Algorithm.Genetic/Services/Operations/`
@@ -329,11 +335,14 @@ SERVER_URL=http://localhost:5129/ ALGORITHM_NAME=Genetic \
 2. **Refine the room-penalty proxy** (optional, paired with W3): exact
    min-cost matching per cell instead of greedy, to reduce proxy/actual slack
    (6,930 -> 6,889 moved actual room cost but not the proxy).
-3. **W6 — second instance tg-spr18**: enforce hard SameRoom (room phase and/or
-   time-search penalty), validate Precedence/DifferentDays hard handling;
-   produce a certified tg-spr18 result vs the 12,704 optimum. tg-spr18 is also
-   small (676 classes); after it, iku-fal17 (2,641 classes, no students) is the
-   first genuine scale test.
+3. **W6 — hard room constraints and iku-fal17**: `GroupRoomSolver` now enforces
+   hard SameRoom (102 groups on iku) and the capacity rule was corrected. The
+   first iku test is time-feasible in 44 s but not room-feasible: peak 263 -> 0
+   after repair, yet matching deficiency remains ~24k and roomsearch ~1.8k
+   collisions; CP-SAT says the fixed-time room model is infeasible. The next
+   step is room-aware **time** search (matching deficiency in localsearch, or
+   CP-SAT/LNS co-optimization), then GroupRoomSolver + scorer. See
+   `out/iku-fal17/STATUS.md`. tg-spr18 (676 classes) comes after that.
 4. **Experimental protocol for the paper**: multiple seeds/runs, mean+best,
    stated budgets/hardware, ablations (seed -> W2 -> W4 -> W2b -> W5 -> W3),
    and a comparison table vs official solvers for both instances.

@@ -42,6 +42,12 @@ Known deviations (documented, all conservative / guidance-level only):
 4. **Student sectioning**: not modeled. For tg-fal17 the student weight is 0 and
    there are no students, so costs are exact. Student-bearing instances would be
    "handicapped" runs (fixed external sectioning) and must be labeled as such.
+5. **Room capacity is not compared with class limit.** Per ITC FAQ I1, a room
+   listed in a class domain is already suitable; the competition data has
+   already applied capacity/equipment filters. The scorer and room tools now
+   follow this rule. This matters for `iku-fal17` (many class limits exceed the
+   metadata capacity of their listed rooms), and it is required for official
+   comparability.
 
 ## Encoding (see `tools/scripts_gen.py` docstring)
 
@@ -476,6 +482,33 @@ Caveats: the default GA room objective is a per-meeting relaxation, and it is a
 greedy proxy (actual room penalty can move without a proxy move); room ids are
 still materialised in the post-pass; the 6,889 chain is not an independent-run
 statistic. This does not address tg-spr18's hard SameRoom (W6).
+
+## W6: iku-fal17 and hard room constraints (2026-11-02, in progress)
+
+`iku-fal17` (competition-reduced, 2,641 classes / 214 rooms / no students) was
+converted successfully. Time feasibility is easy (0 violations in 44 s), but it
+has **102 hard SameRoom groups** and a room-hostile time structure.
+
+Done so far:
+
+- **Capacity rule corrected**: the ITC FAQ says class limit is not compared with
+  room capacity; room lists are already suitable. Capacity filters were removed
+  from the scorer and room tools. tg-fal17 scores are unchanged.
+- **W6a GroupRoomSolver** in `tools/roomsearch.py`: union-find of required
+  SameRoom groups, one room per group, allowed-room intersection, group
+  occupancy. It recognizes all 102 groups on iku.
+- **W6b `tools/roomrepair.py`** prototype: peak-concurrency, no-room and
+  SameRoom-common-room penalties, plus per-cell matching deficiency. It removes
+  the 263-class peak overload, but the time structure still has ~24k matching
+  deficiency and ~1.8k room collisions; the fixed-time room model is
+  infeasible (CP-SAT confirms `INFEASIBLE`).
+- The GA room-aware path needs >31-room support (iku has 214; current generated
+  masks are 32-bit), so `--room-aware` now fails clearly instead of emitting an
+  uncompilable script.
+
+No official iku score yet. Next step is room-aware **time** search (matching
+deficiency in localsearch or CP-SAT/LNS), then `GroupRoomSolver` + scorer.
+Details: `out/iku-fal17/STATUS.md`.
 
 ## Original-task regression status (2026-10-30)
 

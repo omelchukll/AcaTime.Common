@@ -244,9 +244,9 @@ def build_dto(inst, room_aware=False, room_exact=False):
     def dt(v):
         return "%04d-%02d-%02dT00:00:00" % (v.year, v.month, v.day)
 
-    # classroom types: one per DISTINCT candidate-room list (keeps per-room type
-    # membership small for the solver's room filter). Sound because the filter is
-    # (capacity >= limit) AND (type match), and a type's room set == the list.
+    # classroom types: one per DISTINCT candidate-room list. The ITC room
+    # domain already encodes suitability; per FAQ I1, class limit is NOT
+    # compared with room capacity. A type's room set == the list.
     list_groups = {}
     for c in classes:
         if not c["hasRoom"]:

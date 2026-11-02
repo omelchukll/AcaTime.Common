@@ -1,0 +1,230 @@
+{
+ "feasible": false,
+ "violations": [
+  [
+   "capacity",
+   "class 1: room 190 too small (50)"
+  ],
+  [
+   "capacity",
+   "class 2: room 190 too small (50)"
+  ],
+  [
+   "capacity",
+   "class 173: room 59 too small (175)"
+  ],
+  [
+   "capacity",
+   "class 779: room 185 too small (35)"
+  ],
+  [
+   "capacity",
+   "class 780: room 185 too small (35)"
+  ],
+  [
+   "capacity",
+   "class 1170: room 38 too small (100)"
+  ],
+  [
+   "capacity",
+   "class 1225: room 190 too small (38)"
+  ],
+  [
+   "capacity",
+   "class 1226: room 190 too small (38)"
+  ],
+  [
+   "capacity",
+   "class 1230: room 29 too small (96)"
+  ],
+  [
+   "capacity",
+   "class 1258: room 190 too small (33)"
+  ],
+  [
+   "capacity",
+   "class 1259: room 190 too small (33)"
+  ],
+  [
+   "capacity",
+   "class 1266: room 190 too small (34)"
+  ],
+  [
+   "capacity",
+   "class 1267: room 190 too small (34)"
+  ],
+  [
+   "capacity",
+   "class 1292: room 159 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1293: room 159 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1294: room 159 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1295: room 159 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1296: room 156 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1297: room 159 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1298: room 156 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1299: room 159 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1366: room 48 too small (60)"
+  ],
+  [
+   "capacity",
+   "class 1369: room 48 too small (50)"
+  ],
+  [
+   "capacity",
+   "class 1370: room 48 too small (50)"
+  ],
+  [
+   "capacity",
+   "class 1732: room 44 too small (45)"
+  ],
+  [
+   "capacity",
+   "class 1733: room 44 too small (45)"
+  ],
+  [
+   "capacity",
+   "class 1735: room 44 too small (45)"
+  ],
+  [
+   "capacity",
+   "class 1808: room 179 too small (90)"
+  ],
+  [
+   "capacity",
+   "class 1809: room 179 too small (90)"
+  ],
+  [
+   "capacity",
+   "class 1837: room 160 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1838: room 160 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1851: room 38 too small (45)"
+  ],
+  [
+   "capacity",
+   "class 1854: room 43 too small (45)"
+  ],
+  [
+   "capacity",
+   "class 1856: room 38 too small (45)"
+  ],
+  [
+   "capacity",
+   "class 1859: room 160 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1860: room 160 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1861: room 198 too small (45)"
+  ],
+  [
+   "capacity",
+   "class 1862: room 198 too small (45)"
+  ],
+  [
+   "capacity",
+   "class 1863: room 160 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1864: room 160 too small (40)"
+  ],
+  [
+   "capacity",
+   "class 1868: room 38 too small (45)"
+  ],
+  [
+   "capacity",
+   "class 1869: room 38 too small (45)"
+  ],
+  [
+   "capacity",
+   "class 2158: room 40 too small (150)"
+  ],
+  [
+   "capacity",
+   "class 2159: room 172 too small (150)"
+  ],
+  [
+   "capacity",
+   "class 2160: room 90 too small (150)"
+  ],
+  [
+   "capacity",
+   "class 2161: room 40 too small (150)"
+  ],
+  [
+   "capacity",
+   "class 2191: room 195 too small (50)"
+  ],
+  [
+   "capacity",
+   "class 2192: room 195 too small (50)"
+  ],
+  [
+   "capacity",
+   "class 2193: room 198 too small (50)"
+  ],
+  [
+   "capacity",
+   "class 2194: room 198 too small (50)"
+  ]
+ ],
+ "n_violations": 4348,
+ "hard_violations": 72,
+ "cost": {
+  "time": 70294,
+  "room": 14105,
+  "distribution": 808,
+  "student": 0,
+  "weights": {
+   "time": 1,
+   "room": 1,
+   "distribution": 30,
+   "student": 0
+  },
+  "total": 108639
+ },
+ "soft_violation_counts": {
+  "SameAttendees": 0,
+  "NotOverlap": 8,
+  "SameDays": 18,
+  "SameRoom": 19,
+  "WorkDay": 1,
+  "Precedence": 154,
+  "SameStart": 2
+ },
+ "unsupported_types": []
+}

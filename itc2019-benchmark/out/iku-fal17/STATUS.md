@@ -1,0 +1,112 @@
+# iku-fal17: W6 status (2026-11-02)
+
+## Instance / reference
+
+Official **competition-reduced** file `data/iku-fal17_reduced.xml`
+(DTU 10.11583/DTU.20014127, MD5 `a91541757cedc71f29013855e9fe98d1`):
+
+- 2,641 classes, 214 rooms, 14 weeks, 0 students
+- 37,044 meetings, 84,100 candidate patterns
+- 23,229 hard class pairs (1,099 SameAttendees, 475 NotOverlap, 159 SameDays,
+  102 SameRoom, 27 Precedence, 18 SameTime, 9 Overlap, 2 DifferentDays, plus
+  WorkDay variants)
+- 1,070 soft pairs
+
+Reference results:
+
+| method | cost |
+|---|---:|
+| lower bound (DSUM) | 18,109 |
+| best known (Holm/Mikkelsen) | 18,968 |
+| ITC milestone M2 | 19,080 |
+| UniTime 2020, best of 50 runs (2 h) | 27,867 |
+| UniTime 2020, average of 50 runs | 29,553 |
+| UniTime updated 2-h result (journal) | 28,178 |
+| Rappos et al. | 26,840 |
+| Er-rhaimini | 44,482 |
+| Gashi | 50,613 |
+
+The UniTime 2020 paper explicitly notes that UniTime did worst on the two
+no-student instances (`iku-fal17`, `tg-fal17`).
+
+## What is implemented
+
+### Capacity correction (important)
+
+The ITC FAQ (I1) states: *a room listed in the class domain is already suitable;
+do not compare class limit with room capacity*. Our scorer and room tools were
+filtering by capacity, which is wrong. Capacity filters were removed from:
+
+- `tools/score.py`
+- `tools/roomsearch.py`
+- `tools/solve.py`
+- `tools/roomrepair.py`
+- `tools/post.py`
+- `tools/scripts_gen.py` (room-aware masks)
+
+No tg-fal17 score changed (verified: 7,800 and 7,042 remain feasible with the
+same costs).
+
+### W6a: hard SameRoom groups
+
+`tools/roomsearch.py` now has a `GroupRoomSolver` used when the instance has
+required SameRoom distributions:
+
+- union-find groups of classes that must share one room;
+- one room per group, from the intersection of allowed rooms;
+- group meeting occupancy and intra-group overlap checks;
+- class-level output (all members receive the same room id).
+
+On iku it recognizes **102 hard SameRoom groups**; SameRoom violations are no
+longer in the output. Room collisions remain (see below).
+
+### W6b: room-aware time repair (prototype)
+
+`tools/roomrepair.py` keeps the time assignment hard-feasible and hill-climbs:
+
+- peak concurrency above the number of rooms;
+- classes with no allowed room;
+- hard SameRoom groups without a common room;
+- (added) per-cell bipartite matching deficiency between active classes and
+  their allowed rooms.
+
+On the 44 s time-feasible solution it removes the peak overload (263 -> 0),
+but the matching deficiency is still ~24k and roomsearch still reports ~1.8k
+room collisions. The fixed time structure is not room-feasible. CP-SAT (with
+one-room-per-class and allowed-room constraints) returns `INFEASIBLE` in
+<1 s, confirming this.
+
+### GA room-aware path
+
+`convert.py --room-aware` cannot currently encode iku: the generated room mask
+is a 32-bit `int`, and iku has 214 rooms. A clear guard now stops the conversion
+instead of producing an uncompilable script. Extending the generated arrays to
+room lists (or using a Python/CP-SAT room-aware search) is required.
+
+## Current certified status
+
+**No official iku-fal17 solution yet.** Time feasibility is solved; room
+feasibility is not. This is the correct place to stop before claiming a score.
+
+## Next steps
+
+1. Integrate room availability into the **time search** (not a post-hoc pass):
+   add a matching/Hall-deficiency term per (week, day) cell to localsearch, or
+   use CP-SAT/LNS to co-optimize time + room.
+2. Extend the generated room-aware objective to >31 rooms (room-list arrays
+   instead of bitmasks), then use the GA as a strong-seed room-aware repair.
+3. Re-run:
+   - localsearch with room-aware objective;
+   - `roomsearch.py` (GroupRoomSolver);
+   - `score.py`.
+4. Target: feasible first, then compare with UniTime 27,867/29,553 and the
+   best known 18,968.
+
+## Artifacts
+
+- `out/iku-fal17/test/run-ls-60.json` — time-feasible, 0 time violations, 44 s
+- `out/iku-fal17/test/run-roomrepair-120b.json` — peak 0, matching deficiency
+- `out/iku-fal17/test/sol-roomrepair-120b.json` — group room assignment,
+  ~1.8k room collisions, not feasible
+- `out/iku-fal17/ga-smoke/` — failed GA compile for 214-room mask (diagnostic)
+- `out/iku-fal17/STATUS.md` — this file

@@ -1,0 +1,230 @@
+{
+ "feasible": false,
+ "violations": [
+  [
+   "room-collision",
+   "room 202 double-booked week 0 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 1 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 2 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 3 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 4 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 5 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 6 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 7 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 8 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 9 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 10 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 11 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 12 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 202 double-booked week 13 day 2: classes 50 & 2600"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 0 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 1 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 2 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 3 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 4 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 5 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 6 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 7 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 8 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 9 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 10 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 11 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 12 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 32 double-booked week 13 day 1: classes 1590 & 1662"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 0 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 1 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 2 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 3 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 4 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 5 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 6 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 7 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 8 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 9 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 10 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 11 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 12 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 5 double-booked week 13 day 0: classes 54 & 1069"
+  ],
+  [
+   "room-collision",
+   "room 58 double-booked week 0 day 1: classes 55 & 821"
+  ],
+  [
+   "room-collision",
+   "room 58 double-booked week 1 day 1: classes 55 & 821"
+  ],
+  [
+   "room-collision",
+   "room 58 double-booked week 2 day 1: classes 55 & 821"
+  ],
+  [
+   "room-collision",
+   "room 58 double-booked week 3 day 1: classes 55 & 821"
+  ],
+  [
+   "room-collision",
+   "room 58 double-booked week 4 day 1: classes 55 & 821"
+  ],
+  [
+   "room-collision",
+   "room 58 double-booked week 5 day 1: classes 55 & 821"
+  ],
+  [
+   "room-collision",
+   "room 58 double-booked week 6 day 1: classes 55 & 821"
+  ],
+  [
+   "room-collision",
+   "room 58 double-booked week 7 day 1: classes 55 & 821"
+  ]
+ ],
+ "n_violations": 1838,
+ "hard_violations": 4,
+ "cost": {
+  "time": 75508,
+  "room": 11917,
+  "distribution": 804,
+  "student": 0,
+  "weights": {
+   "time": 1,
+   "room": 1,
+   "distribution": 30,
+   "student": 0
+  },
+  "total": 111545
+ },
+ "soft_violation_counts": {
+  "SameAttendees": 0,
+  "NotOverlap": 6,
+  "SameDays": 17,
+  "SameRoom": 19,
+  "WorkDay": 1,
+  "Precedence": 156,
+  "SameStart": 2
+ },
+ "unsupported_types": []
+}

@@ -4,8 +4,10 @@
 Input: meta.json + a runner-style run JSON (localsearch output or a DFS run).
 Class times are pinned exactly like tools/post.py does; then every class that
 needs a room gets one from its candidate list such that:
-  - capacity and unavailability are respected,
-  - a room is never double-booked (same week/day, overlapping intervals).
+  - room unavailability is respected (class limit is NOT compared with room
+    capacity; ITC FAQ I1 says the listed room domain is already suitable),
+  - a room is never double-booked (same week/day, overlapping intervals),
+  - hard SameRoom groups receive one common room (GroupRoomSolver).
 The official scorer (tools/score.py) remains the referee.
 
 Usage:
@@ -114,8 +116,6 @@ class RoomSolver:
                 rid = r["id"]
                 rt = self.rooms[str(rid)] if str(rid) in self.rooms else self.rooms.get(rid)
                 if rt is None:
-                    continue
-                if rt["capacity"] < c["limit"]:
                     continue
                 if any(room_blocked(rt["unavailable"], w, d, s, l) for (w, d, s, l) in ms):
                     continue
@@ -244,6 +244,243 @@ class RoomSolver:
         return dict(iterations=it, conflicts=best_total, seconds=time.time() - t0)
 
 
+class GroupRoomSolver(RoomSolver):
+    """Room solver that keeps hard SameRoom groups in one room.
+
+    A group is a union of classes connected by required SameRoom
+    distributions. All members must receive the same room; the room must be
+    allowed (capacity + unavailability) for every member. The solver assigns
+    one room per group and counts collisions between groups; overlapping
+    meetings inside a group are also counted (they would violate SameRoom).
+    """
+
+    def __init__(self, meta, classes, chosen, seed=1):
+        super().__init__(meta, classes, chosen, seed=seed)
+        n = len(self.ids)
+        parent = list(range(n))
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a, b):
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        groups_declared = 0
+        for d in meta.get("distributions", []):
+            if not d.get("required"):
+                continue
+            if not d["type"].startswith("SameRoom"):
+                continue
+            members = [self.idx[cid] for cid in d["classes"] if cid in self.idx]
+            if len(members) < 2:
+                continue
+            groups_declared += 1
+            for x in members[1:]:
+                union(members[0], x)
+
+        buckets = defaultdict(list)
+        for i in range(n):
+            buckets[find(i)].append(i)
+        self.units = list(buckets.values())
+        self.unit_of_class = {}
+        for u, members in enumerate(self.units):
+            for i in members:
+                self.unit_of_class[self.ids[i]] = u
+
+        self.unit_allowed = []
+        self.unit_pen = []
+        self.unit_meetings = []
+        self.bad_units = []
+        for u, members in enumerate(self.units):
+            maps = [{rid: pen for rid, pen in self.allowed[i]} for i in members]
+            common = set(maps[0])
+            for mp in maps[1:]:
+                common &= set(mp)
+            if common:
+                allowed = [(rid, sum(mp[rid] for mp in maps)) for rid in sorted(common)]
+            else:
+                # keep the group placeable for diagnostics; scorer will reject
+                allowed = []
+                self.bad_units.append(u)
+            self.unit_allowed.append(allowed)
+            self.unit_pen.append({rid: pen for rid, pen in allowed})
+            ms = []
+            for i in members:
+                ms.extend((u, i, s, l) for (_w, _d, s, l) in self.meetings[i])
+            self.unit_meetings.append(ms)
+
+        # occupancy: rid -> (week,dow) -> [(unit, member, start, len)]
+        self.unit_occ = defaultdict(lambda: defaultdict(list))
+        self.unit_room = [-1] * len(self.units)
+        self.n_groups = groups_declared
+        self.n_units = len(self.units)
+
+    def _unit_conflicts(self, u, rid):
+        cnt = 0
+        # conflicts against other units
+        for (w, d, s, l) in self._meeting_cells(u):
+            for (u2, i2, s2, l2) in self.unit_occ[rid].get((w, d), []):
+                if u2 != u and overlap(s, l, s2, l2):
+                    cnt += 1
+        # conflicts inside the group (same room, overlapping meetings)
+        members = self.units[u]
+        for a in range(len(members)):
+            ia = members[a]
+            for b in range(a + 1, len(members)):
+                ib = members[b]
+                for (wa, da, sa, la) in self.meetings[ia]:
+                    for (wb, db, sb, lb) in self.meetings[ib]:
+                        if (wa, da) == (wb, db) and overlap(sa, la, sb, lb):
+                            cnt += 1
+        return cnt
+
+    def _meeting_cells(self, u):
+        for i in self.units[u]:
+            for (w, d, s, l) in self.meetings[i]:
+                yield (w, d, s, l)
+
+    def _place_unit(self, u, rid):
+        self._unplace_unit(u)
+        self.unit_room[u] = rid
+        for i in self.units[u]:
+            for (w, d, s, l) in self.meetings[i]:
+                self.unit_occ[rid][(w, d)].append((u, i, s, l))
+
+    def _unplace_unit(self, u):
+        rid = self.unit_room[u]
+        if rid < 0:
+            return
+        for cell, bucket in list(self.unit_occ[rid].items()):
+            bucket[:] = [x for x in bucket if x[0] != u]
+            if not bucket:
+                del self.unit_occ[rid][cell]
+        self.unit_room[u] = -1
+
+    def total_conflicts(self):
+        cnt = 0
+        for rid, cells in self.unit_occ.items():
+            for cell, bucket in cells.items():
+                for a in range(len(bucket)):
+                    for b in range(a + 1, len(bucket)):
+                        if bucket[a][0] == bucket[b][0]:
+                            continue  # intra-unit conflicts counted separately
+                        if overlap(bucket[a][2], bucket[a][3],
+                                   bucket[b][2], bucket[b][3]):
+                            cnt += 1
+        for u, members in enumerate(self.units):
+            for a in range(len(members)):
+                for b in range(a + 1, len(members)):
+                    for (wa, da, sa, la) in self.meetings[members[a]]:
+                        for (wb, db, sb, lb) in self.meetings[members[b]]:
+                            if (wa, da) == (wb, db) and overlap(sa, la, sb, lb):
+                                cnt += 1
+        return cnt
+
+    def solve(self, time_limit=60.0, noise=0.1, restart_after=2000,
+              verbose=True, reinit=True):
+        import time
+        t0 = time.time()
+        n = len(self.units)
+
+        def room_choices(u):
+            if self.unit_allowed[u]:
+                return self.unit_allowed[u]
+            # fallback for an infeasible group: use first member's raw list
+            i = self.units[u][0]
+            return self.allowed[i]
+
+        order = sorted(range(n), key=lambda u: (len(room_choices(u)),
+                                                -len(self.units[u])))
+        if reinit:
+            for u in order:
+                choices = room_choices(u)
+                best_rid, best_key = None, None
+                for (rid, pen) in choices:
+                    key = (self._unit_conflicts(u, rid), pen)
+                    if best_key is None or key < best_key:
+                        best_rid, best_key = rid, key
+                        if key == (0, 0):
+                            break
+                self._place_unit(u, best_rid if best_rid is not None else -1)
+
+        total = self.total_conflicts()
+        best_total = total
+        best_state = list(self.unit_room)
+        stagnation = 0
+        it = 0
+
+        while total > 0 and time.time() - t0 < time_limit:
+            it += 1
+            if stagnation > restart_after:
+                for u in range(n):
+                    self._place_unit(u, best_state[u])
+                for u in self.rng.sample(range(n), max(3, n // 16)):
+                    choices = room_choices(u)
+                    self._place_unit(u, self.rng.choice(choices)[0])
+                total = self.total_conflicts()
+                stagnation = 0
+                continue
+
+            bad = []
+            for rid, cells in self.unit_occ.items():
+                for cell, bucket in cells.items():
+                    for a in range(len(bucket)):
+                        for b in range(a + 1, len(bucket)):
+                            if bucket[a][0] != bucket[b][0] and \
+                                    overlap(bucket[a][2], bucket[a][3],
+                                            bucket[b][2], bucket[b][3]):
+                                bad.extend([bucket[a][0], bucket[b][0]])
+            # intra-unit conflicts
+            for u, members in enumerate(self.units):
+                for a in range(len(members)):
+                    for b in range(a + 1, len(members)):
+                        for (wa, da, sa, la) in self.meetings[members[a]]:
+                            for (wb, db, sb, lb) in self.meetings[members[b]]:
+                                if (wa, da) == (wb, db) and overlap(sa, la, sb, lb):
+                                    bad.append(u)
+            if not bad:
+                break
+            u = self.rng.choice(bad)
+            choices = room_choices(u)
+            if self.rng.random() < noise:
+                rid = self.rng.choice(choices)[0]
+            else:
+                best_rid, best_key = None, None
+                for (rid2, pen) in choices:
+                    key = (self._unit_conflicts(u, rid2), pen)
+                    if best_key is None or key < best_key:
+                        best_rid, best_key = rid2, key
+                rid = best_rid
+            self._place_unit(u, rid)
+            total = self.total_conflicts()
+
+            if total < best_total:
+                best_total = total
+                best_state = list(self.unit_room)
+                stagnation = 0
+                if verbose:
+                    print(f"  it={it} conflicts={total} t={time.time()-t0:.1f}s", flush=True)
+            else:
+                stagnation += 1
+
+        for u in range(n):
+            if self.unit_room[u] != best_state[u]:
+                self._place_unit(u, best_state[u])
+        # expose the class-level room array used by the writer
+        for u, members in enumerate(self.units):
+            for i in members:
+                self.room[i] = self.unit_room[u]
+        return dict(iterations=it, conflicts=best_total,
+                    seconds=time.time() - t0,
+                    same_room_groups=self.n_groups,
+                    bad_groups=len(self.bad_units))
+
+
 def main():
     args = sys.argv[1:]
     meta_path, run_path, out_path = args[0], args[1], args[2]
@@ -256,7 +493,11 @@ def main():
     run = json.load(open(run_path))
     classes, chosen = pin_candidates(meta, run)
 
-    solver = RoomSolver(meta, classes, chosen, seed=int(params.get("Seed", 1)))
+    has_hard_same_room = any(
+        d.get("required") and d.get("type", "").startswith("SameRoom")
+        for d in meta.get("distributions", []))
+    solver_cls = GroupRoomSolver if has_hard_same_room else RoomSolver
+    solver = solver_cls(meta, classes, chosen, seed=int(params.get("Seed", 1)))
     stats = solver.solve(
         time_limit=float(params.get("TimeLimit", 60)),
         noise=float(params.get("Noise", 0.1)),

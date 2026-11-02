@@ -287,8 +287,6 @@ def score(inst, sol):
         if sc["room"] not in c["rooms"]:
             v.add("bad-room", f"class {cid}: room {sc['room']} not in candidates")
             continue
-        if rooms[sc["room"]]["capacity"] < c["limit"]:
-            v.add("capacity", f"class {cid}: room {sc['room']} too small ({c['limit']})")
         # unavailable windows
         r = sc["room"]
         for (ud, us, ul, uw) in rooms[r]["unavailable"]:
@@ -371,6 +369,8 @@ def score(inst, sol):
             soft_pen += d["penalty"] * n_vio
             soft_counts[d["type"]] += n_vio
 
+    # Note: class limit is NOT compared with room capacity; the ITC room
+    # domain already encodes suitability (FAQ I1).
     # --- costs
     time_pen = 0
     room_pen = 0
