@@ -174,22 +174,31 @@ asymmetric Precedence-direction bug in the time search:
 | first feasible seed | 83,836 | 7,868 | 1,220 | 3,344 |
 | old room-aware GA | 54,224 | 1,842 | 320 | 2,511 |
 | full-soft LNS + roomopt seed | 28,136 | 1,198 | 1,640 | 1,205 |
-| **GA from 28,136 + roomopt** | **24,920** | **1,050** | **680** | **1,107** |
+| GA from 28,136 + roomopt | 24,920 | 1,050 | 680 | 1,107 |
+| group-aware LNS seed | 23,148 | 934 | 1,100 | 1,009 |
+| **GA 600 s from 23,148 + roomopt** | **22,180** | **750** | **460** | **1,011** |
 
 The final solution has 0 hard and 0 room violations. The soft breakdown is
-`SameDays=204`, `SameTime=103`, `SameRoom=0`, `MaxDayLoad=11`. The new result
-improves the old certified 54,224 by **54.0%**.
+`SameDays=171`, `SameTime=118`, `SameRoom=90`, `MaxDayLoad=11`. The result
+improves the old certified 54,224 by **59.1%**.
 
-The seed gain comes from two additions to the ITC tooling: full-soft LNS
-(including soft SameTime and asymmetric Precedence) and `tools/roomopt.py`,
-which optimises room penalty plus soft-SameRoom violations for a fixed time
-schedule. The GA's room-aware estimator still treats soft SameRoom as
-invisible, so the final roomopt pass is essential.
+The seed gain comes from three additions to the ITC tooling: full-soft LNS
+(including soft SameTime and asymmetric Precedence), whole-group ruin for the
+15-class soft groups, and `tools/roomopt.py`, which optimises room penalty plus
+soft-SameRoom violations for a fixed time schedule. The GA's room-aware
+estimator still treats soft SameRoom as invisible, so the final roomopt pass is
+essential.
 
-References: optimum 12,704; UniTime 2-h best 16,140 / average 20,418; finalists
-12,704 / 12,856 / 15,992 / 19,738 / 31,900. The result is feasible and much
-closer, but still above UniTime's best. It is the second certified ITC
-instance.
+Relative to the tg-fal17 result (6,889), tg-spr18 is now at 1.75x optimum,
+1.37x UniTime best and 1.09x UniTime average; tg-fal17 was at 1.63x / 1.18x /
+1.04x. The target for similar relative performance is roughly 20.4k (average
+parity) or 19.1k (best ratio). The remaining gap is dominated by
+SameDays/SameTime soft costs; random LNS is plateauing at ~22.2k, so the next
+step is an exact group/CP-SAT neighbourhood rather than more seed restarts.
+
+References: optimum 12,704; UniTime 2-h best 16,140 / average 20,418;
+finalists 12,704 / 12,856 / 15,992 / 19,738 / 31,900. It is the second
+certified ITC instance.
 
 ### 4.6 AcaTime-side facts (for the "does it still work" section)
 

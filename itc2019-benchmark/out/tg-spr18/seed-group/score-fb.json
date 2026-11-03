@@ -1,0 +1,27 @@
+{
+ "feasible": true,
+ "violations": [],
+ "n_violations": 0,
+ "hard_violations": 0,
+ "cost": {
+  "time": 934,
+  "room": 980,
+  "distribution": 1573,
+  "student": 0,
+  "weights": {
+   "time": 2,
+   "room": 1,
+   "distribution": 20,
+   "student": 0
+  },
+  "total": 34308
+ },
+ "soft_violation_counts": {
+  "MaxDayLoad": 11,
+  "SameDays": 174,
+  "SameTime": 151,
+  "Precedence": 0,
+  "SameRoom": 193
+ },
+ "unsupported_types": []
+}

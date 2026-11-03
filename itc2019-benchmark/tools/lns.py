@@ -13,7 +13,8 @@ iterations ~100x cheaper than the naive version.
 
 Usage:
   python3 tools/lns.py <meta.json> <sol-in.json> <sol-out.json> [params]
-Params: Seed=1 TimeLimit=300 RuinMin=4 RuinMax=10 Noise=0.02 CandCap=40 Verbose=1
+Params: Seed=1 TimeLimit=300 RuinMin=4 RuinMax=10 Noise=0.02 CandCap=40
+        GroupRuin=0 GroupProb=0.5 Verbose=1
 """
 
 import json
@@ -85,6 +86,8 @@ def main():
     ruin_max = int(params.get("RuinMax", 10))
     noise = float(params.get("Noise", 0.02))
     cand_cap = int(params.get("CandCap", 40))
+    group_ruin = int(params.get("GroupRuin", 0))
+    group_prob = float(params.get("GroupProb", 0.5))
     verbose = params.get("Verbose", "1") == "1"
 
     meta = json.load(open(meta_path))
@@ -96,6 +99,24 @@ def main():
 
     tpen = [[int(t.get("penalty", 0)) for t in c["times"]] for c in meta["classes"]]
     rel = norm_soft(meta)
+    # Whole-distribution ruin targets (especially the 15-class SameDays/
+    # SameTime groups): random 4-14 class ruins usually cannot rebuild them.
+    soft_groups = []
+    group_by_class = [[] for _ in range(n)]
+    for d in meta["distributions"]:
+        if d.get("required"):
+            continue
+        base, _par = LS.norm_type(d["type"])
+        if base not in ("SameAttendees", "NotOverlap", "SameDays",
+                        "DifferentDays", "SameWeeks", "DifferentWeeks",
+                        "SameTime", "WorkDay", "Precedence"):
+            continue
+        ids = [pb.idx[cid] for cid in d["classes"] if cid in pb.idx]
+        if len(ids) >= 3:
+            gi = len(soft_groups)
+            soft_groups.append(ids)
+            for i in ids:
+                group_by_class[i].append(gi)
 
     for sc in sol["classes"]:
         i = pb.idx[sc["classId"]]
@@ -183,6 +204,14 @@ def main():
 
         k_ruin = rng.randint(ruin_min, ruin_max)
         ruin = {seed_i}
+        if group_ruin and soft_groups and rng.random() < group_prob:
+            # Prefer a still-expensive whole group; sum(sc) is a cheap proxy.
+            weights = [max(1, sum(sc[i] for i in g)) for g in soft_groups]
+            gi = rng.choices(range(len(soft_groups)), weights=weights, k=1)[0]
+            members = soft_groups[gi]
+            seed_i = rng.choice(members)
+            ruin = set(members)
+            k_ruin = max(k_ruin, len(ruin))
         nbrs = pb.nbr[seed_i]
         if len(nbrs):
             take = min(len(nbrs), max(1, k_ruin // 2))

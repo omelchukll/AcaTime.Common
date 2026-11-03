@@ -1,0 +1,64 @@
+{
+ "feasible": false,
+ "violations": [
+  [
+   "room-collision",
+   "room 19 double-booked week 15 day 1: classes 204 & 675"
+  ],
+  [
+   "room-collision",
+   "room 13 double-booked week 13 day 0: classes 17 & 582"
+  ],
+  [
+   "room-collision",
+   "room 1 double-booked week 8 day 3: classes 159 & 354"
+  ],
+  [
+   "room-collision",
+   "room 1 double-booked week 8 day 3: classes 174 & 316"
+  ],
+  [
+   "room-collision",
+   "room 1 double-booked week 12 day 3: classes 177 & 321"
+  ],
+  [
+   "room-collision",
+   "room 6 double-booked week 13 day 3: classes 178 & 653"
+  ],
+  [
+   "room-collision",
+   "room 6 double-booked week 4 day 3: classes 170 & 625"
+  ],
+  [
+   "room-collision",
+   "room 1 double-booked week 6 day 3: classes 172 & 316"
+  ],
+  [
+   "room-collision",
+   "room 6 double-booked week 15 day 3: classes 180 & 636"
+  ]
+ ],
+ "n_violations": 9,
+ "hard_violations": 0,
+ "cost": {
+  "time": 714,
+  "room": 1130,
+  "distribution": 1458,
+  "student": 0,
+  "weights": {
+   "time": 2,
+   "room": 1,
+   "distribution": 20,
+   "student": 0
+  },
+  "total": 31718
+ },
+ "soft_violation_counts": {
+  "MaxDayLoad": 11,
+  "SameDays": 118,
+  "SameTime": 92,
+  "Precedence": 0,
+  "SameRoom": 214
+ },
+ "unsupported_types": []
+}

@@ -365,7 +365,10 @@ run-genetic-20261030-145014.json / -145514.json.
 - Next: small CP-SAT/LNS neighborhood over time + rooms for the last five
   pairs, then rerun GA + GroupRoomSolver + scorer.
 - tg-spr18 (2026-11-03): fixed asymmetric Precedence evaluation in
-  localsearch. Full-soft LNS + soft-SameRoom roomopt produce a **28,136** seed;
-  GA 300 s from it + final roomopt -> **24,920 official** (time 1,050, room
-  680, dist 1,107; 0 hard/room). Previous certified result was 54,224. Still
-  above optimum 12,704 / UniTime 16,140 but much closer.
+  localsearch. Full-soft LNS, whole-group ruin (`GroupRuin=1`) and
+  soft-SameRoom roomopt produce a **23,148** seed; GA 600 s + final roomopt ->
+  **22,180 official** (time 750, room 460, dist 1,011; 0 hard/room). Previous
+  certified result was 54,224. Relative position: 1.75x optimum / 1.37x
+  UniTime best / 1.09x UniTime average (tg-fal17: 1.63x / 1.18x / 1.04x). The
+  remaining ~1.8k gap is mostly SameDays/SameTime; further random LNS is
+  plateauing, so the next step would be exact group CP-SAT neighbourhoods.
