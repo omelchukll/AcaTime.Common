@@ -163,7 +163,24 @@ Median 7,325, mean 7,286, best 7,042. Longer/chained: 600 s independent
 **6,889** (time 2,684, room 121, dist 70). Other seeds: optimised 11,450 -> **8,823**
 in 300 s (vs 9,424 before); feasibility 22,267 -> 10,767 in 180 s.
 
-### 4.5 AcaTime-side facts (for the "does it still work" section)
+### 4.5 tg-spr18 (second certified instance, 2026-11-03)
+
+`tg-spr18` (676 classes, 24 room records, 16 weeks, 0 students; 1 hard
+SameRoom, 4 hard Precedence) was the W6 validation instance. After fixing an
+asymmetric Precedence-direction bug in the time search:
+
+| stage | official | time | room | dist |
+|---|---:|---:|---:|---:|
+| feasible seed | 83,836 | 7,868 | 1,220 | 3,344 |
+| **room-aware GA, 300 s** | **54,224** | **1,842** | **320** | **2,511** |
+
+The GA improves the seed by **35.3%**, with 0 hard and 0 room violations after
+room-feedback + GroupRoomSolver. References: optimum 12,704; UniTime 2-h best
+16,140 / average 20,418; finalists 12,704 / 12,856 / 15,992 / 19,738 / 31,900.
+The result is feasible but far from the top; it is the second certified ITC
+instance.
+
+### 4.6 AcaTime-side facts (for the "does it still work" section)
 
 - Aug 2026: 183 benchmark runs; Sept 2: 17 validation runs (70-80 s each, GA
   +22% to +81% over Default).

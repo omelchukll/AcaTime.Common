@@ -101,6 +101,7 @@ class Problem:
             elif base in SPECIAL_TYPES:
                 for a in range(len(members)):
                     for b in range(a + 1, len(members)):
+                        # keep distribution order: Precedence is asymmetric
                         special_pairs.append((members[a], members[b], base, param))
             else:
                 skipped.add(base)
@@ -148,8 +149,10 @@ class Problem:
         # special adjacency
         spc = [[] for _ in range(n)]
         for (i, j, tc, par) in special_pairs:
-            spc[i].append((j, tc, par))
-            spc[j].append((i, tc, par))
+            # reverse=False: i is the first class of the constraint;
+            # reverse=True: j is first and i is second (needed for Precedence).
+            spc[i].append((j, tc, par, False))
+            spc[j].append((i, tc, par, True))
         self.spc = spc
         self.special_pairs = special_pairs
 
@@ -228,11 +231,15 @@ class Problem:
                             if (s + l + tv <= s2) or (s2 + l2 + tv <= s):
                                 continue
                         bad.append(j)
-        for (j, tc, par) in self.spc[i]:
+        for (j, tc, par, reverse) in self.spc[i]:
             if self.chosen[j] < 0:
                 continue
-            A = self.c_dicts[i][k]
-            B = self.c_dicts[j][self.chosen[j]]
+            if reverse:
+                A = self.c_dicts[j][self.chosen[j]]
+                B = self.c_dicts[i][k]
+            else:
+                A = self.c_dicts[i][k]
+                B = self.c_dicts[j][self.chosen[j]]
             res = SC.pair_violated(tc, A, B, par, {}, None)
             if res:
                 bad.append(j)

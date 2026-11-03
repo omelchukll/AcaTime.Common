@@ -364,3 +364,6 @@ run-genetic-20261030-145014.json / -145514.json.
   but **0 accepted moves**. No official iku score yet.
 - Next: small CP-SAT/LNS neighborhood over time + rooms for the last five
   pairs, then rerun GA + GroupRoomSolver + scorer.
+- tg-spr18 (2026-11-03): fixed asymmetric Precedence evaluation in
+  localsearch; seed feasible at **83,836**, room-aware GA 300 s -> **54,224
+  official** (0 hard/room). Still far from optimum 12,704 / UniTime 16,140.

@@ -515,6 +515,13 @@ Done so far:
   (down from `-100,042,202`) but the GA still accepts **zero moves**. No
   official iku score.
 
+**tg-spr18 certified** (2026-11-03): after fixing an asymmetric Precedence
+bug in the time search, the seed is feasible at **83,836**; the room-aware GA
+(300 s) improves it to **54,224 official** (time 1,842, room 320, dist 2,511),
+with 0 hard and 0 room violations. Reference: optimum 12,704, UniTime 2-h best
+16,140 / average 20,418; so feasible but far from UniTime. Details:
+`out/tg-spr18/STATUS.md`.
+
 Next: resolve the last five room pairs with a small CP-SAT/LNS time+room
 neighborhood, then rerun GA + GroupRoomSolver + scorer. Details:
 `out/iku-fal17/STATUS.md`.
