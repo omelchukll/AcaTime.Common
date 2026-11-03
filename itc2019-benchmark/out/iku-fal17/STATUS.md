@@ -173,3 +173,19 @@ So the seed is much better, but still not room-feasible and not a successful
 GA starting point. Next: resolve the last five pairs with a small CP-SAT/LNS
 neighborhood over time + rooms, or a room-feedback chain that can move both
 sides of a pair.
+
+## Blocker-aware neighborhood attempt (2026-11-03)
+
+Starting from the 70-conflict seed (5 unique pairs):
+
+- a targeted SA over the 10 conflict classes: best stayed **70**;
+- a SA over 125 classes including blockers of candidate moves: best stayed
+  **70** (it could increase to 98, but did not find a 0-conflict state);
+- CP-SAT on the fixed time structure: `INFEASIBLE`.
+
+So the remaining five pairs need either an exact time+room neighborhood solver
+(CP-SAT/MIP with both candidate times and room choices) or a different time
+seed; simple local/SA moves over the conflict classes are not sufficient.
+
+The GA from the 70-conflict seed still accepts zero moves (estimate
+-72,547,214). No official iku score.
