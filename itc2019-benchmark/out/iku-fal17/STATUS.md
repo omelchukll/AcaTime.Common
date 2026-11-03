@@ -144,3 +144,32 @@ better seed, the group room solver + scorer can decide.
 2. Re-run GA 60/300 s; then `GroupRoomSolver` + `score.py`.
 3. If travel makes the seed too constrained, assign rooms jointly with time
    (CP-SAT/LNS) rather than separately.
+
+## Better seed via room-feedback (2026-11-03)
+
+`tools/roomfeedback.py` takes the time seed + room assignment and moves classes
+to candidate times where their room is free; it accepts only global room-conflict
+reductions.
+
+Result on the 120 s roomrepair seed:
+
+| stage | room conflicts |
+|---|---:|
+| roomrepair seed | 1,834 |
+| after roomfeedback | **70** |
+
+The 70 remaining collisions are only **5 unique class pairs × 14 weeks**
+(10 classes; four of the classes are in hard SameRoom groups). CP-SAT on this
+fixed time structure still returns `INFEASIBLE`, so the last pairs need a
+multi-class/time-room move, not a single-class repair.
+
+GA from the 70-conflict seed:
+
+- estimate `-72,547,214` (down from `-100,042,202`), dominated by the remaining
+  room-collision term;
+- **0 accepted moves** in 60 s.
+
+So the seed is much better, but still not room-feasible and not a successful
+GA starting point. Next: resolve the last five pairs with a small CP-SAT/LNS
+neighborhood over time + rooms, or a room-feedback chain that can move both
+sides of a pair.

@@ -507,14 +507,16 @@ Done so far:
   per-candidate room-index lists plus word-packed occupancy instead of a 32-bit
   mask. iku produces a 60 MB DTO and compiles. The default (non-room-aware) DTO
   remains byte-identical.
-- **GA pilot**: from the 44 s time-feasible seed, the score no longer clamps
-  after scaling the wide collisions/hard penalties, but the seed estimate is
-  `-100,042,202` and the GA accepts **zero moves**. The estimate is dominated by
-  roughly 10,000 room-collision units from the room-blind time structure, not by
-  a hard-violation clamp. No official iku score.
+- **Room-feedback seed**: `tools/roomfeedback.py` cuts room collisions from
+  1,834 to **70** (5 unique class pairs × 14 weeks). CP-SAT still says the fixed
+  time structure is infeasible; the last pairs need a multi-class/time-room
+  move.
+- **GA pilot**: from the 70-conflict seed the estimate is `-72,547,214`
+  (down from `-100,042,202`) but the GA still accepts **zero moves**. No
+  official iku score.
 
-Next: produce a room-aware time seed (or make the GA able to reduce the
-collision term), then rerun GA + GroupRoomSolver + scorer. Details:
+Next: resolve the last five room pairs with a small CP-SAT/LNS time+room
+neighborhood, then rerun GA + GroupRoomSolver + scorer. Details:
 `out/iku-fal17/STATUS.md`.
 
 ## Original-task regression status (2026-10-30)

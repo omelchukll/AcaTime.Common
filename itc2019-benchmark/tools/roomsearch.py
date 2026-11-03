@@ -87,7 +87,8 @@ def pin_candidates(meta, run):
 
 
 class RoomSolver:
-    def __init__(self, meta, classes, chosen, seed=1):
+    def __init__(self, meta, classes, chosen, seed=1, init_rooms=None):
+        self.init_rooms = init_rooms or {}
         self.meta = meta
         self.rooms = meta["rooms"]
         self.classes = classes
@@ -254,8 +255,8 @@ class GroupRoomSolver(RoomSolver):
     meetings inside a group are also counted (they would violate SameRoom).
     """
 
-    def __init__(self, meta, classes, chosen, seed=1):
-        super().__init__(meta, classes, chosen, seed=seed)
+    def __init__(self, meta, classes, chosen, seed=1, init_rooms=None):
+        super().__init__(meta, classes, chosen, seed=seed, init_rooms=init_rooms)
         n = len(self.ids)
         parent = list(range(n))
 
@@ -399,6 +400,10 @@ class GroupRoomSolver(RoomSolver):
         if reinit:
             for u in order:
                 choices = room_choices(u)
+                rid0 = self.init_rooms.get(self.ids[self.units[u][0]])
+                if rid0 is not None and any(rid == rid0 for (rid, _pen) in choices):
+                    self._place_unit(u, rid0)
+                    continue
                 best_rid, best_key = None, None
                 for (rid, pen) in choices:
                     key = (self._unit_conflicts(u, rid), pen)
@@ -493,11 +498,19 @@ def main():
     run = json.load(open(run_path))
     classes, chosen = pin_candidates(meta, run)
 
+    init_rooms = {}
+    init_path = params.get("InitSol")
+    if init_path:
+        init_sol = json.load(open(init_path))
+        init_rooms = {sc["classId"]: sc.get("room")
+                      for sc in init_sol.get("classes", [])
+                      if sc.get("room") is not None}
     has_hard_same_room = any(
         d.get("required") and d.get("type", "").startswith("SameRoom")
         for d in meta.get("distributions", []))
     solver_cls = GroupRoomSolver if has_hard_same_room else RoomSolver
-    solver = solver_cls(meta, classes, chosen, seed=int(params.get("Seed", 1)))
+    solver = solver_cls(meta, classes, chosen, seed=int(params.get("Seed", 1)),
+                        init_rooms=init_rooms)
     stats = solver.solve(
         time_limit=float(params.get("TimeLimit", 60)),
         noise=float(params.get("Noise", 0.1)),

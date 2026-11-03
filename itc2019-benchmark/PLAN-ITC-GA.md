@@ -357,8 +357,10 @@ run-genetic-20261030-145014.json / -145514.json.
   -100,042,202 instead of int.MinValue; the dominant term is ~10,000 room
   collision units from the room-blind time structure.
 - localsearch also enforces conservative SameAttendees travel now.
-- GA pilot from the 44 s time-feasible seed: **0 accepted moves** in 10 s/60 s.
-  The seed is room-blind; it is not a usable room-aware starting point.
-- Next: produce a room-aware time seed (or make the GA able to reduce the
-  collision term), then rerun GA + GroupRoomSolver + scorer. No official iku
-  score yet.
+- `roomfeedback.py` improves the seed from 1,834 to **70 room collisions**
+  (5 unique pairs × 14 weeks). CP-SAT still says the fixed time structure is
+  infeasible; the last pairs need a multi-class/time-room move.
+- GA pilot from the 70-conflict seed: estimate -72,547,214 (better than -100M)
+  but **0 accepted moves**. No official iku score yet.
+- Next: small CP-SAT/LNS neighborhood over time + rooms for the last five
+  pairs, then rerun GA + GroupRoomSolver + scorer.
