@@ -31,6 +31,8 @@ C_DD = 2     # DifferentDays disjoint
 C_WD = 3     # WorkDay(param): same day+week, span > param
 C_SW = 4     # SameWeeks subset
 C_DW = 5     # DifferentWeeks disjoint
+C_ST = 6     # SameTime containment (equal or nested interval)
+C_PR = 7     # Precedence (asymmetric)
 
 
 def norm_soft(meta):
@@ -53,14 +55,20 @@ def norm_soft(meta):
             code = C_SW
         elif base == "DifferentWeeks":
             code = C_DW
+        elif base == "SameTime":
+            code = C_ST
+        elif base == "Precedence":
+            code = C_PR
         else:
+            # SameRoom/DifferentRoom depend on the room assignment;
+            # MaxDayLoad is a group-level constraint, not pairwise.
             continue
         ids = [idx[cid] for cid in d["classes"] if cid in idx]
         for a in range(len(ids)):
             for b in range(a + 1, len(ids)):
                 i, j = ids[a], ids[b]
-                rel[i].append((j, code, par, d["penalty"]))
-                rel[j].append((i, code, par, d["penalty"]))
+                rel[i].append((j, code, par, d["penalty"], False))
+                rel[j].append((i, code, par, d["penalty"], True))
     return rel
 
 
@@ -98,7 +106,9 @@ def main():
         return
 
     # fast soft-pair predicate from candidate arrays
-    def soft_viol(i, k, j, kj, code, par):
+    def soft_viol(i, k, j, kj, code, par, reverse=False):
+        if reverse:
+            i, j, k, kj = j, i, kj, k
         dm = pb.c_dmask[i][k] & pb.c_dmask[j][kj]
         wm = pb.c_wmask[i][k] & pb.c_wmask[j][kj]
         if code == C_SA:
@@ -128,15 +138,22 @@ def main():
             return not ((a & ~b) == 0 or (b & ~a) == 0)
         if code == C_DW:
             return wm != 0
+        if code == C_ST:
+            sa, ea = int(pb.c_start[i][k]), int(pb.c_start[i][k] + pb.c_len[i][k])
+            sb, eb = int(pb.c_start[j][kj]), int(pb.c_start[j][kj] + pb.c_len[j][kj])
+            return not ((sa <= sb and eb <= ea) or (sb <= sa and ea <= eb))
+        if code == C_PR:
+            return bool(LS.SC.pair_violated("Precedence", pb.c_dicts[i][k],
+                                            pb.c_dicts[j][kj], par, {}, None))
         return False
 
     def soft_of(i, k):
         c = 0
-        for (j, code, par, pen) in rel[i]:
+        for (j, code, par, pen, reverse) in rel[i]:
             kj = pb.chosen[j]
             if kj < 0:
                 continue
-            if soft_viol(i, k, j, int(kj), code, par):
+            if soft_viol(i, k, j, int(kj), code, par, reverse):
                 c += pen
         return c
 
@@ -178,7 +195,7 @@ def main():
         old = {i: int(pb.chosen[i]) for i in ruin}
         affected = set(ruin)
         for i in ruin:
-            for (j, code, par, pen) in rel[i]:
+            for (j, code, par, pen, reverse) in rel[i]:
                 affected.add(j)
         old_sc = {i: sc[i] for i in affected}
         old_tt = time_total

@@ -171,13 +171,24 @@ asymmetric Precedence-direction bug in the time search:
 
 | stage | official | time | room | dist |
 |---|---:|---:|---:|---:|
-| feasible seed | 83,836 | 7,868 | 1,220 | 3,344 |
-| **room-aware GA, 300 s** | **54,224** | **1,842** | **320** | **2,511** |
+| first feasible seed | 83,836 | 7,868 | 1,220 | 3,344 |
+| old room-aware GA | 54,224 | 1,842 | 320 | 2,511 |
+| full-soft LNS + roomopt seed | 28,136 | 1,198 | 1,640 | 1,205 |
+| **GA from 28,136 + roomopt** | **24,920** | **1,050** | **680** | **1,107** |
 
-The GA improves the seed by **35.3%**, with 0 hard and 0 room violations after
-room-feedback + GroupRoomSolver. References: optimum 12,704; UniTime 2-h best
-16,140 / average 20,418; finalists 12,704 / 12,856 / 15,992 / 19,738 / 31,900.
-The result is feasible but far from the top; it is the second certified ITC
+The final solution has 0 hard and 0 room violations. The soft breakdown is
+`SameDays=204`, `SameTime=103`, `SameRoom=0`, `MaxDayLoad=11`. The new result
+improves the old certified 54,224 by **54.0%**.
+
+The seed gain comes from two additions to the ITC tooling: full-soft LNS
+(including soft SameTime and asymmetric Precedence) and `tools/roomopt.py`,
+which optimises room penalty plus soft-SameRoom violations for a fixed time
+schedule. The GA's room-aware estimator still treats soft SameRoom as
+invisible, so the final roomopt pass is essential.
+
+References: optimum 12,704; UniTime 2-h best 16,140 / average 20,418; finalists
+12,704 / 12,856 / 15,992 / 19,738 / 31,900. The result is feasible and much
+closer, but still above UniTime's best. It is the second certified ITC
 instance.
 
 ### 4.6 AcaTime-side facts (for the "does it still work" section)

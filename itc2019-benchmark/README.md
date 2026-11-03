@@ -516,11 +516,13 @@ Done so far:
   official iku score.
 
 **tg-spr18 certified** (2026-11-03): after fixing an asymmetric Precedence
-bug in the time search, the seed is feasible at **83,836**; the room-aware GA
-(300 s) improves it to **54,224 official** (time 1,842, room 320, dist 2,511),
-with 0 hard and 0 room violations. Reference: optimum 12,704, UniTime 2-h best
-16,140 / average 20,418; so feasible but far from UniTime. Details:
-`out/tg-spr18/STATUS.md`.
+bug in the time search, the first seed is feasible at 83,836. A full-soft LNS
+(now includes soft SameTime/Precedence) plus the new soft-SameRoom room
+optimiser (`tools/roomopt.py`) produces a **28,136** seed; the room-aware GA
+(300 s) from it, followed by roomopt, reaches **24,920 official** (time 1,050,
+room 680, dist 1,107), with 0 hard and 0 room violations. This is a 54.0%
+improvement over the earlier 54,224 result. Reference: optimum 12,704, UniTime
+2-h best 16,140 / average 20,418. Details: `out/tg-spr18/STATUS.md`.
 
 Next: resolve the last five room pairs with a small CP-SAT/LNS time+room
 neighborhood, then rerun GA + GroupRoomSolver + scorer. Details:

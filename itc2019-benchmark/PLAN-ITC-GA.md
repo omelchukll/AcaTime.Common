@@ -365,5 +365,7 @@ run-genetic-20261030-145014.json / -145514.json.
 - Next: small CP-SAT/LNS neighborhood over time + rooms for the last five
   pairs, then rerun GA + GroupRoomSolver + scorer.
 - tg-spr18 (2026-11-03): fixed asymmetric Precedence evaluation in
-  localsearch; seed feasible at **83,836**, room-aware GA 300 s -> **54,224
-  official** (0 hard/room). Still far from optimum 12,704 / UniTime 16,140.
+  localsearch. Full-soft LNS + soft-SameRoom roomopt produce a **28,136** seed;
+  GA 300 s from it + final roomopt -> **24,920 official** (time 1,050, room
+  680, dist 1,107; 0 hard/room). Previous certified result was 54,224. Still
+  above optimum 12,704 / UniTime 16,140 but much closer.
