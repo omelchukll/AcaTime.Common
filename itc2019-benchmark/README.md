@@ -440,9 +440,10 @@ python3 tools/convert.py data/tg-fal17_reduced.xml . --room-aware
 ```
 
 The generated `itc-official-cost` script now also computes a greedy room
-assignment for the current time structure: allowed-room masks (capacity +
-unavailability) per candidate, pair cells covered by each meeting interval,
-per-class/room penalties, `1e6` per room collision. The default `--room-aware`
+assignment for the current time structure: allowed rooms (unavailability; room
+capacity is not compared with class limit, per ITC FAQ I1) per candidate, pair
+cells covered by each meeting interval, per-class/room penalties, `1e6` per
+room collision on small instances. The default `--room-aware`
 mode assigns a room per meeting (a relaxation of the official one-room-per-class
 rule); `--room-aware-exact` is the stricter one-room-per-class ablation. It is
 generated code only — no C# core change, no effect on the default DTO
@@ -483,7 +484,7 @@ greedy proxy (actual room penalty can move without a proxy move); room ids are
 still materialised in the post-pass; the 6,889 chain is not an independent-run
 statistic. This does not address tg-spr18's hard SameRoom (W6).
 
-## W6: iku-fal17 and hard room constraints (2026-11-02, in progress)
+## W6: iku-fal17 and hard room constraints (2026-11-03, in progress)
 
 `iku-fal17` (competition-reduced, 2,641 classes / 214 rooms / no students) was
 converted successfully. Time feasibility is easy (0 violations in 44 s), but it
@@ -502,13 +503,19 @@ Done so far:
   the 263-class peak overload, but the time structure still has ~24k matching
   deficiency and ~1.8k room collisions; the fixed-time room model is
   infeasible (CP-SAT confirms `INFEASIBLE`).
-- The GA room-aware path needs >31-room support (iku has 214; current generated
-  masks are 32-bit), so `--room-aware` now fails clearly instead of emitting an
-  uncompilable script.
+- **>31-room GA support implemented**: the generated objective now uses
+  per-candidate room-index lists plus word-packed occupancy instead of a 32-bit
+  mask. iku produces a 60 MB DTO and compiles. The default (non-room-aware) DTO
+  remains byte-identical.
+- **GA pilot**: from the 44 s time-feasible seed, the score no longer clamps
+  after scaling the wide collisions/hard penalties, but the seed estimate is
+  `-100,042,202` and the GA accepts **zero moves**. The estimate is dominated by
+  roughly 10,000 room-collision units from the room-blind time structure, not by
+  a hard-violation clamp. No official iku score.
 
-No official iku score yet. Next step is room-aware **time** search (matching
-deficiency in localsearch or CP-SAT/LNS), then `GroupRoomSolver` + scorer.
-Details: `out/iku-fal17/STATUS.md`.
+Next: produce a room-aware time seed (or make the GA able to reduce the
+collision term), then rerun GA + GroupRoomSolver + scorer. Details:
+`out/iku-fal17/STATUS.md`.
 
 ## Original-task regression status (2026-10-30)
 

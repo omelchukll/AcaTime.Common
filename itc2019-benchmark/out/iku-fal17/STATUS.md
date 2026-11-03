@@ -110,3 +110,37 @@ feasibility is not. This is the correct place to stop before claiming a score.
   ~1.8k room collisions, not feasible
 - `out/iku-fal17/ga-smoke/` — failed GA compile for 214-room mask (diagnostic)
 - `out/iku-fal17/STATUS.md` — this file
+
+## GA pilot after >31-room support (2026-11-03)
+
+The generated room-aware objective now supports >31 rooms using per-candidate
+room-index lists plus word-packed occupancy (no 32-bit mask). iku converts to a
+60 MB DTO and the runner compiles it.
+
+Pilot runs from the 44 s time-feasible seed:
+
+| run | budget | seed estimate | outcome |
+|---|---|---:|---|
+| initial wide path | 60 s | -2,147,483,648 | clamped; 1e6 collision penalty overflowed |
+| scaled collision penalty | 10 s | -100,042,202 | not clamped, but **0 accepted moves** |
+| scaled collision penalty | 60 s | -100,042,202 | no improvement |
+
+The seed estimate `-100,042,202` is dominated by the wide room-collision term:
+dividing by the 1e4 collision penalty gives roughly **10,000 collision units**
+(the seed is a room-blind time structure). It is not a hard-violation clamp;
+the time search now also enforces conservative SameAttendees travel, but the
+room objective still rejects every mutation. The GA has not produced a
+room-feasible or scoreable iku solution.
+
+This is now a **room-aware seed** issue: the time search must produce a
+structure with far fewer room collisions, or the GA must be able to improve the
+collision term. The current operators accept zero moves from this seed. After a
+better seed, the group room solver + scorer can decide.
+
+## Next (updated)
+
+1. Make `localsearch.py` enforce conservative SameAttendees travel (or generate
+   a seed with the AcaTime validator) so the GA seed has zero hard violations.
+2. Re-run GA 60/300 s; then `GroupRoomSolver` + `score.py`.
+3. If travel makes the seed too constrained, assign rooms jointly with time
+   (CP-SAT/LNS) rather than separately.

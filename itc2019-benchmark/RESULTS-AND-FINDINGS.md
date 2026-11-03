@@ -336,12 +336,15 @@ SERVER_URL=http://localhost:5129/ ALGORITHM_NAME=Genetic \
    min-cost matching per cell instead of greedy, to reduce proxy/actual slack
    (6,930 -> 6,889 moved actual room cost but not the proxy).
 3. **W6 — hard room constraints and iku-fal17**: `GroupRoomSolver` now enforces
-   hard SameRoom (102 groups on iku) and the capacity rule was corrected. The
-   first iku test is time-feasible in 44 s but not room-feasible: peak 263 -> 0
-   after repair, yet matching deficiency remains ~24k and roomsearch ~1.8k
-   collisions; CP-SAT says the fixed-time room model is infeasible. The next
-   step is room-aware **time** search (matching deficiency in localsearch, or
-   CP-SAT/LNS co-optimization), then GroupRoomSolver + scorer. See
+   hard SameRoom (102 groups on iku), the capacity rule was corrected, and the
+   generated room-aware objective supports >31 rooms (room-index lists +
+   word-packed occupancy; 60 MB DTO for iku). The first iku time seed is not
+   room-feasible: peak 263 -> 0 after repair, matching deficiency ~24k,
+   roomsearch ~1.8k collisions, CP-SAT says the fixed-time room model is
+   infeasible. The GA wide pilot starts from that seed but accepts zero moves:
+   its estimate is -100M, dominated by ~10,000 room-collision units from the
+   room-blind seed (localsearch now also enforces conservative travel). Next:
+   produce a room-aware time seed, then rerun GA + GroupRoomSolver + scorer. See
    `out/iku-fal17/STATUS.md`. tg-spr18 (676 classes) comes after that.
 4. **Experimental protocol for the paper**: multiple seeds/runs, mean+best,
    stated budgets/hardware, ablations (seed -> W2 -> W4 -> W2b -> W5 -> W3),

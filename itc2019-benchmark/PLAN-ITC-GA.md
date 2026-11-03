@@ -346,3 +346,19 @@ run-genetic-20261030-145014.json / -145514.json.
   out/iku-fal17/STATUS.md.
 - Next: room-aware time search (matching deficiency inside localsearch, or
   CP-SAT/LNS co-optimization), then GroupRoomSolver + score; then tg-spr18.
+
+### W6 update — >31-room GA support (2026-11-03)
+- Generated room-aware objective now supports >31 rooms: per-candidate
+  room-index lists (`C_RALLOW_OFF/IDX`) + word-packed occupancy, no 32-bit mask.
+  iku (214 rooms) converts to a 60 MB DTO and compiles. Default DTO is still
+  byte-identical.
+- Scaled the wide-instance collision penalty (1e4) and hard-violation penalty
+  (1e5) so the int estimate does not saturate. Seed estimate is now
+  -100,042,202 instead of int.MinValue; the dominant term is ~10,000 room
+  collision units from the room-blind time structure.
+- localsearch also enforces conservative SameAttendees travel now.
+- GA pilot from the 44 s time-feasible seed: **0 accepted moves** in 10 s/60 s.
+  The seed is room-blind; it is not a usable room-aware starting point.
+- Next: produce a room-aware time seed (or make the GA able to reduce the
+  collision term), then rerun GA + GroupRoomSolver + scorer. No official iku
+  score yet.

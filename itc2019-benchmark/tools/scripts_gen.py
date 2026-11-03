@@ -105,8 +105,9 @@ def build_room_arrays(meta):
     The GA never assigns rooms in ITC mode (rooms are a post-pass), so fitness
     must reason about a *feasible room assignment for the current time
     structure* without persisting it. We encode:
-      - per candidate: a bitmask of rooms that are allowed (capacity and
-        unavailability) at that candidate's meetings;
+      - per candidate: the list of allowed room indices (unavailability only;
+        ITC FAQ I1: class limit is not compared with room capacity);
+      - a 32-bit mask for small room sets (fast narrow path);
       - per candidate: the set of pair slots whose start lies inside the
         meeting interval (room occupancy is checked/marked there);
       - per class/room: the official room penalty.
@@ -121,13 +122,20 @@ def build_room_arrays(meta):
     n_rooms = len(rids)
     classes = meta["classes"]
 
-    has_room, clr_nrooms, c_rmask, c_pcell = [], [], [], []
+    has_room, clr_nrooms, clr_tier = [], [], []
+    c_rmask, c_pcell = [], []
+    c_rallow_off, c_rallow_idx = [0], []
     clr_pen = [0] * (len(classes) * n_rooms)
     for ci, c in enumerate(classes):
         has_room.append(1 if c["hasRoom"] else 0)
         clr_nrooms.append(len(c["rooms"]) if c["hasRoom"] else 0)
+        # ordering tier: scarce room lists first; supports >31 rooms without
+        # iterating hundreds of passes.
+        nrooms = len(c["rooms"]) if c["hasRoom"] else 0
+        clr_tier.append(0 if nrooms <= 1 else (1 if nrooms <= 5 else 2))
         for t in c["times"]:
             mask = 0
+            allowed = []
             meetings = [(wi, di) for wi, chw in enumerate(t["weeks"]) if chw == "1"
                         for di, chd in enumerate(t["days"]) if chd == "1"]
             if c["hasRoom"]:
@@ -139,8 +147,14 @@ def build_room_arrays(meta):
                     if any(_room_blocked(rt["unavailable"], w, d, t["start"], t["length"])
                            for (w, d) in meetings):
                         continue
-                    mask |= 1 << rix[rid]
-            c_rmask.append(mask)
+                    ri = rix[rid]
+                    allowed.append(ri)
+                    if n_rooms <= 31:
+                        mask |= 1 << ri
+            c_rallow_off.append(len(c_rallow_idx))
+            c_rallow_idx.extend(allowed)
+            if n_rooms <= 31:
+                c_rmask.append(mask)
             pc = 0
             for p, s in enumerate(meta["starts"]):
                 if s >= t["start"] and s < t["start"] + t["length"]:
@@ -151,8 +165,9 @@ def build_room_arrays(meta):
             if rid in rix:
                 clr_pen[ci * n_rooms + rix[rid]] = int(r.get("penalty", 0))
     return dict(n_rooms=n_rooms, has_room=has_room, clr_nrooms=clr_nrooms,
-                n_buckets=max(clr_nrooms, default=0) + 1, c_rmask=c_rmask,
-                c_pcell=c_pcell, clr_pen=clr_pen)
+                clr_tier=clr_tier, n_buckets=max(clr_nrooms, default=0) + 1,
+                c_rmask=c_rmask, c_pcell=c_pcell, clr_pen=clr_pen,
+                c_rallow_off=c_rallow_off, c_rallow_idx=c_rallow_idx)
 
 
 def build_travel_arrays(meta, pin_rooms=None):
@@ -772,32 +787,124 @@ ROOM_EVAL_BODY_PER_CLASS = """
     }
 """
 
+ROOM_ARRAYS_WIDE = """
+int N_ROOMS = {n_rooms};
+int ROOM_WORDS = {room_words};
+{clr_has}
+{clr_tier}
+{c_rallow_off}
+{c_rallow_idx}
+{c_pcell}
+{clr_pen}
+"""
+
+ROOM_EVAL_BODY_WIDE = """
+    long roomPen = 0;
+    int roomConf = 0;
+    ulong[] occ = new ulong[TOTAL_DAYS * STARTS.Length * ROOM_WORDS];
+    for (int pass = 0; pass < 3; pass++)
+    {
+        foreach (var gs in season.GroupSubjects)
+        {
+            int ci = cix(gs.Id);
+            if (ci < 0 || CLR_HAS[ci] == 0 || CLR_TIER[ci] != pass) continue;
+            int k = chosen[ci];
+            if (k < 0) continue;
+            int pc = C_PCELL[k];
+            int aoff = C_RALLOW_OFF[k];
+            int aend = C_RALLOW_OFF[k + 1];
+            foreach (var slot in gs.ScheduleSlots)
+            {
+                if (slot.Date == DateTime.MinValue) continue;
+                int di = (int)(slot.Date.Date - BASE_).TotalDays;
+                if (di < 0 || di >= TOTAL_DAYS) { roomConf++; continue; }
+                if (aoff >= aend) { roomConf++; roomPen += 100000; continue; }
+                int pick = -1, bestPen = int.MaxValue;
+                // free candidate rooms
+                for (int a = aoff; a < aend; a++)
+                {
+                    int r = C_RALLOW_IDX[a];
+                    ulong bit = 1UL << (r & 63);
+                    bool free = true;
+                    for (int p = 0; p < STARTS.Length; p++)
+                        if (((pc >> p) & 1) != 0 &&
+                            (occ[(di * STARTS.Length + p) * ROOM_WORDS + (r >> 6)] & bit) != 0)
+                        { free = false; break; }
+                    if (!free) continue;
+                    int pen = CLR_PEN[ci * N_ROOMS + r];
+                    if (pen < bestPen) { bestPen = pen; pick = r; }
+                }
+                if (pick < 0)
+                {
+                    roomConf++;
+                    // blocked: pick the cheapest allowed room for diagnostics
+                    for (int a = aoff; a < aend; a++)
+                    {
+                        int r = C_RALLOW_IDX[a];
+                        int pen = CLR_PEN[ci * N_ROOMS + r];
+                        if (pen < bestPen) { bestPen = pen; pick = r; }
+                    }
+                }
+                if (pick < 0) { roomConf++; continue; }
+                roomPen += bestPen;
+                ulong pbit = 1UL << (pick & 63);
+                for (int p = 0; p < STARTS.Length; p++)
+                    if (((pc >> p) & 1) != 0)
+                        occ[(di * STARTS.Length + p) * ROOM_WORDS + (pick >> 6)] |= pbit;
+            }
+        }
+    }
+"""
+
 ROOM_SCORE_TERMS = " - 1L * roomPen - %dL * roomConf" % ROOM_CONFLICT_PEN
+# wide instances have tens of thousands of meeting collisions; 1e6 per
+# collision would saturate the int estimate and erase the gradient.
+ROOM_CONFLICT_PEN_WIDE = 10_000
+ROOM_SCORE_TERMS_WIDE = " - 1L * roomPen - %dL * roomConf" % ROOM_CONFLICT_PEN_WIDE
 
 
 def gen_official_cost(meta, cm, travels, pairs, w_time, w_dist, room_aware=False, room_exact=False):
     parts = _helper_block(meta, cm, travels, pairs=pairs)
     if room_aware:
         ra = build_room_arrays(meta)
-        if ra["n_rooms"] > 31:
-            raise SystemExit(
-                "room-aware script currently encodes rooms as a 32-bit mask; "
-                "instance has %d rooms. Use a room-aware Python search or "
-                "extend the generated arrays to room lists." % ra["n_rooms"])
-        parts += "\n" + ROOM_ARRAYS.format(
-            n_rooms=ra["n_rooms"],
-            n_buckets=ra["n_buckets"],
-            clr_has=_c_arrays("CLR_HAS", ra["has_room"]),
-            clr_nrooms=_c_arrays("CLR_NROOMS", ra["clr_nrooms"]),
-            c_rmask=_c_arrays("C_RMASK", ra["c_rmask"]),
-            c_pcell=_c_arrays("C_PCELL", ra["c_pcell"]),
-            clr_pen=_c_arrays("CLR_PEN", ra["clr_pen"]))
+        if ra["n_rooms"] <= 31:
+            parts += "\n" + ROOM_ARRAYS.format(
+                n_rooms=ra["n_rooms"],
+                n_buckets=ra["n_buckets"],
+                clr_has=_c_arrays("CLR_HAS", ra["has_room"]),
+                clr_nrooms=_c_arrays("CLR_NROOMS", ra["clr_nrooms"]),
+                c_rmask=_c_arrays("C_RMASK", ra["c_rmask"]),
+                c_pcell=_c_arrays("C_PCELL", ra["c_pcell"]),
+                clr_pen=_c_arrays("CLR_PEN", ra["clr_pen"]))
+            room_body = ROOM_EVAL_BODY_PER_CLASS if room_exact else ROOM_EVAL_BODY
+            room_terms = ROOM_SCORE_TERMS
+        else:
+            if room_exact:
+                raise SystemExit(
+                    "room-aware-exact is not implemented for >31 rooms yet")
+            room_words = (ra["n_rooms"] + 63) // 64
+            parts += "\n" + ROOM_ARRAYS_WIDE.format(
+                n_rooms=ra["n_rooms"],
+                room_words=room_words,
+                clr_has=_c_arrays("CLR_HAS", ra["has_room"]),
+                clr_tier=_c_arrays("CLR_TIER", ra["clr_tier"]),
+                c_rallow_off=_c_arrays("C_RALLOW_OFF", ra["c_rallow_off"]),
+                c_rallow_idx=_c_arrays("C_RALLOW_IDX", ra["c_rallow_idx"]),
+                c_pcell=_c_arrays("C_PCELL", ra["c_pcell"]),
+                clr_pen=_c_arrays("CLR_PEN", ra["clr_pen"]))
+            room_body = ROOM_EVAL_BODY_WIDE
+            room_terms = ROOM_SCORE_TERMS_WIDE
         body = OFFICIAL_COST_BODY.format(
             unsupported=UNKNOWN_PEN, w_offset=W_OFFSET, w_time=w_time, w_dist=w_dist,
             room_eval="__ROOM_EVAL__", room_terms="__ROOM_TERMS__")
-        body = body.replace("__ROOM_EVAL__",
-                            ROOM_EVAL_BODY_PER_CLASS if room_exact else ROOM_EVAL_BODY)
-        body = body.replace("__ROOM_TERMS__", ROOM_SCORE_TERMS)
+        body = body.replace("__ROOM_EVAL__", room_body)
+        body = body.replace("__ROOM_TERMS__", room_terms)
+        if ra["n_rooms"] > 31:
+            # large instances: scale hard-violation penalties so the int
+            # estimate remains informative (the scorer still decides).
+            body = body.replace(
+                "- 1_000_000_000L * (nMixed + nHardVio)",
+                "- 100_000L * (nMixed + nHardVio)")
     else:
         body = OFFICIAL_COST_BODY.format(
             unsupported=UNKNOWN_PEN, w_offset=W_OFFSET, w_time=w_time, w_dist=w_dist,

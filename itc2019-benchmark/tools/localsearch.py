@@ -135,6 +135,16 @@ class Problem:
             nbr[j].append(i)
         self.nbr = [np.array(x, dtype=np.int64) for x in nbr]
 
+        # conservative SameAttendees travel: max travel between candidate rooms,
+        # matching the generated estimator/validator.  Only nonzero pairs are
+        # stored; NotOverlap pairs have travel 0.
+        self.travel_pair = {}
+        for i, c in enumerate(meta["classes"]):
+            for pid, val in c.get("travelMax", {}).items():
+                j = self.idx.get(int(pid))
+                if j is not None and val > 0:
+                    self.travel_pair[(i, j)] = int(val)
+
         # special adjacency
         spc = [[] for _ in range(n)]
         for (i, j, tc, par) in special_pairs:
@@ -210,7 +220,14 @@ class Problem:
                 wm = self.c_wmask[i][k] & self.cur_wmask[nbrs]
                 bad_mask = ov & (dm != 0) & (wm != 0)
                 if bad_mask.any():
-                    bad.extend(int(x) for x in nbrs[bad_mask])
+                    for ix in np.where(bad_mask)[0]:
+                        j = int(nbrs[ix])
+                        tv = self.travel_pair.get((i, j), 0)
+                        if tv > 0:
+                            s2 = int(ps[ix]); l2 = int(pl[ix])
+                            if (s + l + tv <= s2) or (s2 + l2 + tv <= s):
+                                continue
+                        bad.append(j)
         for (j, tc, par) in self.spc[i]:
             if self.chosen[j] < 0:
                 continue
