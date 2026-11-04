@@ -55,6 +55,8 @@ neighbourhoods for the 15-class soft groups) rather than more random LNS.
 
 ## Artifacts
 
+- `out/tg-spr18/seed-23148-run.json` / `seed-23148-sol.json` — **canonical
+  saved 23,148 seed** (see `SEED-23148.md`)
 - `out/tg-spr18/seed/lns-iter2-120-fb.json` / `...-fb-roomopt-sol.json` —
   28,136 seed
 - `out/tg-spr18/seed-group/lns-group-300-fb.json` / `...-roomopt-sol.json` —
