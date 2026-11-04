@@ -526,12 +526,14 @@ roomopt reaches **22,180 official** (time 750, room 460, dist 1,011), with
 / UniTime average), close to average parity but still behind tg-fal17's
 1.63x / 1.18x / 1.04x. Details: `out/tg-spr18/STATUS.md`.
 
-**lums-fal17 first attempt** (2026-11-04): the third institution/dataset is
-time-feasible in 0.03 s (502 classes, 97 rooms, 20 weeks, 0 students), but it
-is room-hostile. Peak-only `roomrepair.py` cuts peak excess from 5,707 to 8;
-matching repair plus two room-feedback passes reduce room collisions from
-7,197 to **15**. No certified score yet; the remaining collisions are two
-repeated class pairs. Details: `out/lums-fal17/STATUS.md`.
+**lums-fal17 certified** (2026-11-04): third institution/dataset (502
+classes, 97 rooms, 20 weeks, 0 students). Time feasibility is immediate;
+peak-only `roomrepair.py` cuts peak excess 5,707 -> 8, matching repair and
+room feedback reduce collisions 7,197 -> 15, and an exact 3-class time+room
+repair closes the last pair. Certified **2,598** (time 663, room 467,
+distribution 161; 0 hard/room violations). Reference: best 349, UniTime
+398 / 411; so this is a feasible third instance but not yet competitive.
+Details: `out/lums-fal17/STATUS.md`.
 
 Next: resolve the last five room pairs with a small CP-SAT/LNS time+room
 neighborhood, then rerun GA + GroupRoomSolver + scorer. Details:
