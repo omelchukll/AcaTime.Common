@@ -526,6 +526,13 @@ roomopt reaches **22,180 official** (time 750, room 460, dist 1,011), with
 / UniTime average), close to average parity but still behind tg-fal17's
 1.63x / 1.18x / 1.04x. Details: `out/tg-spr18/STATUS.md`.
 
+**lums-fal17 first attempt** (2026-11-04): the third institution/dataset is
+time-feasible in 0.03 s (502 classes, 97 rooms, 20 weeks, 0 students), but it
+is room-hostile. Peak-only `roomrepair.py` cuts peak excess from 5,707 to 8;
+matching repair plus two room-feedback passes reduce room collisions from
+7,197 to **15**. No certified score yet; the remaining collisions are two
+repeated class pairs. Details: `out/lums-fal17/STATUS.md`.
+
 Next: resolve the last five room pairs with a small CP-SAT/LNS time+room
 neighborhood, then rerun GA + GroupRoomSolver + scorer. Details:
 `out/iku-fal17/STATUS.md`.

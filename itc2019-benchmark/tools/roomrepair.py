@@ -204,8 +204,15 @@ def main():
 
     no_room = current_no_room()
     bad_groups = {gi for gi in range(len(groups)) if group_bad(gi)}
-    def_cache = {cell: deficiency_cell(cell) for cell in cell_classes}
-    total_def = sum(def_cache.values())
+    if match_pen:
+        def_cache = {cell: deficiency_cell(cell) for cell in cell_classes}
+        total_def = sum(def_cache.values())
+    else:
+        # A peak-only run must not pay for the expensive matching-deficiency
+        # computation; it is useful when the schedule has thousands of room
+        # collisions and matching is not yet the limiting term.
+        def_cache = {}
+        total_def = 0
 
     def score():
         peak = sum(max(0, n - n_rooms) for n in cell_count.values())
@@ -232,11 +239,12 @@ def main():
                 no_room.discard(cid)
             else:
                 no_room.add(cid)
-        for cell in set(old_cells) | set(new_cells):
-            old = def_cache.get(cell, 0)
-            new = deficiency_cell(cell)
-            def_cache[cell] = new
-            nonlocal_total_def[0] += new - old
+        if match_pen:
+            for cell in set(old_cells) | set(new_cells):
+                old = def_cache.get(cell, 0)
+                new = deficiency_cell(cell)
+                def_cache[cell] = new
+                nonlocal_total_def[0] += new - old
         gi = group_of.get(cid)
         if gi is not None:
             if group_bad(gi):
@@ -269,19 +277,20 @@ def main():
             new_bad = group_bad(gi, override=(cid, k))
             delta += group_pen * (int(new_bad) - int(old_bad))
         # matching-deficiency term
-        affected = set(old_cells) | set(new_cells)
-        for cell in old_cells:
-            cell_classes[cell].discard(cid)
-        for cell in new_cells:
-            cell_classes[cell].add(cid)
-        for cell in affected:
-            old = def_cache.get(cell, 0)
-            new = deficiency_cell(cell)
-            delta += match_pen * (new - old)
-        for cell in new_cells:
-            cell_classes[cell].discard(cid)
-        for cell in old_cells:
-            cell_classes[cell].add(cid)
+        if match_pen:
+            affected = set(old_cells) | set(new_cells)
+            for cell in old_cells:
+                cell_classes[cell].discard(cid)
+            for cell in new_cells:
+                cell_classes[cell].add(cid)
+            for cell in affected:
+                old = def_cache.get(cell, 0)
+                new = deficiency_cell(cell)
+                delta += match_pen * (new - old)
+            for cell in new_cells:
+                cell_classes[cell].discard(cid)
+            for cell in old_cells:
+                cell_classes[cell].add(cid)
         for cell in old_cells:
             cell_count[cell] += 1
         return delta
@@ -291,7 +300,7 @@ def main():
         for gi in bad_groups:
             out.update(groups[gi])
         for cell, n in cell_count.items():
-            if n > n_rooms or def_cache.get(cell, 0) > 0:
+            if n > n_rooms or (match_pen and def_cache.get(cell, 0) > 0):
                 out.update(cell_classes[cell])
         return out
 

@@ -1,0 +1,84 @@
+{
+ "feasible": false,
+ "violations": [
+  [
+   "room-collision",
+   "room 83 double-booked week 1 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 2 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 3 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 4 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 5 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 6 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 7 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 8 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 9 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 10 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 11 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 12 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 13 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 14 day 4: classes 319 & 413"
+  ],
+  [
+   "room-collision",
+   "room 83 double-booked week 15 day 4: classes 319 & 413"
+  ]
+ ],
+ "n_violations": 15,
+ "hard_violations": 0,
+ "cost": {
+  "time": 660,
+  "room": 464,
+  "distribution": 161,
+  "student": 0,
+  "weights": {
+   "time": 2,
+   "room": 1,
+   "distribution": 5,
+   "student": 0
+  },
+  "total": 2589
+ },
+ "soft_violation_counts": {
+  "NotOverlap": 83
+ },
+ "unsupported_types": []
+}

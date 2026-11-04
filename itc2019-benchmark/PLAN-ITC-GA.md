@@ -372,3 +372,8 @@ run-genetic-20261030-145014.json / -145514.json.
   UniTime best / 1.09x UniTime average (tg-fal17: 1.63x / 1.18x / 1.04x). The
   remaining ~1.8k gap is mostly SameDays/SameTime; further random LNS is
   plateauing, so the next step would be exact group CP-SAT neighbourhoods.
+- lums-fal17 (2026-11-04): selected as third institution/dataset (502 classes,
+  97 rooms, 20 weeks, no students). Time-feasible in 0.03 s; peak-only
+  roomrepair (5,707 -> 8 excess), matching repair and room-feedback reduce
+  room collisions 7,197 -> **15**. No certified score yet; two repeated class
+  pairs remain. Next: exact time+room repair, then roomsearch/score, then GA.

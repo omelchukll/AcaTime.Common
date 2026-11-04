@@ -1,0 +1,67 @@
+{
+ "instance": "lums-fal17",
+ "classes": 502,
+ "meetings_total": 12821,
+ "rooms": 97,
+ "roomless": 3,
+ "time_candidates": 21248,
+ "distinct_starts": [
+  96,
+  102,
+  108,
+  114,
+  120,
+  126,
+  131,
+  132,
+  133,
+  138,
+  144,
+  150,
+  156,
+  162,
+  168,
+  174,
+  175,
+  180,
+  186,
+  192,
+  198,
+  204,
+  207
+ ],
+ "weights": {
+  "time": 2,
+  "room": 1,
+  "distribution": 5,
+  "student": 0
+ },
+ "distributions_by": [
+  [
+   "NotOverlapsoft",
+   51
+  ],
+  [
+   "NotOverlapHARD",
+   333
+  ],
+  [
+   "SameAttendeesHARD",
+   158
+  ],
+  [
+   "SameDaysHARD",
+   3
+  ],
+  [
+   "SameTimeHARD",
+   3
+  ]
+ ],
+ "pairs": {
+  "soft": 586,
+  "hard": 3914
+ },
+ "unknown_soft_est_types": [],
+ "students": 0
+}
