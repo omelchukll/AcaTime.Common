@@ -1,4 +1,4 @@
-# lums-fal17: first certified solution (2026-11-04)
+# lums-fal17: certified seed improvement (2026-11-05)
 
 Instance (competition-reduced): 502 classes, 97 room records, 20 weeks,
 0 students, 12,821 meetings, 21,248 candidate patterns; 3,914 hard pairs
@@ -10,58 +10,59 @@ average 411.1; finalists 349 / 386 / 486 / 558 / 813.
 
 ## Result
 
-**Feasible and officially certified: cost 2,598**
+**Feasible and officially certified: cost 1,602**
 
-| component | value |
-|---|---:|
-| time | 663 |
-| room | 467 |
-| distribution | 161 |
-| total | **2,598** |
+| stage | time | room | distribution | total |
+|---|---:|---:|---:|---:|
+| first feasible seed | 663 | 467 | 161 | 2,598 |
+| **improved seed** | **300** | **517** | **97** | **1,602** |
 
 `score.py`: 0 violations, 0 hard violations, 0 room collisions. Soft:
-`NotOverlap=83`.
+`NotOverlap=58`.
 
-This is feasible but far from the reference values (349 best known; 398
-UniTime best). It is a third institution/dataset, not yet a competitive result.
+The 2,598 -> 1,602 improvement is **38.3%**. It is still above the reference
+values (349 best known; 398 UniTime best), but the seed is now much better.
 
-## Path to feasibility
+## Path to the improved seed
 
-- Time feasibility: 0 hard violations in 0.03 s.
-- Room-blind seed: `roomsearch.py` leaves **7,197 room collisions** after 60 s.
-- **Peak-only room repair:** `roomrepair.py` with `MatchPenalty=0` reduces peak
-  excess from 5,707 to **8** in 42.7 s. The peak-only mode skips the expensive
-  matching-deficiency computation.
-- Matching repair: from the peak-repaired seed, `MatchPenalty=200` (120 s)
-  reaches peak 0 and matching deficiency 6,613; `roomsearch.py` leaves
-  **2,087 room collisions**.
-- Room feedback: two 120 s passes reduce this to **15** collisions
-  (`sol-feedback-120b-300.json`, invalid cost 2,589).
-- **Exact 3-class joint repair:** the last 15 collisions were the repeated
-  `319/413` pair (class 319 has exactly one time candidate and one room).
-  Moving 413 to candidate 30 and jointly moving hard blockers 167 and 67
-  produced a fully feasible solution.
+1. Full-soft LNS 300 s from the 2,598 seed: time proxy 2,131 -> **170**
+   (time 45, dist 16 before room assignment), but roomsearch left 4,911
+   collisions.
+2. Peak-only roomrepair: peak excess 4,911 -> **11** in 23 s; roomsearch left
+   2,907 collisions.
+3. Matching roomrepair (120 s): matching deficiency 5,526; roomsearch left
+   2,127 collisions.
+4. Two room-feedback passes: 2,127 -> 15; the remaining collisions were the
+   fixed class 319 (one candidate, one room 83) against class 489.
+5. Exact targeted repair for 319/489: moved 489 to candidate 71 / room 33 and
+   evicted/reinserted classes 39 and 114. Result: 0 collisions, **1,602**.
 
-The GA was also tried from the feasible seed: the room-aware run terminated
-early and its roomsearch output had 90 collisions; it is not competitive and
-was discarded. The certified seed remains the best.
+The earlier 2,598 solution was obtained with peak-only repair, matching repair,
+feedback, and a 3-class joint repair for 319/413.
+
+## GA attempt
+
+A 300 s room-aware GA from the 2,598 seed terminated early and its roomsearch
+output had 90 collisions; it did not improve the seed. The certified seed is
+still the best state. A GA from the new 1,602 seed has not been prioritized
+yet because the room-aware objective is still weak on this instance.
 
 ## Artifacts
 
 - `out/lums-fal17/test/run-ls-60.json` / `sol-ls-60.json` — room-blind seed
-- `out/lums-fal17/test/run-roomrepair-peak-fast-120.json` / `sol-...json`
-- `out/lums-fal17/test/run-roomrepair-match-120.json` / `sol-...json`
-- `out/lums-fal17/test/run-feedback-120b.json` / `sol-feedback-120b-300.json`
-- `out/lums-fal17/test/run-joint3-2598.json` — feasible GA seed run
-- `out/lums-fal17/test/sol-joint3-2598.json` — **certified 2,598**
-- `out/lums-fal17/test/score-joint3-2598.json` /
-  `solution-joint3-2598.xml`
-- `out/lums-fal17/ga-roomaware-300/` — unsuccessful GA attempt
+- `out/lums-fal17/seed/lns-300.json` / `lns-300-run.json` — full-soft LNS
+- `out/lums-fal17/seed/lns-300-peak.json` / `lns-300-match.json`
+- `out/lums-fal17/seed/lns-300-fb.json` / `lns-300-fb.json.sol.json`
+- `out/lums-fal17/test/run-seed-1602.json` — canonical GA seed
+- `out/lums-fal17/test/sol-seed-1602.json` — **certified 1,602**
+- `out/lums-fal17/test/score-seed-1602.json` /
+  `solution-seed-1602.xml`
+- `out/lums-fal17/test/lums_repair489.py` — targeted repair used for the
+  319/489 pair
+- `out/lums-fal17/SEED-1602.md` — seed manifest
 
 ## Next
 
-The certified seed is the first priority. To approach the LUMS references,
-the next step is the same room-aware objective/seed work used for tg-spr18,
-but the larger gap is the time/search objective: this instance has 12,821
-meetings and only 97 rooms, so room-aware time optimization matters much more
-than on tg-spr18.
+Try the room-aware GA from the 1,602 seed, then improve the room-aware
+objective/time search. The remaining gap is dominated by room cost (517) and
+time (300*2 = 600), not distribution (97*5 = 485).
