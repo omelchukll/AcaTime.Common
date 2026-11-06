@@ -1,7 +1,9 @@
 # Publication plan — AcaTime GA
 
-Status: **planning only** (no full drafts yet)
-Date: 2026-10-30
+Status: **planning only** (working drafts exist)
+Date: 2026-10-30; updated 2026-11-06
+
+> **Update (2026-11-06):** the new ITC handoff (`itc2019-benchmark/HANDOFF-RESULTS-2026-11-06.md`) supersedes some numbers below. Current certified student-free results: `tg-fal17` 6,889 chained (6,919/6,930 independent 600 s), `tg-spr18` 22,180, `lums-fal17` 1,602, `lums-spr18` 826. `iku-fal17` remains blocked. Reconcile this plan before reusing the older 7,310/7,800 figures.
 
 This folder records the publication strategy for the AcaTime Genetic Algorithm work. It is intentionally written before the first drafts so that scope, contributions, evidence and overlap are decided first.
 
@@ -126,7 +128,8 @@ Alternative: *Domain Adaptation of a General Timetabling GA to ITC 2019: Transfo
 - constructive DFS wall and giant-clique diagnosis;
 - feasibility-first min-conflicts + targeted LNS pipeline (7,800);
 - domain-adapter GA: root causes, op9/op10/op11, eviction-chain education;
-- certified comparison: 4,215 optimum, 5,817 UniTime average, 6,774 / 7,358 / 8,044 finalists, 9,424 GA;
+- recheck from the 7,800 seed: GA improves the proxy, raw output room-infeasible, GA + room-aware repair reaches 7,310 (best of 312 restarts);
+- certified comparison: 4,215 optimum, 5,817 UniTime average, 6,774 / 7,358 / 8,044 finalists, 7,310 GA + repair, 9,424 early GA;
 - negative results and threats to validity;
 - ideally a second instance (`tg-spr18`) and additional ablations.
 
@@ -197,6 +200,7 @@ Existing evidence:
 - Default ladder: 0 / 200 / 710 / 5,564 / 6,124; wall at 550+;
 - pipeline: 22,267 → 11,450 → 9,041 → 7,938 → 7,800;
 - GA: op9 17,332; op11 13,184; op11 + backtracking 11,176; adapter 10,200; adapter from 11,450 → 9,424;
+- GA from 7,800: three runs improve proxy; raw output room-infeasible; + room-aware repair → 7,310 (best of 312 restarts);
 - comparison: 4,215 optimum; 5,817 UniTime average; 6,774 / 7,358 / 8,044 finalists.
 
 Still needed:

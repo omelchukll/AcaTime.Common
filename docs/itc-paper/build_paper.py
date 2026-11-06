@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build the TAAPSD 2026 two-page paper focused on the AcaTime GA.
+"""Build the two-page ITC-focused conference draft.
 
-Formatting follows the call for papers:
+Formatting follows the TAAPSD-style call:
 A4, 2.5 cm margins, Times New Roman 11 pt, single spacing,
 1 cm paragraph indent, English abstract up to 10 lines.
 """
@@ -18,8 +18,8 @@ from docx.shared import Cm, Pt
 OUT = Path(__file__).with_name("paper.docx")
 
 TITLE = (
-    "BRIDGING ACATIME AND ITC 2019: A CERTIFIED BENCHMARK PIPELINE "
-    "AND DOMAIN-ADAPTIVE GENETIC ALGORITHM"
+    "BRIDGING ACATIME AND ITC 2019: CERTIFIED MULTI-INSTANCE RESULTS "
+    "AND A DOMAIN-ADAPTIVE GENETIC ALGORITHM"
 )
 AUTHOR = "Daniil Miroshnykov, PhD student"
 AFFILIATION = (
@@ -32,17 +32,18 @@ EMAIL = "E-mail: daniilmiroshnykov@knu.ua"
 ABSTRACT = (
     "ITC 2019 provides real-world instances and an official cost function, yet "
     "general timetabling systems are rarely evaluated on it. We adapt AcaTime, a "
-    "curriculum-based timetabling system, to the reduced instance "
-    "tg-fal17 (711 classes, 829 meetings, 23 rooms, 14 weeks). A semantics-preserving "
-    "transformation maps candidate patterns to AcaTime slots; an independent scorer "
-    "implements the official cost function. The Default algorithm solves cuts through "
-    "400 classes but hits a structural wall at 550+; a feasibility-first pipeline with "
-    "targeted large-neighbourhood search reaches 7,800. The original GA operators are "
-    "blind to one-meeting series; an opt-in class-pattern adapter improves a feasible "
-    "seed from 22,267 to 10,200 (\u221254%) and an optimised baseline from 11,450 to "
-    "9,424 (\u221218%). Absolute quality remains behind the finalists (6,774\u20138,044) "
-    "and UniTime (5,817). We report the transformation, comparison, and negative "
-    "findings."
+    "curriculum-based system, to ITC 2019 with a semantics-preserving transformation "
+    "and an independent scorer. On student-free instances we obtain four certified "
+    "results. Two are GA-success cases: tg-fal17 reaches 6,889 (chained; "
+    "6,919/6,930 independent 600 s) and tg-spr18 reaches 22,180, after room-aware "
+    "fitness and domain-specific operators. Two further instances, lums-fal17 and "
+    "lums-spr18, are certified feasible seeds (1,602 and 826) but not GA "
+    "improvements. The key lesson is that series-oriented operators are structurally "
+    "blind to one-meeting classes; an opt-in class-pattern adapter fixes this, and "
+    "room-aware fitness is the main quality lever. The tg-fal17 result is 1.7% above "
+    "the best non-optimal finalist; tg-spr18 is 1.09x UniTime\u2019s average. "
+    "Student-bearing instances and the still-blocked iku-fal17 are left to the full "
+    "study."
 )
 
 BODY = [
@@ -52,103 +53,96 @@ BODY = [
         "cost function, but general timetabling systems are rarely evaluated on it [1]. "
         "Most published results come from specialised competition solvers; a production "
         "system optimised for a different institutional model has no standard way to "
-        "demonstrate comparability. This paper addresses that gap for AcaTime, a "
-        "curriculum-based timetabling system. We contribute (i) a semantics-preserving "
-        "transformation of the reduced tg-fal17 instance into AcaTime, (ii) an "
-        "independent scorer implementing the official ITC 2019 cost function, (iii) an "
-        "empirical characterisation of the constructive wall, (iv) a feasibility-first "
-        "pipeline that reaches a certified 7,800, and (v) a domain-adapter study showing "
-        "why the existing GA operators fail on the benchmark and how an opt-in adapter "
-        "fixes them.",
+        "demonstrate comparability. We adapt AcaTime, a curriculum-based timetabling "
+        "system, and report four certified student-free results: two GA-success cases, "
+        "tg-fal17 and tg-spr18, and two additional certified seeds, lums-fal17 and "
+        "lums-spr18. The contributions are (i) a semantics-preserving transformation "
+        "and independent scorer, (ii) a multi-instance certified evaluation, (iii) a "
+        "domain-adapter study explaining why the original GA operators fail, and (iv) a "
+        "room-aware fitness layer that turns the GA into an effective post-optimiser on "
+        "two instances.",
     ),
     (
-        "AcaTime and the ITC 2019 Instance. ",
-        "The reduced tg-fal17 instance contains 711 classes, 829 meetings, 23 rooms, 14 "
-        "weeks and 12,873 candidate time patterns; its proven optimum is 4,215 [2]. We "
-        "map candidate patterns to AcaTime slots, classes to GroupSubjects, and generate "
-        "synthetic teachers, groups, room types, validators and an estimator. The "
-        "transformation preserves instance semantics: every AcaTime solution maps back "
-        "to a valid ITC solution, and an independent scorer implements the official ITC "
-        "2019 cost function and emits canonical XML [1]. Search-side hard checks are "
-        "deliberately conservative; rooms are assigned in a post-pass. tg-fal17 has no "
-        "students, so student sectioning is not modelled.",
+        "Related Work. ",
+        "ITC 2019 follows a line of timetabling competitions and provides a shared cost "
+        "function and validation service [1]. The winning solvers are specialised: a "
+        "graph-based MIP/matheuristic, UniTime's iterative forward search, MaxSAT and "
+        "simulated annealing [1–3]. Their budgets and hardware differ widely, so "
+        "official costs are comparable only when the budget is stated. Benchmark "
+        "transformations are less discussed than solvers; a transformation must preserve "
+        "instance semantics, map solutions back and provide independent scoring. We treat "
+        "the transformation and scorer as first-class contributions, not as an "
+        "implementation detail.",
     ),
     (
-        "The Constructive Wall. ",
-        "The Default algorithm is a constructive depth-first search with forward "
-        "checking. It solves nested cuts of 40, 100, 200 and 400 classes at official "
-        "costs 0, 200, 710 and 5,564, and places 499 of 500 classes at 6,124, but fails "
-        "at 550 and above. The wall coincides with the entry of giant "
-        "SameAttendees/NotOverlap cliques: the hard-pair count grows from about 6,000 at "
-        "400 classes to about 50,000 at 550. Cluster groups, script-based domain "
-        "propagation, alternative quantifier forms and slot-priority changes all leave "
-        "the wall intact; it is structural, not a tuning artefact. A constructive DFS is "
-        "the wrong paradigm at this density.",
+        "Bridge and Evaluation. ",
+        "The reduced instances are mapped to AcaTime by encoding candidate time "
+        "patterns as slot domains, classes as GroupSubjects and meetings as one-lesson "
+        "series. An independent scorer implements the official ITC 2019 cost function "
+        "and emits canonical XML; search-side hard checks are conservative, and rooms "
+        "are assigned in a post-pass. Of the 30 ITC 2019 instances, only six are "
+        "student-free and directly comparable with the current pipeline. We certify "
+        "four of them; the 24 student-bearing instances require student sectioning and "
+        "are outside this short paper.",
     ),
     (
-        "Feasibility-First Pipeline. ",
-        "To reach the full instance we use min-conflicts for time feasibility, "
-        "min-conflicts for rooms, a single-class cost optimiser, and targeted "
-        "large-neighbourhood search. The LNS picks a class with positive cost, tries a "
-        "cheaper candidate, evicts exactly the classes blocking that candidate, pins the "
-        "target and greedily reinserts the evicted classes; hard feasibility is "
-        "maintained at every accepted state. The pipeline reduces the certified cost from "
-        "22,267 to 7,800 (Table 1). The remaining gap is dominated by soft SameDays "
-        "violations and time penalties.",
+        "Two Success Stories. ",
+        "On tg-fal17 (711 classes, 829 meetings, 23 rooms, no students), the earlier "
+        "LNS pipeline reached 7,800. Room-aware fitness and the ITC adapter then "
+        "produced 7,042 best 300 s (median 7,325), 6,919/6,930 independent 600 s and "
+        "6,889 chained (600 + 300 s). The reference values are 4,215 optimum, "
+        "5,817/6,644 UniTime and 6,774/7,358/8,044 finalists; 6,889 is 1.7% above the "
+        "best non-optimal finalist and better than the 7,358 and 8,044 finalists. On "
+        "tg-spr18 (676 classes, hard SameRoom and Precedence), the pipeline reached "
+        "23,148 and the GA plus final room optimisation reached 22,180 at 600 s. The "
+        "references are 12,704 optimum, 16,140/20,418 UniTime and 12,704\u201331,900 "
+        "finalists; 22,180 is 1.75x the optimum, 1.37x UniTime\u2019s best and 1.09x "
+        "its average.",
     ),
     (
-        "Domain-Adaptive GA. ",
-        "The AcaTime GA is a memetic post-optimiser seeded from constructive schedules. "
-        "On ITC it initially failed for two structural reasons: GroupAndFilterSeries "
+        "What Made It Work. ",
+        "The original GA was structurally blind to the benchmark: GroupAndFilterSeries "
         "marks every one-meeting series as IsLowDaysDanger, and all legacy operators "
         "filter such series, so every class was invisible; the mutation scan also "
-        "preferred the fewest-domain series, i.e. the unmovable classes. In ITC mode we "
-        "bypass both filters and add class-pattern mutation (op9), double mutation (op10) "
-        "and ejection-chain education with bounded backtracking (op11). The adapter is "
-        "opt-in: with ExtraItcOperators=0 the original nine-operator cycle is reproduced "
-        "byte-identically. Seeded from feasible schedules, the adapted GA reduces 22,267 "
-        "to 10,200 in 180 s and an optimised 11,450 baseline to 9,424 in 300 s. Legacy "
-        "operators mutate population members in place and prevent gains from "
-        "accumulating, so the ITC cycle runs them in isolation.",
+        "preferred the fewest-domain, unmovable classes. The opt-in adapter bypasses "
+        "both filters and adds class-pattern mutation (op9), double mutation (op10) and "
+        "eviction-chain education with bounded backtracking (op11). Room-aware fitness "
+        "then adds room feasibility and room cost to the GA objective. The headline "
+        "uses a per-meeting room relaxation and a final one-room-per-class room pass; "
+        "the stricter exact one-room-per-class ablation is weaker (7,053/7,220 at "
+        "600 s) and is reported as a caveat, not as the headline.",
     ),
     (
-        "Comparison and Lessons. ",
-        "Table 1 summarises the certified costs. The pipeline\u2019s 7,800 is better than "
-        "the weakest competition finalist (8,044) but behind the 7,358 and 6,774 "
-        "finalists, the 4,215 optimum and UniTime\u2019s 2-h average of 5,817 [1, 3]. The "
-        "adapted GA\u2019s 9,424 remains behind all five finalists and UniTime. Two "
-        "negative results are instructive: the GA cannot improve the 7,800 LNS solution, "
-        "and a 600 s run improved the proxy objective but worsened the official cost "
-        "because rooms are outside the GA objective. The comparison is limited to one "
-        "reduced instance, conservative search-side checks, and budgets that differ from "
-        "the competition\u2019s unrestricted runs. Room-aware fitness and a second instance "
-        "(tg-spr18) are the next steps.",
+        "Additional Certified Seeds. ",
+        "lums-fal17 (502 classes, 97 rooms) reaches a certified 1,602 seed, and "
+        "lums-spr18 (487 classes, 73 rooms) reaches 826. These are feasibility/repair "
+        "results, not GA improvements: the GA accepted zero moves on the 1,602 seed. "
+        "The reference values are 349 best known / 398 UniTime for lums-fal17 and 95 "
+        "best known / LB 24 for lums-spr18. We report them as additional certified "
+        "student-free seeds, not as competitive results; their room-heavy structure "
+        "exposes the missing joint time+room optimisation.",
     ),
     (
-        "Conclusion. ",
-        "The ITC 2019 bridge is sound end-to-end: the transformation preserves semantics, "
-        "the independent scorer certifies every reported solution, and the resulting "
-        "costs are comparable with published results. The constructive DFS is limited by "
-        "giant hard cliques; a feasibility-first pipeline with targeted LNS reaches "
-        "7,800; the AcaTime GA works as a post-optimiser after a domain adapter but does "
-        "not close the gap to specialised search. The negative findings are part of the "
-        "contribution: they explain why a general GA can be structurally blind to a "
-        "benchmark encoding and where future work should focus.",
+        "Scope and Conclusion. ",
+        "The bridge is sound end-to-end: the transformation preserves semantics, the "
+        "independent scorer certifies every reported solution, and the two success "
+        "stories show that a general GA can be effective on ITC after domain and "
+        "room-aware adaptation. The claims are deliberately bounded: 6,889 is chained, "
+        "not standalone 300 s; 22,180 is 1.09x UniTime\u2019s average; the lums results "
+        "are seeds, not GA wins. iku-fal17 remains blocked by joint room feasibility, "
+        "iku-spr18 is untried, and student-bearing instances are left to the full "
+        "study. The full paper will add the failure analysis, statistics and "
+        "multi-instance ablations.",
     ),
 ]
 
-TABLE_CAPTION = "Table 1. ITC 2019 costs on tg-fal17 (official scorer; lower is better)."
-TABLE_HEADER = ["Method", "Start", "Budget", "Official cost"]
+TABLE_CAPTION = "Table 1. Certified student-free ITC 2019 results (official scorer; lower is better)."
+TABLE_HEADER = ["Instance", "Certified", "Budget", "Status"]
 TABLE_ROWS = [
-    ["Feasibility seed (min-conflicts)", "\u2014", "\u2014", "22,267"],
-    ["Single-class cost optimiser", "22,267", "\u2014", "11,450"],
-    ["Targeted LNS pipeline (best)", "11,450", "~10 min", "7,800"],
-    ["AcaTime GA, op11 + backtracking", "22,267", "120 s", "11,176"],
-    ["AcaTime GA, ITC adapter 9/10/11", "22,267", "180 s", "10,200"],
-    ["AcaTime GA, ITC adapter", "11,450", "300 s", "9,424"],
-    ["UniTime 2-h average [3]", "\u2014", "2 h", "5,817"],
-    ["Best non-optimal finalist [1]", "\u2014", "\u2014", "6,774"],
-    ["Proven optimum [2]", "\u2014", "\u2014", "4,215"],
+    ["tg-fal17", "6,889 chained; 6,919/6,930 independent", "600+300 / 600 s", "GA success"],
+    ["tg-spr18", "22,180", "600 s + roomopt", "GA success"],
+    ["lums-fal17", "1,602", "LNS seed", "certified seed"],
+    ["lums-spr18", "826", "LNS seed", "certified seed"],
 ]
 
 REFERENCES = [
@@ -295,7 +289,7 @@ caption_para = doc.paragraphs[-1]
 add_run(caption_para, "Table 1. ", bold=True)
 add_run(
     caption_para,
-    "ITC 2019 costs on tg-fal17 (official scorer; lower is better).",
+    "Certified student-free ITC 2019 results (official scorer; lower is better).",
 )
 
 # Table.
@@ -303,7 +297,7 @@ table = doc.add_table(rows=1, cols=4)
 table.style = "Table Grid"
 table.alignment = WD_TABLE_ALIGNMENT.CENTER
 table.autofit = False
-widths = [Cm(7.4), Cm(2.7), Cm(2.7), Cm(3.2)]
+widths = [Cm(2.8), Cm(7.0), Cm(3.2), Cm(3.0)]
 for cell, width in zip(table.rows[0].cells, widths):
     cell.width = width
 

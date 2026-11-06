@@ -6,6 +6,7 @@ A4, 2.5 cm margins, Times New Roman 11 pt, single spacing,
 1 cm paragraph indent, English abstract up to 10 lines.
 """
 
+import re
 from pathlib import Path
 
 from docx import Document
@@ -15,180 +16,124 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 
-OUT = Path(__file__).with_name("paper.docx")
+HERE = Path(__file__).parent
+SOURCE = HERE / "paper.md"
+OUT = HERE / "paper.docx"
 
-TITLE = (
-    "THE ACATIME HYBRID GENETIC ALGORITHM FOR UNIVERSITY COURSE "
-    "TIMETABLING: DESIGN, ENGINEERING, AND PRACTICAL RESULTS"
-)
-AUTHOR = "Daniil Miroshnykov, PhD student"
-AFFILIATION = (
-    "Taras Shevchenko National University of Kyiv, Faculty of Computer Science "
-    "and Cybernetics, Department of Theory and Technology of Programming"
-)
-ADDRESS = "4d Akademika Hlushkova Ave., Kyiv 03022, Ukraine"
-EMAIL = "E-mail: daniilmiroshnykov@knu.ua"
 
-ABSTRACT = (
-    "University course timetabling (UCTP) is a hard combinatorial problem whose "
-    "practical solvers must balance quality with a short planning budget. We present "
-    "the AcaTime hybrid genetic algorithm (GA), a production solver for "
-    "curriculum-based timetabling. The GA combines constructive seeding, series "
-    "mutation, swaps, ejection-chain relocation, destroy-repair, islands, horizontal "
-    "gene transfer and exact cheap delta evaluation. Copy-on-write state and clone "
-    "elision keep the search within a 60 s budget. On faculty-scale data (830 groups, "
-    "7,485 slots), 17 validation runs improve the Default schedule by 22\u201381%; a "
-    "representative run raises 199,180 to 256,450 (+28.7%) in 62.5 s. A brief ITC "
-    "2019 validation shows the design generalises but needs a class-pattern adapter; "
-    "the adapted GA improves a feasible seed by 54% and an optimised baseline by 18%. "
-    "The paper discusses the engineering lessons and the boundary to specialised "
-    "solvers."
-)
+def clean(text):
+    return text.replace("`", "").strip()
 
-BODY = [
-    (
-        "Introduction. ",
-        "University course timetabling (UCTP) assigns classes to time slots and "
-        "rooms under hard constraints while minimising soft penalties. It is NP-hard "
-        "and strongly institution-specific; practical systems must produce acceptable "
-        "schedules within minutes, not hours, and must accommodate institutional rules "
-        "that change between faculties and semesters [1, 2]. Metaheuristics are the "
-        "dominant practical approach, but a solver tuned for one university is rarely "
-        "validated outside its home data. This paper describes the AcaTime hybrid "
-        "genetic algorithm (GA), a production-oriented post-optimiser for "
-        "curriculum-based timetabling, the engineering that made it fast enough for "
-        "production, and the measured gains on a faculty-scale dataset. A brief "
-        "external validation on ITC 2019 is included; the full benchmark study is "
-        "reported separately.",
-    ),
-    (
-        "The AcaTime Genetic Algorithm. ",
-        "AcaTime represents a season as weekly series of lessons and keeps hard "
-        "constraints and objective terms in user-defined scripts. The Default "
-        "algorithm is a constructive depth-first search with forward checking. The "
-        "GA is a memetic post-optimiser: it seeds a population from several Default "
-        "runs and applies short- and long-series mutation, group and teacher swaps, "
-        "ejection-chain relocation, destroy-repair and hotspot-targeted moves. An "
-        "island model and horizontal gene transfer maintain diversity, while the best "
-        "individual is frozen as a clone snapshot so in-place operators cannot degrade "
-        "it. The genome is an assignment of series to (day, slot) domains; the search "
-        "is time-bound and uses a 60 s budget in production.",
-    ),
-    (
-        "Engineering for Production. ",
-        "The main obstacle was the cost of evaluating user scripts. Cheap delta "
-        "evaluation decomposes script-defined rules into cell-level contributions and "
-        "recomputes only affected terms; runtime verification keeps the result exact. "
-        "On the current season it gives 6.5\u00d7\u201316.3\u00d7 faster exact move "
-        "evaluation. Copy-on-write domain state and clone elision reduce clone cost "
-        "from 52 s to 13.6 s and raise the iteration count from 198 to 894 in the same "
-        "budget; a clone-drift fix raises it further to 1,361. Parallel lineages add "
-        "17% mean delta. These changes make a 60 s run evaluate thousands of moves "
-        "instead of tens, without changing the semantics of the objective.",
-    ),
-    (
-        "Production Results. ",
-        "On a faculty-scale dataset (830 groups, 7,485 slots), the August\u2013September "
-        "campaign used 183 benchmark runs for tuning; the final 17 validation runs "
-        "improved the best Default schedule by 22\u201381%. A representative run "
-        "evaluated 2,866 mutations in 62.5 s and raised 199,180 to 256,450 (+28.7%); "
-        "a second run raised seeds of 175,100 / 143,430 / 186,550 to 247,750 (+33%). "
-        "The gain is therefore not a single lucky run, although the stochastic spread "
-        "is wide. The GA is an optional algorithm in the AcaTime generator; the Default "
-        "algorithm and existing deployments are unaffected. Table 1 summarises the "
-        "engineering measurements and the representative production result.",
-    ),
-    (
-        "Design Lessons. ",
-        "Three engineering choices mattered most. First, exact delta evaluation removed "
-        "the script interpreter from the inner loop without approximating the objective. "
-        "Second, copy-on-write state and clone elision made deep copies cheap enough for "
-        "a large neighbourhood, while the clone-drift fix kept cached deltas consistent. "
-        "Third, a time-bound loop with a frozen best snapshot prevented in-place "
-        "operators from eroding the incumbent. Not every mechanism paid off: "
-        "destroy-repair and horizontal gene transfer were sensitive to state management, "
-        "and naive portfolio mixing prevented gains from accumulating. The production "
-        "configuration therefore favours a small, well-understood operator set over a "
-        "larger adaptive portfolio.",
-    ),
-    (
-        "External Validation on ITC 2019. ",
-        "To test generality, we mapped the reduced tg-fal17 instance (711 classes, "
-        "829 meetings, 23 rooms, 14 weeks, 12,873 candidate patterns) to AcaTime and "
-        "scored solutions with an independent implementation of the official ITC 2019 "
-        "cost function. The Default algorithm solves cuts through 400 classes but "
-        "fails at 550 and above; the wall is structural. The GA\u2019s original series "
-        "operators are blind to the benchmark\u2019s one-meeting series; an opt-in "
-        "class-pattern adapter (class scan, double scan, eviction chain with bounded "
-        "backtracking) fixes this. The adapted GA improves a feasible seed from 22,267 "
-        "to 10,200 (\u221254%) and an optimised 11,450 baseline to 9,424 (\u221218%) "
-        "in 300 s. In absolute terms 9,424 remains behind the competition finalists "
-        "(6,774\u20138,044) and UniTime\u2019s 2-h average (5,817); the GA is a "
-        "post-optimiser, not a replacement for specialised search. The transformation, "
-        "scorer and full comparison are reported separately.",
-    ),
-    (
-        "Limitations. ",
-        "The production evidence comes from one institution and a stochastic search; "
-        "the 22\u201381% range reflects run-to-run and seed variability, not a controlled "
-        "comparison across universities. The objective is defined by user scripts, so "
-        "the measured gains depend on the rule set and on the quality of the Default "
-        "seeds. The ITC validation uses one reduced instance and conservative "
-        "search-side checks; it is a generality test, not a claim of benchmark "
-        "competitiveness. A multi-institution study and room-aware fitness are left for "
-        "future work.",
-    ),
-    (
-        "Conclusion. ",
-        "The AcaTime GA combines constructive seeding, local search, population "
-        "diversity and exact delta evaluation into a practical post-optimiser. The "
-        "engineering work, not a new operator, was the main enabler: exact cheap "
-        "evaluation and disciplined state management raised the number of evaluated "
-        "moves by an order of magnitude within the same 60 s budget. The ITC validation "
-        "shows that the design generalises but is not domain-neutral. Future work "
-        "targets room-aware fitness, pattern-level recombination and a multi-institution "
-        "evaluation.",
-    ),
-]
 
-TABLE_CAPTION = "Table 1. Engineering and production measurements."
-TABLE_HEADER = ["Area", "Measurement", "Result"]
-TABLE_ROWS = [
-    ["Evaluation", "Cheap delta evaluation", "6.5\u00d7\u201316.3\u00d7 faster exact move evaluation"],
-    ["State", "Copy-on-write cloning", "clone 52 s \u2192 13.6 s; iterations 198 \u2192 894"],
-    ["Correctness", "Clone-drift fix", "iterations 894 \u2192 1,361"],
-    ["Parallelism", "Parallel lineages", "+17% mean delta"],
-    ["Dataset", "Faculty-scale season", "830 groups, 7,485 slots; 17 validation runs, ~60 s"],
-    ["Result", "Representative GA run", "199,180 \u2192 256,450 (+28.7%) in 62.5 s"],
-]
+def parse_source(path):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    title = clean(lines[0].lstrip("#"))
 
-REFERENCES = [
-    (
-        "de Werra D. An introduction to timetabling // European Journal of "
-        "Operational Research. 1985. Vol. 19, No. 2. P. 151\u2013162. "
-        "DOI: 10.1016/0377-2217(85)90167-5."
-    ),
-    (
-        "Lewis R. A survey of metaheuristic-based techniques for university "
-        "timetabling problems // OR Spectrum. 2008. Vol. 30, No. 1. P. 167\u2013190. "
-        "DOI: 10.1007/s00291-007-0097-0."
-    ),
-    (
-        "Holland J. H. Adaptation in Natural and Artificial Systems. Ann Arbor: "
-        "University of Michigan Press, 1975. 183 p."
-    ),
-    (
-        "M\u00fcller T., Rudov\u00e1 H., M\u00fcllerov\u00e1 Z. Real-world university course "
-        "timetabling at the International Timetabling Competition 2019 // Journal of "
-        "Scheduling. 2025. Vol. 28, No. 2. P. 247\u2013267. "
-        "DOI: 10.1007/s10951-023-00801-w."
-    ),
-    (
-        "Mikkelsen R. \u00d8., Holm D. S. A parallelized matheuristic for the "
-        "International Timetabling Competition 2019 // Journal of Scheduling. 2022. "
-        "Vol. 25, No. 4. P. 429\u2013452. DOI: 10.1007/s10951-022-00728-8."
-    ),
-]
+    author_idx = next(
+        i for i, line in enumerate(lines[1:], start=1)
+        if line.strip().startswith("**")
+    )
+    author = clean(lines[author_idx].strip("*"))
+    affiliation = clean(lines[author_idx + 1])
+    address = clean(lines[author_idx + 2])
+    email = clean(lines[author_idx + 3])
+
+    body_start = next(
+        i for i, line in enumerate(lines)
+        if re.match(r"^\*\*[^*]+\.\*\*", line.strip())
+    )
+    abstract = " ".join(
+        line.strip() for line in lines[author_idx + 4:body_start] if line.strip()
+    )
+
+    ref_start = next(
+        i for i, line in enumerate(lines) if line.strip() == "**References**"
+    )
+    caption_idx = next(
+        i for i, line in enumerate(lines) if line.strip().startswith("**Table 1.")
+    )
+
+    paragraphs = []
+    current = []
+    for line in lines[body_start:caption_idx]:
+        stripped = line.strip()
+        if not stripped:
+            if current:
+                paragraphs.append(" ".join(current))
+                current = []
+            continue
+        if stripped.startswith("|") or stripped.startswith("**Table 1."):
+            if current:
+                paragraphs.append(" ".join(current))
+                current = []
+            continue
+        current.append(stripped)
+    if current:
+        paragraphs.append(" ".join(current))
+
+    body = []
+    for para in paragraphs:
+        match = re.match(r"^\*\*(.+?)\*\*\s*(.*)$", para, re.S)
+        if not match:
+            continue
+        body.append((clean(match.group(1)), clean(match.group(2))))
+
+    caption = clean(lines[caption_idx].replace("**Table 1.**", ""))
+
+    table_lines = [line.strip() for line in lines if line.strip().startswith("|")]
+    table_rows = []
+    for line in table_lines:
+        cells = [clean(cell) for cell in line.strip("|").split("|")]
+        if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+            continue
+        table_rows.append(cells)
+    header = table_rows[0]
+    rows = table_rows[1:]
+
+    references = []
+    current = []
+    for line in lines[ref_start + 1:]:
+        stripped = line.strip()
+        if not stripped:
+            if current:
+                references.append(clean(" ".join(current)))
+                current = []
+            continue
+        current.append(stripped)
+    if current:
+        references.append(clean(" ".join(current)))
+
+    references = [
+        re.sub(r"^\[\d+\]\s*", "", ref) for ref in references
+    ]
+
+    return {
+        "title": title,
+        "author": author,
+        "affiliation": affiliation,
+        "address": address,
+        "email": email,
+        "abstract": abstract,
+        "body": body,
+        "caption": caption,
+        "table_header": header,
+        "table_rows": rows,
+        "references": references,
+    }
+
+
+content = parse_source(SOURCE)
+TITLE = content["title"]
+AUTHOR = content["author"]
+AFFILIATION = content["affiliation"]
+ADDRESS = content["address"]
+EMAIL = content["email"]
+ABSTRACT = content["abstract"]
+BODY = content["body"]
+TABLE_CAPTION = content["caption"]
+TABLE_HEADER = content["table_header"]
+TABLE_ROWS = content["table_rows"]
+REFERENCES = content["references"]
 
 
 def set_cell_margins(cell, top=30, start=60, bottom=30, end=60):
@@ -257,7 +202,7 @@ def add_body_paragraph(doc, lead, text):
     pf.space_after = Pt(0)
     pf.line_spacing = 1.0
     pf.first_line_indent = Cm(1)
-    add_run(p, lead, bold=True)
+    add_run(p, lead + " ", bold=True)
     add_run(p, text)
     return p
 
@@ -304,10 +249,7 @@ add_paragraph(doc, "", align=WD_ALIGN_PARAGRAPH.LEFT)
 add_paragraph(doc, "", align=WD_ALIGN_PARAGRAPH.LEFT, keep_with_next=True)
 caption_para = doc.paragraphs[-1]
 add_run(caption_para, "Table 1. ", bold=True)
-add_run(
-    caption_para,
-    "Engineering and production measurements.",
-)
+add_run(caption_para, TABLE_CAPTION)
 
 # Table.
 table = doc.add_table(rows=1, cols=3)
@@ -348,16 +290,16 @@ for row_data in TABLE_ROWS:
 # References.
 add_paragraph(doc, "", align=WD_ALIGN_PARAGRAPH.LEFT)
 add_paragraph(doc, "REFERENCES", bold=True, align=WD_ALIGN_PARAGRAPH.LEFT, keep_with_next=True)
-for ref in REFERENCES:
+for index, ref in enumerate(REFERENCES, start=1):
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
     pf = p.paragraph_format
     pf.space_before = Pt(0)
     pf.space_after = Pt(0)
     pf.line_spacing = 1.0
-    pf.left_indent = Cm(0.5)
-    pf.first_line_indent = Cm(-0.5)
-    add_run(p, ref)
+    pf.left_indent = Cm(0.8)
+    pf.first_line_indent = Cm(-0.8)
+    add_run(p, f"[{index}] {ref}")
 
 # Document properties.
 doc.core_properties.title = TITLE

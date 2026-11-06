@@ -1,5 +1,7 @@
 # Bridging AcaTime and ITC 2019: A Certified Benchmark Pipeline and Domain-Adaptive Genetic Algorithm
 
+> **Update needed (2026-11-06).** The ITC results have advanced to four certified student-free instances: `tg-fal17` 6,889 chained (6,919/6,930 independent 600 s), `tg-spr18` 22,180, `lums-fal17` 1,602 and `lums-spr18` 826. This draft still uses the earlier 7,310 single-instance headline and must be reconciled with `itc2019-benchmark/HANDOFF-RESULTS-2026-11-06.md` before further work.
+>
 > **Draft status.** Working manuscript for Paper B (stronger Scopus target, J.UCS baseline). Current main text is about 6,500 words; the 20–25-page target will require roughly 8,000–9,000 words plus figures and tables. `[TBD]` marks data, experiments, figures or metadata that still need to be finalised. References are a starter set and must be expanded to 60–80 entries. The manuscript is not submission-ready.
 
 **Author:** Daniil Miroshnykov, PhD Student
@@ -9,7 +11,7 @@
 
 ## Abstract
 
-ITC 2019 provides real-world university timetabling instances and an official cost function, but general timetabling systems are rarely evaluated on it. We present an end-to-end adaptation of AcaTime, a curriculum-based timetabling system, to the reduced ITC 2019 instance `tg-fal17`. A semantics-preserving transformation maps candidate time patterns to AcaTime slots, and an independent scorer implements the official ITC 2019 cost function and emits canonical XML. The constructive Default algorithm solves nested cuts through 400 classes but hits a structural wall at 550+, coinciding with giant SameAttendees/NotOverlap cliques; the wall is robust to propagation, cluster-group and ordering changes. A feasibility-first pipeline with min-conflicts and targeted large-neighbourhood search reaches a certified cost of 7,800. The original GA operators are structurally blind to the benchmark’s one-meeting series; an opt-in class-pattern adapter with eviction-chain education improves a feasible seed from 22,267 to 10,200 (−54%) and an optimised baseline from 11,450 to 9,424 (−18%). Absolute quality remains behind the competition finalists (6,774–8,044) and UniTime’s 2-h average (5,817), which delimits the role of GA post-optimisation. We report the transformation, the certified comparison and the negative findings that explain the gap, and discuss what a general timetabling system can and cannot claim on ITC 2019.
+ITC 2019 provides real-world university timetabling instances and an official cost function, but general timetabling systems are rarely evaluated on it. We present an end-to-end adaptation of AcaTime, a curriculum-based timetabling system, to the reduced ITC 2019 instance `tg-fal17`. A semantics-preserving transformation maps candidate time patterns to AcaTime slots, and an independent scorer implements the official ITC 2019 cost function and emits canonical XML. The constructive Default algorithm solves nested cuts through 400 classes but hits a structural wall at 550+, coinciding with giant SameAttendees/NotOverlap cliques; the wall is robust to propagation, cluster-group and ordering changes. A feasibility-first pipeline with min-conflicts and targeted large-neighbourhood search reaches a certified cost of 7,800. The original GA operators are structurally blind to the benchmark’s one-meeting series; an opt-in class-pattern adapter with eviction-chain education improves a feasible seed from 22,267 to 10,200 (−54%) and an optimised baseline from 11,450 to 9,424 (−18%). A recheck from the 7,800 LNS solution improved the time+distribution proxy in all three GA runs; after room-aware repair the best certified cost is 7,310 (best of 312 repair restarts). This is a GA + repair result, not a standalone GA result: it beats the 7,358 and 8,044 finalists but remains behind 6,774 and UniTime’s 2-h average of 5,817. We report the transformation, the certified comparison and the negative findings that explain the gap, and discuss what a general timetabling system can and cannot claim on ITC 2019.
 
 **Keywords:** university course timetabling, ITC 2019, benchmark transformation, independent scorer, large-neighbourhood search, genetic algorithm, domain adaptation
 
@@ -340,8 +342,9 @@ Output: best feasible schedule
 | GA ITC adapter 9/10/11 | 22,267 | 180 s | 10,200 |
 | GA ITC adapter | 22,267 | 600 s | 11,318 |
 | GA ITC adapter from optimised baseline | 11,450 | 300 s | 9,424 |
+| GA from 7,800 + room-aware repair | 7,800 | 300 s + repair | **7,310** |
 
-The adapted GA improves a weak feasible seed by about 54% and an optimised baseline by about 18%. The 600 s run is a useful negative result: its proxy objective improved, but its official cost worsened relative to the 180 s run because rooms are outside the GA objective and the room pass introduces variance. The proxy/official divergence is not noise; it is a structural mismatch between the GA fitness and the official cost, and it motivates room-aware fitness as the next quality lever.
+The adapted GA improves a weak feasible seed by about 54% and an optimised baseline by about 18%. A recheck from the 7,800 LNS solution improved the time+distribution proxy in all three independent runs (7,364 to 6,576 / 6,828 / 7,060), but the raw GA output is not room-feasible: fixed-time roomsearch stalls at 17/10/11 collisions. Joint time+room repair reaches 7,310 (time 2,684, room 422, distribution 76), which is better than 7,800 and better than the 7,358 and 8,044 finalists. This is a **GA + room-aware repair** result, not a standalone GA result; it is best-of-312 repair restarts and must be reported with its protocol. The 312 restarts are all feasible with median 7,925, mean 8,502 and p10 7,608; only 31.4% beat 7,800 and only one beats 7,358. The best value is a rare tail, not the typical outcome. The 600 s run is a useful negative result: its proxy objective improved, but its official cost worsened relative to the 180 s run because rooms are outside the GA objective and the room pass introduces variance. The proxy/official divergence is not noise; it is a structural mismatch between the GA fitness and the official cost, and it motivates room-aware fitness as the next quality lever.
 
 The adapter is small, but it is the difference between a search that does nothing and a search that improves the solution. This is the central domain-adaptation lesson of the paper: a general GA can be mathematically applicable and still structurally blind to a benchmark encoding.
 
@@ -352,7 +355,7 @@ The adapter is small, but it is the difference between a search that does nothin
 Three findings are part of the contribution:
 
 1. **Legacy operators mutate in place and prevent accumulation.** Mixing them with the new ITC operators produced no cumulative gain; the best never rose. Isolation or an ITC-only cycle is required.
-2. **The GA cannot improve the 7,800 LNS solution.** The adapted GA is a working but weak single-class hill-climber on this encoding; it cannot compete with the targeted LNS.
+2. **The GA improves the proxy but not room feasibility.** Three runs from the 7,800 solution improved the time+distribution proxy, but the raw output is not room-feasible; only room-aware repair reaches 7,310. The GA is a generator of a better time structure, not a standalone solver.
 3. **Proxy and official cost diverge.** Optimising time and distribution penalties does not monotonically improve the official cost because room feasibility and room penalties are outside the GA objective. Room-aware fitness is the principled fix.
 
 ## 8. Results and Comparison
@@ -366,10 +369,11 @@ Three findings are part of the contribution:
 | Best non-optimal finalist (Lemos) | — | 6,774 |
 | Finalist (Er-rhaimini) | — | 7,358 |
 | AcaTime feasibility + targeted LNS | ~10 min | 7,800 |
+| **AcaTime GA + room-aware repair (best of 312)** | 300 s + repair | **7,310** |
 | Finalist (Gashi) | — | 8,044 |
-| AcaTime GA, ITC adapter | 300 s | 9,424 |
+| AcaTime GA, ITC adapter (early) | 300 s | 9,424 |
 
-The LNS pipeline is better than the weakest finalist (8,044) but behind the 7,358 and 6,774 finalists, the 4,215 optimum and UniTime’s 2-h average of 5,817. The adapted GA’s 9,424 is behind all five finalists and UniTime. The comparison is not a claim of competitiveness; it is a calibrated statement about where a general system stands when it is mapped to the benchmark and given a short budget.
+The LNS pipeline is better than the weakest finalist (8,044) but behind the 7,358 and 6,774 finalists, the 4,215 optimum and UniTime’s 2-h average of 5,817. The GA + repair recheck reaches 7,310, which beats the 7,358 and 8,044 finalists but remains behind 6,774, 5,817 and 4,215; the early pure-GA result is 9,424. The 7,310 is a best-of-312 repair result, not a standalone GA result. The comparison is not a claim of unrestricted competitiveness; it is a calibrated statement about where a general system stands when it is mapped to the benchmark and given a stated short budget.
 
 The cost decomposition of the 7,800 solution is $2 \times 2{,}732 + 436 + 20 \times 95 = 7{,}800$: time penalties dominate, room penalties are moderate and the distribution component is small in absolute units but heavy in weight. This matters for the interpretation: the pipeline is closer to the finalists on room and distribution quality than on time penalties, and the remaining gap is concentrated in soft SameDays violations and time preferences.
 
@@ -380,9 +384,10 @@ The cost decomposition of the 7,800 solution is $2 \times 2{,}732 + 436 + 20 \ti
 | Competition finalists | Farm of servers / Gurobi / long runs | Days to unrestricted | 4,215–8,044 |
 | UniTime | Single core, 4 GB | 2 h | 5,817 average |
 | AcaTime LNS pipeline | One machine | ~10 min | 7,800 |
+| AcaTime GA + room-aware repair | One machine | 300 s + repair sweep | 7,310 best (median 7,925) |
 | AcaTime GA | One machine | 120–300 s | 9,424 |
 
-The comparison mixes different budgets and hardware. The competition solvers had much longer and more varied resources; UniTime used a single core, 4 GB of memory and a two-hour limit; our pipeline uses about ten minutes; the GA runs for 120–300 s. The official scorer makes the costs comparable, but the budgets are not. Every claim in this paper is therefore conditional on the stated budget.
+The comparison mixes different budgets and hardware. The competition solvers had much longer and more varied resources; UniTime used a single core, 4 GB of memory and a two-hour limit; our pipeline uses about ten minutes; the GA runs for 120–300 s, and the 7,310 row additionally uses a room-aware repair sweep. The official scorer makes the costs comparable, but the budgets are not. Every claim in this paper is therefore conditional on the stated budget.
 
 `[Figure 5 about here: budget vs proxy and official cost. To be drawn.]`
 
@@ -414,6 +419,7 @@ The bridge establishes three things. First, a general timetabling system can be 
 - **Conservative search-side checks.** The solver may reject valid solutions that the official scorer would accept; this can only lower the reported quality, not inflate it.
 - **Room-blind time search.** Rooms are assigned in a post-pass; the proxy/official mismatch is a direct consequence.
 - **Budget differences.** The comparison is conditional on the stated budgets and hardware.
+- **Repair restart budget.** The 7,310 result is the best of 312 room-aware repair restarts; the paper must report the distribution (median and best), the restart budget and the wall-clock, not only the best value.
 - **Stochasticity.** The GA and the LNS are stochastic; multiple seeds and repetitions are needed for statistical claims.
 - **Student sectioning.** `tg-fal17` has no students; student-bearing instances would require external sectioning and a different label.
 
@@ -427,7 +433,7 @@ The absolute cost and the ranking do not generalise beyond the stated instance a
 
 ## 10. Conclusion
 
-The ITC 2019 bridge is sound end-to-end: the transformation preserves semantics, the independent scorer certifies every reported solution, and the resulting costs are comparable with published results. The constructive DFS is limited by giant hard cliques; a feasibility-first pipeline with targeted LNS reaches 7,800. The AcaTime GA works as a post-optimiser after a domain adapter but does not close the gap to specialised search. The negative findings are part of the contribution: they explain why a general GA can be structurally blind to a benchmark encoding and where future work should focus.
+The ITC 2019 bridge is sound end-to-end: the transformation preserves semantics, the independent scorer certifies every reported solution, and the resulting costs are comparable with published results. The constructive DFS is limited by giant hard cliques; a feasibility-first pipeline with targeted LNS reaches 7,800, and a GA + room-aware repair recheck reaches 7,310, although the GA alone does not close the gap to specialised search. The negative findings are part of the contribution: they explain why a general GA can be structurally blind to a benchmark encoding, why proxy and official cost diverge, and where future work should focus.
 
 Future work includes a second ITC instance (`tg-spr18`), room-aware fitness, pattern-level crossover, exact sub-neighbourhood repair with CP-SAT, and a multi-instance benchmark protocol. The broader lesson is that benchmark adaptation is not a formatting exercise: it exposes the assumptions of a general system and turns them into research questions.
 

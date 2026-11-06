@@ -1,7 +1,9 @@
 # Paper B — Scopus outline
 
-Status: **planning only** — not a draft
+Status: **planning only** — working draft exists
 Baseline target: *Journal of Universal Computer Science* (J.UCS); alternative Scopus venues to be decided
+
+> **Update (2026-11-06):** new certified results supersede the single-instance plan: `tg-fal17` 6,889 chained (6,919/6,930 independent 600 s), `tg-spr18` 22,180, `lums-fal17` 1,602, `lums-spr18` 826; `iku-fal17` blocked. Reconcile the outline with `itc2019-benchmark/HANDOFF-RESULTS-2026-11-06.md` before expanding.
 Working title: **Bridging AcaTime and ITC 2019: A Certified Benchmark Pipeline and Domain-Adaptive Genetic Algorithm**
 
 Alternative titles:
@@ -114,14 +116,14 @@ Target: **23–24 pages** including references.
 - ITC mode: bypass filters; scan movable pool.
 - Operators: op9 class-pattern mutation; op10 double mutation; op11 eviction-chain education with bounded backtracking.
 - Opt-in design: `ExtraItcOperators=0` reproduces the original nine-operator cycle.
-- Results: 22,267 → 10,200 (180 s); 11,450 → 9,424 (300 s).
-- Negative results: legacy in-place operators prevent accumulation; portfolio mixing fails; GA cannot improve the 7,800 LNS solution; proxy/official mismatch due to rooms.
+- Results: 22,267 → 10,200 (180 s); 11,450 → 9,424 (300 s); from 7,800, proxy improves in 3/3 runs, raw output room-infeasible, GA + room-aware repair reaches 7,310 (best of 312 restarts; median 7,925).
+- Negative results: legacy in-place operators prevent accumulation; portfolio mixing fails; proxy/official mismatch due to rooms; the 7,310 tail is rare (31.4% of repair restarts beat 7,800), so room-aware fitness is still needed.
 - Architectural lesson: domain adaptation is not cosmetic.
 
 ### 8. Results and comparison — 3 pages
 
 - Table: pipeline and GA results.
-- Comparison: 4,215 optimum; 5,817 UniTime 2-h average; 6,774 / 7,358 / 8,044 finalists; 7,800 pipeline; 9,424 GA.
+- Comparison: 4,215 optimum; 5,817 UniTime 2-h average; 6,774 / 7,358 / 8,044 finalists; 7,800 pipeline; 7,310 GA + room-aware repair (best of 312); 9,424 early GA.
 - Budgets and hardware.
 - Statistical protocol: multiple seeds/runs; mean/best; confidence intervals.
 - Ablations: op9/op10/op11, backtracking, room-aware fitness, pattern crossover.
