@@ -12,11 +12,13 @@ rules from seeing cross-class interactions (all inter-class semantics live in th
 generated constraint scripts).
 
 Usage: python3 tools/convert.py data/tg-fal17_reduced.xml [outdir_base]
-       [--room-aware | --room-aware-exact]
+       [--room-aware | --room-aware-exact] [--seed-rooms <sol.json>]
 
 --room-aware writes api-scheduledata-roomaware.json with a per-meeting room
 relaxation in the generated objective; --room-aware-exact writes
-api-scheduledata-roomaware-exact.json with one room per class. The default DTO
+api-scheduledata-roomaware-exact.json with one room per class. --seed-rooms
+bakes a room/candidate hint into the room-aware objective (useful when the GA
+seed carries a room-feasible assignment). The default DTO
 is untouched in both cases.
 """
 
@@ -373,6 +375,21 @@ def build_summary(inst, pairs):
     )
 
 
+def apply_seed_rooms(inst, seed_path):
+    """Record a room/candidate hint from a feasible solution.
+
+    The hint is baked into the generated room-aware objective so the initial
+    seed is evaluated with its known feasible room assignment, while the GA
+    remains free to change all candidate times and rooms.
+    """
+    sol = json.load(open(seed_path))
+    inst["seed_rooms"] = {sc["classId"]: sc["room"]
+                          for sc in sol["classes"] if sc.get("room") is not None}
+    inst["seed_cands"] = {sc["classId"]: int(sc["candidate"])
+                          for sc in sol["classes"] if sc.get("candidate") is not None}
+    print(f"seed rooms: {len(inst['seed_rooms'])} classes from {seed_path}")
+
+
 def apply_pin(inst, pin_path):
     """Pin solved classes to their chosen candidate times (incremental solving):
     replace each pinned class's candidate-time list with the single chosen time.
@@ -399,13 +416,22 @@ def main():
     room_exact = "--room-aware-exact" in sys.argv
     room_aware = room_exact or "--room-aware" in sys.argv
     args = [a for a in sys.argv[1:]
-            if a not in ("--pin", "--room-aware", "--room-aware-exact")]
+            if a not in ("--pin", "--seed-rooms", "--room-aware", "--room-aware-exact")]
+    # --seed-rooms takes a value; remove the value from positional args
+    if "--seed-rooms" in sys.argv:
+        i = sys.argv.index("--seed-rooms")
+        if i + 1 < len(sys.argv) and sys.argv[i + 1] in args:
+            args.remove(sys.argv[i + 1])
     pin_path = sys.argv[sys.argv.index("--pin") + 1] if "--pin" in sys.argv else None
+    seed_rooms_path = (sys.argv[sys.argv.index("--seed-rooms") + 1]
+                       if "--seed-rooms" in sys.argv else None)
     src = args[0]
     inst = parse_instance(src)
     compute_derived(inst)
     if pin_path:
         apply_pin(inst, pin_path)
+    if seed_rooms_path:
+        apply_seed_rooms(inst, seed_rooms_path)
     dto, cm, travels, partners, pairs = build_dto(
         inst, room_aware=room_aware, room_exact=room_exact)
 

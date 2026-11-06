@@ -121,6 +121,19 @@ def build_room_arrays(meta):
     rix = {rid: i for i, rid in enumerate(rids)}
     n_rooms = len(rids)
     classes = meta["classes"]
+    seed_rooms = meta.get("seed_rooms", {})
+    seed_cands = meta.get("seed_cands", {})
+    seed_room_idx, seed_cand_idx = [], []
+    cl_off = [0]
+    for c in classes:
+        cl_off.append(cl_off[-1] + len(c["times"]))
+    for ci, c in enumerate(classes):
+        cid = c["classId"]
+        rid = seed_rooms.get(cid)
+        seed_room_idx.append(rix.get(int(rid), -1) if rid is not None else -1)
+        local = int(seed_cands.get(cid, -1))
+        # chosen[ci] is the GLOBAL flattened candidate index in generated code.
+        seed_cand_idx.append(cl_off[ci] + local if local >= 0 else -1)
 
     has_room, clr_nrooms, clr_tier = [], [], []
     c_rmask, c_pcell = [], []
@@ -167,7 +180,8 @@ def build_room_arrays(meta):
     return dict(n_rooms=n_rooms, has_room=has_room, clr_nrooms=clr_nrooms,
                 clr_tier=clr_tier, n_buckets=max(clr_nrooms, default=0) + 1,
                 c_rmask=c_rmask, c_pcell=c_pcell, clr_pen=clr_pen,
-                c_rallow_off=c_rallow_off, c_rallow_idx=c_rallow_idx)
+                c_rallow_off=c_rallow_off, c_rallow_idx=c_rallow_idx,
+                room_ids=rids, seed_room=seed_room_idx, seed_cand=seed_cand_idx)
 
 
 def build_travel_arrays(meta, pin_rooms=None):
@@ -685,6 +699,21 @@ ROOM_CONFLICT_PEN = 1_000_000
 ROOM_ARRAYS = """
 int N_ROOMS = {n_rooms};
 int N_ROOM_BUCKETS = {n_buckets};
+int[] ROOM_IDS = new int[] {{{room_ids}}};
+int[] SEED_ROOM = new int[] {{{seed_room}}};
+int[] SEED_CAND = new int[] {{{seed_cand}}};
+int RoomIndexOf(long id) {{ for (int r = 0; r < N_ROOMS; r++) if (ROOM_IDS[r] == id) return r; return -1; }}
+int SeedRoomOf(IGroupSubject gs) {{
+    int seedRoom = -1;
+    foreach (var slot in gs.ScheduleSlots) {{
+        if (slot.Date == DateTime.MinValue || slot.ClassroomId == null) return -1;
+        int ri = RoomIndexOf(slot.ClassroomId.Value);
+        if (ri < 0) return -1;
+        if (seedRoom < 0) seedRoom = ri;
+        else if (seedRoom != ri) return -1;
+    }}
+    return seedRoom;
+}}
 {clr_has}
 {clr_nrooms}
 {c_rmask}
@@ -706,6 +735,8 @@ ROOM_EVAL_BODY = """
             if (k < 0) continue;
             int rm = C_RMASK[k];
             int pc = C_PCELL[k];
+            int seedRoom = (chosen[ci] == SEED_CAND[ci] && SEED_ROOM[ci] >= 0) ? SEED_ROOM[ci] : SeedRoomOf(gs);
+            bool seedLocked = (chosen[ci] == SEED_CAND[ci] && SEED_ROOM[ci] >= 0);
             // Default W5 relaxation: assign a room per meeting. The final
             // roomsearch pass enforces the official one-room-per-class rule.
             foreach (var slot in gs.ScheduleSlots)
@@ -726,6 +757,22 @@ ROOM_EVAL_BODY = """
                         int pen = CLR_PEN[ci * N_ROOMS + r];
                         if (pen < bestPen) { bestPen = pen; pick = r; }
                     }
+                // A seed room hint is authoritative when it is still free for
+                // this meeting. It avoids the greedy estimator rejecting an
+                // already-feasible room assignment at the initial seed.
+                if (seedRoom >= 0 && (seedLocked || ((rm >> seedRoom) & 1) != 0))
+                {
+                    bool seedFree = true;
+                    for (int p = 0; p < STARTS.Length; p++)
+                        if (((pc >> p) & 1) != 0 &&
+                            (occ[di * STARTS.Length + p] & (1 << seedRoom)) != 0)
+                        { seedFree = false; break; }
+                    if (seedFree)
+                    {
+                        pick = seedRoom;
+                        bestPen = CLR_PEN[ci * N_ROOMS + seedRoom];
+                    }
+                }
                 if (pick < 0) { roomConf++; continue; }
                 roomPen += bestPen;
                 for (int p = 0; p < STARTS.Length; p++)
@@ -749,6 +796,8 @@ ROOM_EVAL_BODY_PER_CLASS = """
             if (k < 0) continue;
             int rm = C_RMASK[k];
             int pc = C_PCELL[k];
+            int seedRoom = (chosen[ci] == SEED_CAND[ci] && SEED_ROOM[ci] >= 0) ? SEED_ROOM[ci] : SeedRoomOf(gs);
+            bool seedLocked = (chosen[ci] == SEED_CAND[ci] && SEED_ROOM[ci] >= 0);
             // Official ITC assigns ONE room per class (all its meetings), not
             // one per meeting. Check the room against every meeting cell.
             int free = rm;
@@ -773,6 +822,26 @@ ROOM_EVAL_BODY_PER_CLASS = """
                     int pen = CLR_PEN[ci * N_ROOMS + r];
                     if (pen < bestPen) { bestPen = pen; pick = r; }
                 }
+            if (seedRoom >= 0 && (seedLocked || ((rm >> seedRoom) & 1) != 0))
+            {
+                bool seedFree = true;
+                foreach (var slot in gs.ScheduleSlots)
+                {
+                    if (slot.Date == DateTime.MinValue) continue;
+                    int di2 = (int)(slot.Date.Date - BASE_).TotalDays;
+                    if (di2 < 0 || di2 >= TOTAL_DAYS) continue;
+                    for (int p = 0; p < STARTS.Length; p++)
+                        if (((pc >> p) & 1) != 0 &&
+                            (occ[di2 * STARTS.Length + p] & (1 << seedRoom)) != 0)
+                        { seedFree = false; break; }
+                    if (!seedFree) break;
+                }
+                if (seedFree)
+                {
+                    pick = seedRoom;
+                    bestPen = CLR_PEN[ci * N_ROOMS + seedRoom];
+                }
+            }
             if (pick < 0) { roomConf++; continue; }
             roomPen += bestPen;
             foreach (var slot in gs.ScheduleSlots)
@@ -790,6 +859,21 @@ ROOM_EVAL_BODY_PER_CLASS = """
 ROOM_ARRAYS_WIDE = """
 int N_ROOMS = {n_rooms};
 int ROOM_WORDS = {room_words};
+int[] ROOM_IDS = new int[] {{{room_ids}}};
+int[] SEED_ROOM = new int[] {{{seed_room}}};
+int[] SEED_CAND = new int[] {{{seed_cand}}};
+int RoomIndexOf(long id) {{ for (int r = 0; r < N_ROOMS; r++) if (ROOM_IDS[r] == id) return r; return -1; }}
+int SeedRoomOf(IGroupSubject gs) {{
+    int seedRoom = -1;
+    foreach (var slot in gs.ScheduleSlots) {{
+        if (slot.Date == DateTime.MinValue || slot.ClassroomId == null) return -1;
+        int ri = RoomIndexOf(slot.ClassroomId.Value);
+        if (ri < 0) return -1;
+        if (seedRoom < 0) seedRoom = ri;
+        else if (seedRoom != ri) return -1;
+    }}
+    return seedRoom;
+}}
 {clr_has}
 {clr_tier}
 {c_rallow_off}
@@ -813,6 +897,8 @@ ROOM_EVAL_BODY_WIDE = """
             int pc = C_PCELL[k];
             int aoff = C_RALLOW_OFF[k];
             int aend = C_RALLOW_OFF[k + 1];
+            int seedRoom = (chosen[ci] == SEED_CAND[ci] && SEED_ROOM[ci] >= 0) ? SEED_ROOM[ci] : SeedRoomOf(gs);
+            bool seedLocked = (chosen[ci] == SEED_CAND[ci] && SEED_ROOM[ci] >= 0);
             foreach (var slot in gs.ScheduleSlots)
             {
                 if (slot.Date == DateTime.MinValue) continue;
@@ -833,6 +919,27 @@ ROOM_EVAL_BODY_WIDE = """
                     if (!free) continue;
                     int pen = CLR_PEN[ci * N_ROOMS + r];
                     if (pen < bestPen) { bestPen = pen; pick = r; }
+                }
+                if (seedRoom >= 0)
+                {
+                    bool seedAllowed = seedLocked;
+                    if (!seedLocked)
+                        for (int a = aoff; a < aend; a++)
+                            if (C_RALLOW_IDX[a] == seedRoom) { seedAllowed = true; break; }
+                    if (seedAllowed)
+                    {
+                        ulong sbit = 1UL << (seedRoom & 63);
+                        bool seedFree = true;
+                        for (int p = 0; p < STARTS.Length; p++)
+                            if (((pc >> p) & 1) != 0 &&
+                                (occ[(di * STARTS.Length + p) * ROOM_WORDS + (seedRoom >> 6)] & sbit) != 0)
+                            { seedFree = false; break; }
+                        if (seedFree)
+                        {
+                            pick = seedRoom;
+                            bestPen = CLR_PEN[ci * N_ROOMS + seedRoom];
+                        }
+                    }
                 }
                 if (pick < 0)
                 {
@@ -856,6 +963,112 @@ ROOM_EVAL_BODY_WIDE = """
     }
 """
 
+ROOM_EVAL_BODY_WIDE_PER_CLASS = """
+    long roomPen = 0;
+    int roomConf = 0;
+    ulong[] occ = new ulong[TOTAL_DAYS * STARTS.Length * ROOM_WORDS];
+    for (int pass = 0; pass < 3; pass++)
+    {
+        foreach (var gs in season.GroupSubjects)
+        {
+            int ci = cix(gs.Id);
+            if (ci < 0 || CLR_HAS[ci] == 0 || CLR_TIER[ci] != pass) continue;
+            int k = chosen[ci];
+            if (k < 0) continue;
+            int pc = C_PCELL[k];
+            int aoff = C_RALLOW_OFF[k];
+            int aend = C_RALLOW_OFF[k + 1];
+            bool seen = false;
+            foreach (var slot in gs.ScheduleSlots)
+                if (slot.Date != DateTime.MinValue) seen = true;
+            if (!seen) continue;
+            if (aoff >= aend) { roomConf++; roomPen += 100000; continue; }
+
+            int seedRoom = (chosen[ci] == SEED_CAND[ci] && SEED_ROOM[ci] >= 0) ? SEED_ROOM[ci] : SeedRoomOf(gs);
+            bool seedLocked = (chosen[ci] == SEED_CAND[ci] && SEED_ROOM[ci] >= 0);
+            int pick = -1, bestPen = int.MaxValue;
+
+            // Seed hint: use the externally room-feasible assignment when it is
+            // still legal for the current candidate.
+            if (seedRoom >= 0)
+            {
+                bool allowed = seedLocked;
+                if (!seedLocked)
+                    for (int a = aoff; a < aend; a++)
+                        if (C_RALLOW_IDX[a] == seedRoom) { allowed = true; break; }
+                if (allowed)
+                {
+                    ulong sbit = 1UL << (seedRoom & 63);
+                    bool free = true;
+                    foreach (var slot in gs.ScheduleSlots)
+                    {
+                        if (slot.Date == DateTime.MinValue) continue;
+                        int di = (int)(slot.Date.Date - BASE_).TotalDays;
+                        if (di < 0 || di >= TOTAL_DAYS) { free = false; break; }
+                        for (int p = 0; p < STARTS.Length; p++)
+                            if (((pc >> p) & 1) != 0 &&
+                                (occ[(di * STARTS.Length + p) * ROOM_WORDS + (seedRoom >> 6)] & sbit) != 0)
+                            { free = false; break; }
+                        if (!free) break;
+                    }
+                    if (free)
+                    {
+                        pick = seedRoom;
+                        bestPen = CLR_PEN[ci * N_ROOMS + seedRoom];
+                    }
+                }
+            }
+
+            // Fallback: one room for ALL meetings, not one room per meeting.
+            if (pick < 0)
+            {
+                for (int a = aoff; a < aend; a++)
+                {
+                    int r = C_RALLOW_IDX[a];
+                    ulong bit = 1UL << (r & 63);
+                    bool free = true;
+                    foreach (var slot in gs.ScheduleSlots)
+                    {
+                        if (slot.Date == DateTime.MinValue) continue;
+                        int di = (int)(slot.Date.Date - BASE_).TotalDays;
+                        if (di < 0 || di >= TOTAL_DAYS) { free = false; break; }
+                        for (int p = 0; p < STARTS.Length; p++)
+                            if (((pc >> p) & 1) != 0 &&
+                                (occ[(di * STARTS.Length + p) * ROOM_WORDS + (r >> 6)] & bit) != 0)
+                            { free = false; break; }
+                        if (!free) break;
+                    }
+                    if (!free) continue;
+                    int pen = CLR_PEN[ci * N_ROOMS + r];
+                    if (pen < bestPen) { bestPen = pen; pick = r; }
+                }
+            }
+            if (pick < 0)
+            {
+                roomConf++;
+                for (int a = aoff; a < aend; a++)
+                {
+                    int r = C_RALLOW_IDX[a];
+                    int pen = CLR_PEN[ci * N_ROOMS + r];
+                    if (pen < bestPen) { bestPen = pen; pick = r; }
+                }
+            }
+            if (pick < 0) { roomConf++; continue; }
+            roomPen += bestPen;
+            ulong pbit = 1UL << (pick & 63);
+            foreach (var slot in gs.ScheduleSlots)
+            {
+                if (slot.Date == DateTime.MinValue) continue;
+                int di = (int)(slot.Date.Date - BASE_).TotalDays;
+                if (di < 0 || di >= TOTAL_DAYS) continue;
+                for (int p = 0; p < STARTS.Length; p++)
+                    if (((pc >> p) & 1) != 0)
+                        occ[(di * STARTS.Length + p) * ROOM_WORDS + (pick >> 6)] |= pbit;
+            }
+        }
+    }
+"""
+
 ROOM_SCORE_TERMS = " - 1L * roomPen - %dL * roomConf" % ROOM_CONFLICT_PEN
 # wide instances have tens of thousands of meeting collisions; 1e6 per
 # collision would saturate the int estimate and erase the gradient.
@@ -871,6 +1084,9 @@ def gen_official_cost(meta, cm, travels, pairs, w_time, w_dist, room_aware=False
             parts += "\n" + ROOM_ARRAYS.format(
                 n_rooms=ra["n_rooms"],
                 n_buckets=ra["n_buckets"],
+                room_ids=", ".join(str(x) for x in ra["room_ids"]),
+                seed_room=", ".join(str(x) for x in ra["seed_room"]),
+                seed_cand=", ".join(str(x) for x in ra["seed_cand"]),
                 clr_has=_c_arrays("CLR_HAS", ra["has_room"]),
                 clr_nrooms=_c_arrays("CLR_NROOMS", ra["clr_nrooms"]),
                 c_rmask=_c_arrays("C_RMASK", ra["c_rmask"]),
@@ -879,20 +1095,21 @@ def gen_official_cost(meta, cm, travels, pairs, w_time, w_dist, room_aware=False
             room_body = ROOM_EVAL_BODY_PER_CLASS if room_exact else ROOM_EVAL_BODY
             room_terms = ROOM_SCORE_TERMS
         else:
-            if room_exact:
-                raise SystemExit(
-                    "room-aware-exact is not implemented for >31 rooms yet")
             room_words = (ra["n_rooms"] + 63) // 64
             parts += "\n" + ROOM_ARRAYS_WIDE.format(
                 n_rooms=ra["n_rooms"],
                 room_words=room_words,
+                room_ids=", ".join(str(x) for x in ra["room_ids"]),
+                seed_room=", ".join(str(x) for x in ra["seed_room"]),
+                seed_cand=", ".join(str(x) for x in ra["seed_cand"]),
                 clr_has=_c_arrays("CLR_HAS", ra["has_room"]),
                 clr_tier=_c_arrays("CLR_TIER", ra["clr_tier"]),
                 c_rallow_off=_c_arrays("C_RALLOW_OFF", ra["c_rallow_off"]),
                 c_rallow_idx=_c_arrays("C_RALLOW_IDX", ra["c_rallow_idx"]),
                 c_pcell=_c_arrays("C_PCELL", ra["c_pcell"]),
                 clr_pen=_c_arrays("CLR_PEN", ra["clr_pen"]))
-            room_body = ROOM_EVAL_BODY_WIDE
+            room_body = (ROOM_EVAL_BODY_WIDE_PER_CLASS if room_exact
+                         else ROOM_EVAL_BODY_WIDE)
             room_terms = ROOM_SCORE_TERMS_WIDE
         body = OFFICIAL_COST_BODY.format(
             unsupported=UNKNOWN_PEN, w_offset=W_OFFSET, w_time=w_time, w_dist=w_dist,

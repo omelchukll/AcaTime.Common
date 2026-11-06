@@ -89,17 +89,22 @@ namespace AcaTime.Algorithm.Genetic.Services
                 using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(path));
                 var slotsElement = doc.RootElement.GetProperty("results")[0].GetProperty("slots");
 
-                var cells = new Dictionary<long, List<(DateTime Date, int Pair)>>();
+                var cells = new Dictionary<long, List<(DateTime Date, int Pair, long? Room)>>();
                 foreach (var el in slotsElement.EnumerateArray())
                 {
                     long cid = el.GetProperty("classId").GetInt64();
                     if (!DateTime.TryParse(el.GetProperty("date").GetString(), out var dt))
                         continue;
                     int pair = el.GetProperty("pair").GetInt32();
+                    long? room = null;
+                    if (el.TryGetProperty("room", out var roomEl) &&
+                        roomEl.ValueKind != System.Text.Json.JsonValueKind.Null)
+                        room = roomEl.GetInt64();
                     if (!cells.TryGetValue(cid, out var list))
-                        cells[cid] = list = new List<(DateTime, int)>();
-                    list.Add((dt.Date, pair));
+                        cells[cid] = list = new List<(DateTime, int, long?)>();
+                    list.Add((dt.Date, pair, room));
                 }
+                var classroomsById = Root.Classrooms.ToDictionary(x => x.Id);
 
                 foreach (var tracker in Slots.Values.Where(x => x.IsAssigned).ToList())
                     SetSlotUnAssigned(tracker);
@@ -108,6 +113,7 @@ namespace AcaTime.Algorithm.Genetic.Services
                 slotsByStep[1] = new List<SlotTracker>();
 
                 int assignedCount = 0;
+                int roomCount = 0;
                 foreach (var gs in Root.GroupSubjects)
                 {
                     if (!cells.TryGetValue(gs.Id, out var classCells))
@@ -122,7 +128,14 @@ namespace AcaTime.Algorithm.Genetic.Services
                     var ordered = subjectSlots.OrderBy(s => s.LessonNumber).ToList();
                     for (int i = 0; i < ordered.Count; i++)
                     {
-                        SetSlotAssigned(Slots[ordered[i]],
+                        var tracker = Slots[ordered[i]];
+                        if (classCells[i].Room is long roomId &&
+                            classroomsById.TryGetValue(roomId, out var classroom))
+                        {
+                            tracker.ScheduleSlot.Classroom = classroom;
+                            roomCount++;
+                        }
+                        SetSlotAssigned(tracker,
                             new DomainValue { Date = classCells[i].Date, PairNumber = classCells[i].Pair }, 1);
                         assignedCount++;
                     }
@@ -137,7 +150,7 @@ namespace AcaTime.Algorithm.Genetic.Services
                 unassignedFirstSlots?.Clear();
                 lastAssignedSlot = Slots.Values.Last(x => x.IsAssigned).ScheduleSlot;
                 lastProcessingSlot = lastAssignedSlot;
-                logger.LogInformation($"{algorithmName}: SeedSchedule застосовано, призначено {assignedCount} слотів");
+                logger.LogInformation($"{algorithmName}: SeedSchedule застосовано, призначено {assignedCount} слотів, аудиторій {roomCount}");
                 return true;
             }
             catch (Exception ex)

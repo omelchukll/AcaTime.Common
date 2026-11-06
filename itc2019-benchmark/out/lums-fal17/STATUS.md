@@ -61,8 +61,30 @@ yet because the room-aware objective is still weak on this instance.
   319/489 pair
 - `out/lums-fal17/SEED-1602.md` — seed manifest
 
+## Room-aware GA infrastructure (2026-11-06)
+
+The prerequisites for the room-aware GA are now implemented and validated:
+
+- `ApplySeedSchedule` accepts optional `room` fields and sets the classroom;
+- `run_from_solution.py` emits per-slot rooms;
+- `--seed-rooms <sol.json>` bakes the seed room/candidate hint into the
+  generated objective;
+- `--room-aware-exact` now works for **>31 rooms** using the word-packed
+  one-room-per-class evaluator (97 rooms for lums-fal17).
+
+Smoke validation with the 1,602 seed now reports:
+
+- generated score: **998,398** = `1,000,000 - 1,602`;
+- `Population seeds: 1/1`.
+
+A 300 s room-aware-exact GA from the seed ran, but **accepted no moves**
+(`base = best = 998,398`). Its raw output still needs roomsearch (233
+collisions), so the seed remains the certified 1,602 result. The next problem
+is GA operator/mutation viability on this dense roomed instance, not seed
+initialisation.
+
 ## Next
 
-Try the room-aware GA from the 1,602 seed, then improve the room-aware
-objective/time search. The remaining gap is dominated by room cost (517) and
-time (300*2 = 600), not distribution (97*5 = 485).
+Tune/validate ITC GA operators and room-aware moves for lums-fal17; then run
+the controlled 300/600 s experiments. The remaining cost gap is dominated by
+room (517) and time (600), not distribution (485).

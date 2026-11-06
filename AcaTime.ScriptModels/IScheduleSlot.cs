@@ -27,5 +27,11 @@ namespace AcaTime.ScriptModels
         /// Кількість уроків для предмета в один і той же день тижня і той же номер пари разом с поточним заняттям
         /// </summary>
         int LessonSeriesLength { get; }
+
+        /// <summary>
+        /// Optional classroom hint (ITC seed schedules); null when no room is
+        /// assigned. Core AcaTime scheduling leaves this null.
+        /// </summary>
+        long? ClassroomId { get; }
     }
 }

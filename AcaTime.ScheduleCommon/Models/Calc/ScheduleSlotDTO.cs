@@ -47,6 +47,11 @@ namespace AcaTime.ScheduleCommon.Models.Calc
         /// Аудиторія для заняття
         /// </summary>
         public ClassroomDTO? Classroom { get; set; }
+
+        /// <summary>
+        /// Read-only classroom id exposed to generated scripts.
+        /// </summary>
+        public long? ClassroomId => Classroom?.Id;
     }
 
 }

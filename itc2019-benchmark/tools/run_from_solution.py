@@ -37,6 +37,7 @@ def main():
             continue
         t = c["times"][k]
         pair = spair[t["start"]]
+        room = sc.get("room")
         lesson = 0
         for wi, chw in enumerate(t["weeks"]):
             if chw != "1":
@@ -46,8 +47,10 @@ def main():
                     continue
                 d = base + datetime.timedelta(days=7 * wi + di)
                 lesson += 1
+                # Optional room hint: consumed by ApplySeedSchedule. Old run
+                # files without this field remain valid.
                 slots.append(dict(classId=cid, lessonNumber=lesson,
-                                  date=d.isoformat(), pair=pair))
+                                  date=d.isoformat(), pair=pair, room=room))
         if lesson != c["meetings"]:
             missing += 1
 
