@@ -380,5 +380,6 @@ run-genetic-20261030-145014.json / -145514.json.
   optimization / better seed.
 - lums-spr18 (2026-11-06): second LUMS instance, 487 classes / 73 rooms /
   20 weeks / no students; time-feasible in 0.46 s. Peak-only roomrepair +
-  roomfeedback yields a certified **1,417** seed (time 240, room 437, dist
-  100; 0 hard/room). Reference best 95 / LB 24; feasibility-only result.
+  roomfeedback yields 1,417; full-soft LNS + room repair improves it to
+  **826** (time 72, room 387, dist 59; 0 hard/room). Reference best 95 / LB 24;
+  seed-only result so far.

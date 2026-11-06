@@ -536,9 +536,10 @@ a feasible third instance but not yet competitive. Details:
 
 **lums-spr18 certified** (2026-11-06): 487 classes, 73 rooms, 20 weeks,
 0 students, no hard SameRoom. Time-feasible in 0.46 s; peak-only roomrepair
-and roomfeedback produce a room-feasible seed certified at **1,417** (time 240,
-room 437, distribution 100; 0 hard/room). Reference best 95 / LB 24; this is a
-feasibility result, not yet competitive. Details: `out/lums-spr18/STATUS.md`.
+and roomfeedback produce a feasible seed at 1,417, then full-soft LNS plus
+room repair improves it to **826** (time 72, room 387, distribution 59;
+0 hard/room). Reference best 95 / LB 24; still a feasibility/seed result, not
+yet competitive. Details: `out/lums-spr18/STATUS.md`.
 
 Next: resolve the last five room pairs with a small CP-SAT/LNS time+room
 neighborhood, then rerun GA + GroupRoomSolver + scorer. Details:
