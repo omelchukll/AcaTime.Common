@@ -378,3 +378,7 @@ run-genetic-20261030-145014.json / -145514.json.
   **1,602** (time 300, room 517, dist 97; 0 hard/room). Reference: best 349,
   UniTime 398 / 411. GA attempt was unsuccessful; next is room-aware time
   optimization / better seed.
+- lums-spr18 (2026-11-06): second LUMS instance, 487 classes / 73 rooms /
+  20 weeks / no students; time-feasible in 0.46 s. Peak-only roomrepair +
+  roomfeedback yields a certified **1,417** seed (time 240, room 437, dist
+  100; 0 hard/room). Reference best 95 / LB 24; feasibility-only result.

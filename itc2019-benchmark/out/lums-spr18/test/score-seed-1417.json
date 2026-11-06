@@ -1,0 +1,23 @@
+{
+ "feasible": true,
+ "violations": [],
+ "n_violations": 0,
+ "hard_violations": 0,
+ "cost": {
+  "time": 240,
+  "room": 437,
+  "distribution": 100,
+  "student": 0,
+  "weights": {
+   "time": 2,
+   "room": 1,
+   "distribution": 5,
+   "student": 0
+  },
+  "total": 1417
+ },
+ "soft_violation_counts": {
+  "NotOverlap": 79
+ },
+ "unsupported_types": []
+}
