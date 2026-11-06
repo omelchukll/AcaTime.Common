@@ -1,6 +1,6 @@
 # ITC2019 x AcaTime: results, findings, and next steps (paper materials)
 
-Status: 2026-11-05 (three certified instances; lums-fal17 added). This is the single source of truth for the
+Status: 2026-11-06 (four certified instances; lums-spr18 added). This is the single source of truth for the
 conference-paper draft. It aggregates the pipeline results, the GA adaptation
 experiments, the AcaTime-side benchmarking facts, threats to validity, artifact
 paths, reproduction commands, and the next steps. Numbers marked "feasible"
@@ -213,7 +213,17 @@ references; unlike tg-spr18, the remaining cost is mostly room (517) and time
 (600), not distribution (97 x weight 5 = 485). A 300 s room-aware GA from the
 2,598 seed did not improve it; no GA result from the 1,602 seed is claimed.
 
-### 4.7 AcaTime-side facts (for the "does it still work" section)
+### 4.7 lums-spr18 (fourth certified instance, 2026-11-06)
+
+`lums-spr18` (487 classes, 73 rooms, 20 weeks, 0 students; 12,997 meetings;
+no hard SameRoom) is the second LUMS instance and the room-tight counterpart of
+lums-fal17. Time feasibility is immediate, but the room-blind seed has 6,351
+collisions; peak-only roomrepair and roomfeedback produce a first feasible seed
+at 1,417, and full-soft LNS plus room repair improves it to **826 official**
+(time 72, room 387, dist 59; 0 hard and 0 room violations). Reference: best 95,
+LB 24; still ~8.7x the best. No GA improvement is claimed.
+
+### 4.8 AcaTime-side facts (for the "does it still work" section)
 
 - Aug 2026: 183 benchmark runs; Sept 2: 17 validation runs (70-80 s each, GA
   +22% to +81% over Default).
@@ -330,12 +340,15 @@ slack.
   weak180, opt11450; each with `sol.json`, `score.json`, `solution.xml`) and
   `out/tg-fal17/ga-roomaware/SUMMARY.md`.
 - Data: `data/tg-fal17_reduced.xml`, `data/iku-fal17_reduced.xml`,
-  `data/lums-fal17_reduced.xml` (competition-reduced; provenance in
-  `data/README.md`), `out/tg-fal17/`, `out/iku-fal17/`, `out/lums-fal17/`
-  (DTO, meta, runs; W6 status in `out/iku-fal17/STATUS.md`).
-- Frozen snapshot: `RESULTS-SNAPSHOT-2026-11-05.md`; canonical tg-spr18 seed
-  `out/tg-spr18/SEED-23148.md`; canonical lums-fal17 seed
-  `out/lums-fal17/SEED-1602.md`.
+  `data/lums-fal17_reduced.xml`, `data/lums-spr18_reduced.xml`
+  (competition-reduced; provenance in `data/README.md`), `out/tg-fal17/`,
+  `out/iku-fal17/`, `out/lums-fal17/`, `out/lums-spr18/` (DTO, meta, runs;
+  W6 status in `out/iku-fal17/STATUS.md`).
+- Frozen snapshot: `RESULTS-SNAPSHOT-2026-11-05.md`; handoff:
+  `HANDOFF-RESULTS-2026-11-06.md`; canonical tg-spr18 seed
+  `out/tg-spr18/SEED-23148.md`; lums-fal17 seed
+  `out/lums-fal17/SEED-1602.md`; lums-spr18 seed
+  `out/lums-spr18/SEED-826.md`.
 - Docs: `README.md` (methodology/results log), `PLAN-ITC-GA.md` (plan +
   progress log), this file (paper materials).
 - GA code: `AcaTime.Algorithm.Genetic/Services/Operations/`
