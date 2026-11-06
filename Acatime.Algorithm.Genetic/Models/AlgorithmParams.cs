@@ -73,6 +73,9 @@ namespace AcaTime.Algorithm.Genetic.Models
         /// <summary>Ліміт вузлів backtracking-вставки у ITC-EVICT-CHAIN.</summary>
         public int EvictChainNodeCap { get; set; }
 
+        /// <summary>Кількість незалежних цілей у opt-in room-aware eviction operator.</summary>
+        public int EvictChainAttempts { get; set; }
+
         /// <summary>
         /// Кількість ітерацій алгоритму
         /// </summary>
@@ -206,6 +209,7 @@ namespace AcaTime.Algorithm.Genetic.Models
             EvictChainMaxClasses = parameters.ContainsKey("EvictChainMaxClasses") ? int.Parse(parameters["EvictChainMaxClasses"]) : 8;
             Adapter = parameters.ContainsKey("Adapter") ? parameters["Adapter"] : "series";
             EvictChainNodeCap = parameters.ContainsKey("EvictChainNodeCap") ? int.Parse(parameters["EvictChainNodeCap"]) : 400;
+            EvictChainAttempts = parameters.ContainsKey("EvictChainAttempts") ? int.Parse(parameters["EvictChainAttempts"]) : 4;
 
             GeneticIterations = parameters.ContainsKey("GeneticIterations") ? int.Parse(parameters["GeneticIterations"]) : 100;
             InitialPopulationSize = parameters.ContainsKey("InitialPopulationSize")

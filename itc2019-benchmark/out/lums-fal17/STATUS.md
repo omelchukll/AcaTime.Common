@@ -83,6 +83,12 @@ collisions), so the seed remains the certified 1,602 result. The next problem
 is GA operator/mutation viability on this dense roomed instance, not seed
 initialisation.
 
+An opt-in `ExtraItcOperators=4` batch room-aware eviction operator (op 12,
+`EvictChainAttempts=4`) was also tried for 300 s. It executed ~480 batches,
+but still accepted no move. The seed is a strong local optimum for the current
+time-only eviction logic; a genuinely room-aware target selection (or an
+external room-aware perturbation) is still needed.
+
 ## Next
 
 Tune/validate ITC GA operators and room-aware moves for lums-fal17; then run

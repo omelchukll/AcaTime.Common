@@ -336,7 +336,7 @@ public class GeneticScheduleAlgorithmUnit
             var operation = Parameters.OnlyOperation >= 0
                 ? Parameters.OnlyOperation
                 : string.Equals(Parameters.Adapter, "itc", StringComparison.OrdinalIgnoreCase)
-                    ? 9 + (iteration % 3) // ITC-портфель: класовий скан, подвійний, eviction-chain
+                    ? 9 + (iteration % (3 + Math.Max(0, Parameters.ExtraItcOperators - 3))) // ITC portfolio; 0/3 preserves 9..11
                     : Parameters.AdaptiveOperationPortfolio
                         ? SelectOperation()
                         : iteration % (9 + Parameters.ExtraItcOperators);
@@ -1191,6 +1191,27 @@ public class GeneticScheduleAlgorithmUnit
                 return;
             }
             var clone = individual.TryEvictChainMove(Parameters.EvictChainMaxClasses);
+            if (clone == null)
+                return;
+            if (clone.currentEstimation >= individual.currentEstimation)
+                output.Add(clone);
+        }
+
+        /// <summary>
+        /// Opt-in ITC operator (ExtraItcOperators >= 4): several eviction-chain
+        /// targets per generation. The exact room-aware fitness still decides
+        /// acceptance; the GA core is unchanged.
+        /// </summary>
+        internal void PopulationRoomAwareEvictChainItc(Individual individual, List<Individual> output)
+        {
+            if (Parameters.ExtraItcOperators < 4)
+            {
+                PopulationEvictChainItc(individual, output);
+                return;
+            }
+            var clone = individual.TryRoomAwareEvictChainMove(
+                Parameters.EvictChainMaxClasses,
+                Parameters.EvictChainAttempts);
             if (clone == null)
                 return;
             if (clone.currentEstimation >= individual.currentEstimation)

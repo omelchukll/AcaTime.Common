@@ -749,6 +749,30 @@ public class Individual
     }
 
     /// <summary>
+    /// Room-aware ITC variant: try several independent eviction-chain targets
+    /// and keep the best accepted state. This is deliberately opt-in; the
+    /// original series/ITC operators remain unchanged.
+    /// </summary>
+    internal Individual? TryRoomAwareEvictChainMove(int maxEvict = 8, int attempts = 4)
+    {
+        Individual? best = null;
+        var bestScore = int.MinValue;
+        for (var i = 0; i < Math.Max(1, attempts); i++)
+        {
+            var candidate = TryEvictChainMove(maxEvict);
+            if (candidate == null)
+                continue;
+            var score = candidate.currentEstimation;
+            if (score > bestScore)
+            {
+                best = candidate;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
     /// Відкочує серію (трекери) до доменів, зафіксованих до скану мутації:
     /// єдиний спосіб повернути individual у стан після застосованого
     /// переможного домену — той самий патерн, що використовується між

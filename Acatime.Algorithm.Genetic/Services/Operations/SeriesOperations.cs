@@ -58,6 +58,10 @@ internal sealed class SeriesOperations : IGeneticOperations
                 // ITC-EVICT-CHAIN: виселення блокувальників + жадібне повернення
                 _unit.PopulationEvictChainItc(individual, output);
                 break;
+            case 12:
+                // ITC-ROOM-EVICT: batch of room-aware/eviction-chain targets
+                _unit.PopulationRoomAwareEvictChainItc(individual, output);
+                break;
             default:
                 _unit.PopulationChainRelocate(individual, output);
                 break;
