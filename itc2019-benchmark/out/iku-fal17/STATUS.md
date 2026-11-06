@@ -189,3 +189,17 @@ seed; simple local/SA moves over the conflict classes are not sufficient.
 
 The GA from the 70-conflict seed still accepts zero moves (estimate
 -72,547,214). No official iku score.
+
+## Targeted pair/group repair attempt (2026-11-06)
+
+Rechecked the 70-collision seed (5 unique pairs x 14 weeks):
+
+- (1130,1769), (1102,1776), (1154,1879), (1596,2510), (1597,2514)
+- exhaustive single-class/group moves for the movable sides found **no
+  improving move**; several conflict classes are in hard SameRoom groups
+  (1102, 1154, 1879, 1596, 1597), and 2510/2514 have a single candidate/room.
+- the seed remains at 70 collisions; no official score.
+
+The next viable path is an exact CP-SAT/LNS neighborhood that changes time and
+room together for the five conflict groups, rather than another greedy
+room-feedback pass.
