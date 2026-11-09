@@ -290,7 +290,17 @@ def main():
         prevent_row_split(row)
 
     for idx, (lead, text) in enumerate(content["body_after"]):
-        p = add_body_paragraph(doc, lead, text)
+        if lead.lower().startswith("data/code"):
+            p = doc.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            pf = p.paragraph_format
+            pf.space_before = Pt(4)
+            pf.space_after = Pt(0)
+            pf.line_spacing = 1.0
+            add_run(p, "Data/code: ", bold=True, size=10)
+            add_run(p, text, size=10)
+        else:
+            p = add_body_paragraph(doc, lead, text)
 
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.LEFT

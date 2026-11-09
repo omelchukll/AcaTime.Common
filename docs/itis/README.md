@@ -35,7 +35,7 @@ From the official `.doc` template and its rendered PDF:
 
 ## Current length
 
-- 2 pages, about 725 words excluding references (about 850 including references and table).
+- 2 pages, about 713 words excluding references (about 840 including references and table).
 - Page 1: title, author block, Introduction, why ITC 2019 / data provenance, Bridge, why AcaTime rather than UniTime, start of Results.
 - Page 2: rest of Results, table, What made it work, Additional datasets and scope, Conclusion, references.
 
