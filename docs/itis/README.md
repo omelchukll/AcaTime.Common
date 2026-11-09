@@ -14,7 +14,7 @@ This is **not** the main IT&I Springer CCIS full-paper track; that track’s dea
 
 ## Template facts
 
-From the official `.doc` template and its rendered PDF:
+From the working 2026 template and its rendered PDF:
 
 - A4, 2 pages.
 - Margins: 2 cm.
@@ -25,6 +25,10 @@ From the official `.doc` template and its rendered PDF:
 - Header: “Information Technology and Implementation (IT&Is-2026)” + page number.
 - No abstract section in the sample.
 - The sample fits roughly 550–650 words plus a compact table.
+
+Note: the file downloaded from the conference site on 2026-11-09 is a **4-page
+sample** with US-Letter geometry and a stale 2025 header. See
+[`FORMAT-CHECK.md`](FORMAT-CHECK.md) for the comparison and recommendation.
 
 ## Files
 
