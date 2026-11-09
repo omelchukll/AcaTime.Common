@@ -34,7 +34,9 @@ def parse_source(path):
     author = clean(nonempty[0].strip("*"))
     position = clean(nonempty[1])
     university = clean(nonempty[2])
-    email = clean(nonempty[3])
+    email = ""
+    if len(nonempty) > 3 and nonempty[3].strip().lower().startswith("e-mail:"):
+        email = clean(nonempty[3])
 
     ref_start = next(
         i for i, line in enumerate(lines) if line.strip() == "**References**"
@@ -181,7 +183,7 @@ def add_markdown_runs(paragraph, text, *, size=12):
             add_run(paragraph, part, size=size)
 
 
-def add_page_field(paragraph):
+def add_page_field(paragraph, size=12):
     run = paragraph.add_run()
     fld_begin = OxmlElement("w:fldChar")
     fld_begin.set(qn("w:fldCharType"), "begin")
@@ -194,7 +196,7 @@ def add_page_field(paragraph):
     run._r.append(instr)
     run._r.append(fld_end)
     run.font.name = "Times New Roman"
-    run.font.size = Pt(12)
+    run.font.size = Pt(size)
 
 
 def main():
@@ -222,9 +224,10 @@ def main():
     header = section.header
     hp = header.paragraphs[0]
     hp.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    hp.paragraph_format.tab_stops.add_tab_stop(Cm(8.5), WD_TAB_ALIGNMENT.CENTER)
     hp.paragraph_format.tab_stops.add_tab_stop(Cm(17.0), WD_TAB_ALIGNMENT.RIGHT)
-    add_run(hp, "Information Technology and Implementation (IT&Is-2026)\t", size=12)
-    add_page_field(hp)
+    add_run(hp, "\tInformation Technology and Implementation (IT&Is-2026)\t", size=12)
+    add_page_field(hp, size=14)
 
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.LEFT
@@ -235,9 +238,10 @@ def main():
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.LEFT
     add_run(p, content["university"], italic=True, size=14)
-    p = doc.add_paragraph()
-    p.alignment = WD_ALIGN_PARAGRAPH.LEFT
-    add_run(p, content["email"], size=12)
+    if content["email"]:
+        p = doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        add_run(p, content["email"], size=12)
 
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER

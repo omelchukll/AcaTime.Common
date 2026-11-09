@@ -3,7 +3,6 @@
 **Daniil Miroshnykov**
 PhD student, Faculty of Computer Science and Cybernetics
 Taras Shevchenko National University of Kyiv
-e-mail: daniilmiroshnykov@knu.ua
 
 **Introduction.** ITC 2019 (Müller et al., 2025) provides real-world university timetabling instances and an official cost function, but general timetabling systems are rarely evaluated on it. We adapted a curriculum-based timetabling system AcaTime to work on ITC 2019 problem, and report results for four its datasets with two GA-success cases, `tg-fal17` and `tg-spr18`, and two additional solutions, `lums-fal17` and `lums-spr18`.
 
