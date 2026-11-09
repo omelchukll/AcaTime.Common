@@ -35,17 +35,21 @@ From the official `.doc` template and its rendered PDF:
 
 ## Current length
 
-- 2 pages, about 648 words including references.
-- Page 1: title, author block, Introduction, Bridge, Results, table.
-- Page 2: What made it work, Additional datasets and scope, Conclusion, references.
+- 2 pages, about 725 words excluding references (about 850 including references and table).
+- Page 1: title, author block, Introduction, why ITC 2019 / data provenance, Bridge, why AcaTime rather than UniTime, start of Results.
+- Page 2: rest of Results, table, What made it work, Additional datasets and scope, Conclusion, references.
 
 ## Content
 
+- Why ITC 2019: last competition devoted to university course timetabling; later competitions moved to sports (ITC 2021) and healthcare (IHTC 2024).
+- Data provenance: competition-reduced DTU instances, not the raw competition XML; cites the DTU dataset DOI.
+- Why AcaTime GA exists: rules are per-season user scripts; the Default constructive search gives a feasible start, but the GA is the production post-optimizer (60 s in production; 600 s in the ITC runs, 900 s chained) and is rule-agnostic thanks to cheap delta evaluation. The published UniTime reference uses 2 h. UniTime’s solver rules are Java classes, not user scripts; adapting it would require re-encoding our curriculum model and writing Java extensions. ITC 2019 is the neutral check: not a claim that AcaTime beats UniTime on score, but that it is within the finalist range at a much shorter budget while matching our rules, making it the better institutional fit.
 - Bridge + independent scorer, briefly.
 - Two GA-success cases: `tg-fal17` 6,889 chained (6,919/6,930 independent 600 s) and `tg-spr18` 22,180.
 - Four-row certified table, including `lums-fal17` 1,602 and `lums-spr18` 826 as certified seeds.
 - One scope sentence for `iku-fal17` and the 24 student-bearing instances.
-- Four references.
+- Data/code DOI: `10.5281/zenodo.24083720` (artifact `v0.1.0`).
+- Five references, APA style.
 
 ## Before sending
 

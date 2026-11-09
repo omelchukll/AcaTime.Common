@@ -291,8 +291,6 @@ def main():
 
     for idx, (lead, text) in enumerate(content["body_after"]):
         p = add_body_paragraph(doc, lead, text)
-        if idx == 0:
-            p.paragraph_format.page_break_before = True
 
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.LEFT
@@ -303,7 +301,7 @@ def main():
 
     for ref in content["references"]:
         p = doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
         pf = p.paragraph_format
         pf.space_before = Pt(0)
         pf.space_after = Pt(0)
