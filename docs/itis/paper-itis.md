@@ -4,7 +4,7 @@
 PhD student, Faculty of Computer Science and Cybernetics
 Taras Shevchenko National University of Kyiv
 
-**Introduction.** ITC 2019 [4] provides real-world university timetabling instances and an official cost function, but general timetabling systems are rarely evaluated on it. We adapted a curriculum-based timetabling system AcaTime to work on ITC 2019 problem, and report results for four its datasets with two GA-success cases, `tg-fal17` and `tg-spr18`, and two additional solutions, `lums-fal17` and `lums-spr18`.
+**Introduction.** ITC 2019 4. provides real-world university timetabling instances and an official cost function, but general timetabling systems are rarely evaluated on it. We adapted a curriculum-based timetabling system AcaTime to work on ITC 2019 problem, and report results for four its datasets with two GA-success cases, `tg-fal17` and `tg-spr18`, and two additional solutions, `lums-fal17` and `lums-spr18`.
 
 **Why ITC 2019 and which data.** ITC 2019 is, so far, the last International Timetabling Competition devoted to university course timetabling; later timetabling competitions moved to sports (ITC 2021) and healthcare (IHTC 2024), so its 30 instances remain the reference benchmark for this problem [4, 5]. We use the competition-reduced DTU versions of the instances [1], not the raw competition XML: the reduction removes redundant variables without changing the official objective, and it is the version used in the published ITC 2019 comparisons.
 
@@ -12,7 +12,7 @@ Taras Shevchenko National University of Kyiv
 
 **Chose of Acatime over Unitime** AcaTime was developed as a case study to generate timetables for our faculty/university. Its hard and soft rules are per-season user scripts, the Default constructive search produces a feasible start, but the GA is the production post-optimizer that improves it against those same scripts. In real usage the GA gets 60s; in ITC we runs use up to 600s (or 900s for chained), while UniTime claims to use 2h. The GA is rule-agnostic: cheap delta evaluation lets it optimize arbitrary script rules. UniTime is the system behind the ITC 2019 instances and validator, but its solver rules are Java classes, and not the user scripts; adapting it would mean re-encoding our curriculum model which is based on curicullum plans and rewriting Unitime codebase, not to mention possible licenses issues for its adoption and further support. We test our AcaTime GA on ITC 2019 as an external check. The point is not that AcaTime beats UniTime on score, but that it is within the finalist range at a shorter budget while matching our rules, showing that the case-study GA solves a more general UCTP and can be compared with similar algorithms.
 
-**Results.** On `tg-fal17` (711 classes), the local search initial solution reached 7,800. Room-aware fitness and the ITC adapter produced 7,042 best in 300s (median 7,325), 6,919/6,930 independent in 600s and 6,889 chained (600 + 300 s). Reference points: 4,215 optimum, 5,817/6,644 UniTime [3] and 6,774/7,358/8,044 finalists [2]; 6,889 is 1.7% above the best non-optimal finalist and better than 7,358/8,044. On `tg-spr18` (676 classes, hard SameRoom and Precedence), initial solution was 23,148 and the GA + final room optimisation reached 22,180 at 600s. Reference points: 12,704 optimum, 16,140/20,418 UniTime [3] and 12,704–31,900 finalists [2]. Our 22,180 is 1.75x the optimum, 1.37x UniTime’s best and 1.09x its average.
+**Results.** On `tg-fal17` (711 classes), the local search initial solution reached 7,800. Room-aware fitness and the ITC adapter produced 7,042 best in 300s (median 7,325), 6,919/6,930 independent in 600s and 6,889 chained (600 + 300 s). Reference points: 4,215 optimum, 5,817/6,644 UniTime 3. and 6,774/7,358/8,044 finalists [2]; 6,889 is 1.7% above the best non-optimal finalist and better than 7,358/8,044. On `tg-spr18` (676 classes, hard SameRoom and Precedence), initial solution was 23,148 and the GA + final room optimisation reached 22,180 at 600s. Reference points: 12,704 optimum, 16,140/20,418 UniTime [3] and 12,704–31,900 finalists [2]. Our 22,180 is 1.75x the optimum, 1.37x UniTime’s best and 1.09x its average.
 
 **Table 1.** Certified student-free ITC 2019 results on the competition-reduced DTU instances (official scorer; lower is better).
 
@@ -33,12 +33,12 @@ Taras Shevchenko National University of Kyiv
 
 **References**
 
-[1] Holm, D. S. (2022). *ITC 2019 competition reduced datasets* [Data set]. Technical University of Denmark. https://doi.org/10.11583/DTU.20014127
+1. Holm, D. S. (2022). *ITC 2019 competition reduced datasets* [Data set]. Technical University of Denmark. https://doi.org/10.11583/DTU.20014127
 
-[2] Mikkelsen, R. Ø., & Holm, D. S. (2022). A parallelized matheuristic for the International Timetabling Competition 2019. *Journal of Scheduling, 25*(4), 429–452. https://doi.org/10.1007/s10951-022-00728-8
+2. Mikkelsen, R. Ø., & Holm, D. S. (2022). A parallelized matheuristic for the International Timetabling Competition 2019. *Journal of Scheduling, 25*(4), 429–452. https://doi.org/10.1007/s10951-022-00728-8
 
 [3] Müller, T. (2020). ITC 2019: Preliminary results using the UniTime solver. *Proceedings of PATAT 2020*, 1–5.
 
 [4] Müller, T., Rudová, H., & Müllerová, Z. (2025). Real-world university course timetabling at the International Timetabling Competition 2019. *Journal of Scheduling, 28*(2), 247–267. https://doi.org/10.1007/s10951-023-00801-w
 
-[5] PATAT. (n.d.). *International Timetabling Competition*. https://patatconference.org/communityService.html
+5. PATAT. (n.d.). *International Timetabling Competition*. https://patatconference.org/communityService.html

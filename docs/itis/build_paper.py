@@ -311,18 +311,20 @@ def main():
     p.paragraph_format.space_before = Pt(10)
     p.paragraph_format.space_after = Pt(2)
     p.paragraph_format.keep_with_next = True
-    add_run(p, "References", bold=True, size=12)
+    add_run(p, "References:", bold=True, size=12)
 
-    for ref in content["references"]:
+    for idx, ref in enumerate(content["references"], start=1):
+        ref_text = re.sub(r"^\s*(?:\[\d+\]|\d+\.)\s*", "", ref)
         p = doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
         pf = p.paragraph_format
         pf.space_before = Pt(0)
-        pf.space_after = Pt(0)
+        pf.space_after = Pt(8)
         pf.line_spacing = 1.0
-        pf.left_indent = Cm(0.5)
-        pf.first_line_indent = Cm(-0.5)
-        add_markdown_runs(p, ref, size=12)
+        pf.left_indent = Cm(1.25)
+        pf.first_line_indent = Cm(-1.25)
+        add_run(p, f"{idx}.\t", size=12)
+        add_markdown_runs(p, ref_text, size=12)
 
     doc.core_properties.title = content["title"]
     doc.core_properties.author = content["author"]

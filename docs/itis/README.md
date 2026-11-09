@@ -53,7 +53,7 @@ sample** with US-Letter geometry and a stale 2025 header. See
 - Four-row certified table, including `lums-fal17` 1,602 and `lums-spr18` 826 as certified seeds.
 - One scope sentence for `iku-fal17` and the 24 student-bearing instances.
 - Data/code DOI: `10.5281/zenodo.24083720` (artifact `v0.1.0`).
-- Five references, numeric [1] style.
+- Five references, numbered 1.–5. with [n] in-text.
 
 ## Before sending
 
