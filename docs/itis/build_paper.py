@@ -260,7 +260,7 @@ def main():
     table.style = "Table Grid"
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.autofit = False
-    widths = [Cm(3.1), Cm(6.3), Cm(3.2), Cm(3.6)]
+    widths = [Cm(2.9), Cm(5.6), Cm(4.4), Cm(3.5)]
     for cell, width in zip(table.rows[0].cells, widths):
         cell.width = width
 

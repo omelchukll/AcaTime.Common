@@ -21,14 +21,14 @@ e-mail: daniilmiroshnykov@knu.ua
 |---|---:|---|---|
 | `tg-fal17` | 6,889 chained; 6,919/6,930 independent | 600+300 / 600 s | GA success |
 | `tg-spr18` | 22,180 | 600 s + roomopt | GA success |
-| `lums-fal17` | 1,602 | local search seed | no GA improvement |
-| `lums-spr18` | 826 | local search seed | no GA improvement |
+| `lums-fal17` | 1,602 | local search schedulle | no GA improvement |
+| `lums-spr18` | 826 | local search schedulle | no GA improvement |
 
 **What made it work.** The original AcaTime GA `GroupAndFilterSeries` marks every one-meeting series as `IsLowDaysDanger`, and its operators filter such series. The opt-in adapter bypasses both filters and adds class-pattern mutation, double mutation and eviction-chain education with bounded backtracking. Room-aware fitness adds room feasibility and cost; the headline uses per-meeting room relaxation and a final one-room-per-class check. The stricter exact variant is weaker (7,053/7,220 at 600 s).
 
-**Additional datasets and scope.** `lums-fal17` and `lums-spr18` reach 1,602 and 826 as feasibility/repair seeds, not GA improvements. `iku-fal17`/`iku-spr18` remain future work; student-bearing instances are out of scope.
+**Additional datasets and scope.** `lums-fal17` and `lums-spr18` reach 1,602 and 826 as feasibility/repair schedulles. `iku-fal17`/`iku-spr18` remain future work; student-bearing instances are out of scope.
 
-**Conclusion.** The bridge works end-to-end: the transformation preserves semantics, the scorer certifies its results, and two GA-success cases show that a general GA made for our case study can be effective after domain and room-aware adaptation. 6,889 is chained, 22,180 is 1.09x UniTime’s average, and the `lums` results are seeds. Further research will improve the GA on ITC.
+**Conclusion.** The bridge works end-to-end: the transformation preserves semantics, the scorer certifies its results, and two GA-success cases show that a general GA made for our case study can be effective after domain and room-aware adaptation. 6,889 is chained, 22,180 is 1.09x UniTime’s average, and the `lums` results are schedulles. Further research will improve the GA on ITC.
 
 **Data/code.** doi.org/10.5281/zenodo.24083720
 
