@@ -21,7 +21,7 @@ From the working 2026 template and its rendered PDF:
 - Body: Times New Roman **14 pt**, justified.
 - Title: 14 pt, bold, uppercase, centred.
 - Author: 14 pt bold italic; position 14 pt; university 14 pt italic.
-- References: 12 pt, APA style.
+- References: 12 pt, numeric [1] style (matching the template).
 - Header: “Information Technology and Implementation (IT&Is-2026)” + page number.
 - No abstract section in the sample.
 - The sample fits roughly 550–650 words plus a compact table.
@@ -53,7 +53,7 @@ sample** with US-Letter geometry and a stale 2025 header. See
 - Four-row certified table, including `lums-fal17` 1,602 and `lums-spr18` 826 as certified seeds.
 - One scope sentence for `iku-fal17` and the 24 student-bearing instances.
 - Data/code DOI: `10.5281/zenodo.24083720` (artifact `v0.1.0`).
-- Five references, APA style.
+- Five references, numeric [1] style.
 
 ## Before sending
 
