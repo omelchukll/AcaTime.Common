@@ -1,6 +1,6 @@
 # Paper A — KNU Visnyk outline
 
-Status: **planning only** — not a draft
+Status: **working draft v0.2** — draft exists, evidence snapshot updated 2026-11-13
 Target: *Bulletin of Taras Shevchenko National University of Kyiv. Physics and Mathematics*
 Working title: **The AcaTime Genetic Algorithm: Design, Engineering, and Production Evaluation**
 
@@ -45,7 +45,7 @@ Structured:
 
 - **Background:** UCTP; practical systems must fit short planning budgets; gap between research GAs and production use.
 - **Methods:** AcaTime task; GA design; exact delta evaluation; engineering; production dataset.
-- **Results:** 830 groups / 7,485 slots; 17 validation runs; 22–81% over Default; representative +28.7%; second +33%; engineering speedups.
+- **Results:** 830 groups / 7,485 slots; 17 validation runs; 22–81% over Default (median 43.3%, mean 47.5%); all 17 improved; engineering speedups. Brief ITC validation: 6,889 on `tg-fal17`, 22,180 on `tg-spr18`.
 - **Conclusions:** what made the GA production-usable; limits; brief ITC validation.
 
 ### Keywords — 4–8
@@ -111,11 +111,10 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 #### 3.1 Production performance
 
 - 183 tuning runs; 17 validation runs.
-- Improvement range 22–81%.
-- Representative run 199,180 → 256,450 (+28.7%) in 62.5 s.
-- Second run 175,100 / 143,430 / 186,550 → 247,750 (+33%).
-- Distribution of gains; mean/median/best; confidence intervals.
-- Default vs GA table.
+- Improvement range 22.41–80.79%; median 43.30%; mean 47.51%; all 17 improved.
+- Default score range 89,540–162,730; GA score range 154,540–231,630.
+- 60 s budget; reported wall-clock 70–80 s per validation run.
+- Per-run table (main text or appendix); evidence package DOI `10.5281/zenodo.24199144`.
 
 #### 3.2 Engineering ablations
 
@@ -139,8 +138,8 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - **Design lessons:** exactness + state discipline + time-bound search.
 - **Engineering lessons:** what generalized, what was problem-specific.
 - **Practical impact:** production use, configurability, no degradation of Default.
-- **ITC 2019 external validation (brief):** transformation + scorer; series operators blind to one-meeting series; adapter fixes it; 54%/18% relative gains; absolute quality still behind specialised solvers; full benchmark in Paper B.
-- **Limitations:** one institution; stochastic runs; script-defined objective; single ITC instance.
+- **ITC 2019 external validation (brief):** two GA-success instances; `tg-fal17` certified 6,889 best chained (6,919/6,930 independent 600 s), `tg-spr18` 22,180; transformation + independent scorer; series operators blind to one-meeting series; adapter fixes it; both remain above optima and behind strongest specialised solvers; full four-instance study in Paper B.
+- **Limitations:** one institution; stochastic runs; script-defined objective; two GA-success ITC instances in Paper A (full four-instance study in Paper B); engineering ablations remain development measurements.
 - **Future work:** multi-institution evaluation, room-aware fitness, pattern-level recombination.
 - **Conclusions:** answer the thesis directly.
 
@@ -175,12 +174,12 @@ Figures will be drawn later; the outline records only what each must show.
 
 ## 8. Required new work before submission
 
-- Clean experimental protocol and fixed hardware.
-- 10–15 runs per configuration.
-- Formal ablations for the engineering claims.
+- The production 17-run validation set is frozen and must not be replaced by new headline claims; new runs are for ablations only.
+- Clean experimental protocol and fixed hardware for the engineering ablations.
+- 10–15 runs per ablation configuration.
 - Statistical tests and effect sizes.
 - A second faculty/season if possible.
-- Reproducibility package.
+- Reproducibility package (production evidence DOI is already available).
 - 40–60 references, at least 30% Scopus/WoS.
 - Ukrainian title/abstract/keywords if submitting in English.
 

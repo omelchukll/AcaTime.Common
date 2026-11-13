@@ -1,9 +1,11 @@
 # Publication plan — AcaTime GA
 
 Status: **planning only** (working drafts exist)
-Date: 2026-10-30; updated 2026-11-06
+Date: 2026-10-30; updated 2026-11-13
 
 > **Update (2026-11-06):** the new ITC handoff (`itc2019-benchmark/HANDOFF-RESULTS-2026-11-06.md`) supersedes some numbers below. Current certified student-free results: `tg-fal17` 6,889 chained (6,919/6,930 independent 600 s), `tg-spr18` 22,180, `lums-fal17` 1,602, `lums-spr18` 826. `iku-fal17` remains blocked. Reconcile this plan before reusing the older 7,310/7,800 figures.
+>
+> **Update (2026-11-13):** Paper A production evidence is frozen at 17 validation runs: 22.41–80.79%, median 43.30%, mean 47.51%, all 17 improved; DOI `10.5281/zenodo.24199144`. The removed representative `199,180 → 256,450 (+28.7%)` and `186,550 → 247,750 (+33%)` runs are not part of that evidence and must not be used. Paper A uses the two GA-success ITC cases (`tg-fal17` 6,889; `tg-spr18` 22,180); Paper B owns the full four-instance study.
 
 This folder records the publication strategy for the AcaTime Genetic Algorithm work. It is intentionally written before the first drafts so that scope, contributions, evidence and overlap are decided first.
 
@@ -104,7 +106,7 @@ Alternative: *Engineering a Production-Oriented Hybrid Genetic Algorithm for Uni
 - AcaTime task and institutional requirements;
 - GA design: genome, constructive seeding, operator portfolio, islands/HGT, acceptance;
 - engineering: cheap delta evaluation, COW state, clone consistency, parallel lineages;
-- production results: 830 groups, 7,485 slots, 17 validation runs, 22–81%, +28.7% and +33% representative runs;
+- production results: 830 groups, 7,485 slots, 17 validation runs, 22–81% (median 43.3%, mean 47.5%); engineering measurements;
 - ablations/engineering measurements;
 - ITC 2019 as a short external-validation paragraph only;
 - lessons and limitations.
@@ -113,7 +115,11 @@ Alternative: *Engineering a Production-Oriented Hybrid Genetic Algorithm for Uni
 
 Detailed outline: [`PAPER-A-KNU-OUTLINE.md`](PAPER-A-KNU-OUTLINE.md)
 
+Current status and claim ledger: [`PAPER-A-STATUS.md`](PAPER-A-STATUS.md)
+
 ## 5. Paper B — summary
+
+> **Status (2026-11-13):** this section is still at the 2026-10-30 scope. Current certified results are four student-free instances: `tg-fal17` 6,889, `tg-spr18` 22,180, `lums-fal17` 1,602, `lums-spr18` 826. The old `7,310` / `9,424` single-instance framing must not be used as the Paper B headline. Rewrite this section around the current handoff before drafting.
 
 **Working title:** *Bridging AcaTime and ITC 2019: A Certified Benchmark Pipeline and Domain-Adaptive Genetic Algorithm*
 
@@ -177,20 +183,22 @@ Existing evidence:
 
 - 830 groups, 7,485 slots;
 - 183 benchmark runs for tuning;
-- 17 validation runs, 22–81% over Default;
-- representative run 199,180 → 256,450 (+28.7%) in 62.5 s;
-- second run 175,100 / 143,430 / 186,550 → 247,750 (+33%);
-- engineering measurements: cheap eval 6.5×–16.3×, COW clone 52 s → 13.6 s and 198 → 894 iterations, clone fix 894 → 1,361, parallel lineages +17%.
+- 17 validation runs, 22.41–80.79% over Default, median 43.30%, mean 47.51%, all 17 improved;
+- production evidence DOI `10.5281/zenodo.24199144` (summaries, configuration, sanitized logs, checksums);
+- engineering measurements: cheap eval 6.5×–16.3×, COW clone 52 s → 13.6 s and 198 → 894 iterations, clone fix 894 → 1,361, parallel lineages +17%;
+- brief ITC validation in Paper A: `tg-fal17` 6,889 best chained (6,919/6,930 independent 600 s), `tg-spr18` 22,180; full four-instance study in Paper B.
+
+The old representative runs `199,180 → 256,450 (+28.7%)` and `186,550 → 247,750 (+33%)` are **not covered** by the 17-run validation evidence and are excluded.
 
 Still needed for a journal article:
 
-- a clean experimental protocol with fixed hardware, budgets and seeds;
-- 10–15 runs per configuration;
-- mean/median/best and confidence intervals;
+- a clean experimental protocol with fixed hardware for the **engineering ablations** (the 17-run production validation set is frozen);
+- 10–15 runs per ablation configuration;
+- mean/median/best and confidence intervals for the ablations;
 - ablations: cheap evaluation on/off, COW/clone, drift fix, parallel lineages, HGT/islands, operator portfolio;
 - runtime breakdown;
 - if possible, a second faculty/season to reduce single-institution bias;
-- reproducibility package (anonymised data, config, executable snapshot).
+- reproducibility package: aggregate production evidence is available (DOI `10.5281/zenodo.24199144`); raw data is withheld; the public ITC artifact is `10.5281/zenodo.24083720`.
 
 ### Paper B
 
@@ -255,7 +263,7 @@ Paper A should go first if a Category A publication is needed for the PhD. Paper
 1. Target Scopus journal for Paper B: J.UCS, Journal of Scheduling, OR Spectrum, or another.
 2. Language of Paper A: English or Ukrainian.
 3. Authorship: sole author or with supervisor/co-authors; CRediT roles.
-4. Whether Paper A includes a short ITC validation paragraph or only cites Paper B.
+4. ~~Whether Paper A includes a short ITC validation paragraph or only cites Paper B.~~ Resolved 2026-11-13: short two-instance paragraph in Paper A; full four-instance study in Paper B.
 5. Whether to add `tg-spr18` before Paper B.
 6. Which production datasets/faculties to include in Paper A.
 7. Final titles.
@@ -278,6 +286,8 @@ Paper A should go first if a Category A publication is needed for the PhD. Paper
 | 2026-10-30 | Draft Paper A first; Paper B after the experimental gaps are closed. |
 | 2026-10-30 | Paper A working draft v0.1 created (`PAPER-A-DRAFT.md`, ~4,400 words). |
 | 2026-10-30 | Paper B working draft v0.1 created (`PAPER-B-DRAFT.md`, ~6,500 words, 17-page preview). |
+| 2026-11-13 | Paper A updated to frozen 17-run production evidence (22.41–80.79%, median 43.30%, mean 47.51%); removed representative runs. |
+| 2026-11-13 | Paper A uses a short two-instance ITC paragraph (6,889; 22,180); Paper B owns the full four-instance study. |
 
 ## 14. Related files
 
