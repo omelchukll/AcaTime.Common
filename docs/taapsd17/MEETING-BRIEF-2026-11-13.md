@@ -42,9 +42,9 @@ Verified:
 The paper presents the AcaTime hybrid genetic algorithm for curriculum-based university
 timetabling. It covers the production GA design, exact cheap delta evaluation,
 copy-on-write/clone-elision engineering, and faculty-scale results: 17 validation runs
-improve the Default schedule by 22–81%, with a representative run raising 199,180 to
-256,450 (+28.7%) in 62.5 s. A short ITC 2019 external-validation paragraph reports
-6,889 on `tg-fal17` (chained) and 22,180 on `tg-spr18`.
+improve the Default schedule by 22–81% (median 43.3%). A short ITC 2019
+external-validation paragraph reports 6,889 on `tg-fal17` (chained) and 22,180 on
+`tg-spr18`. The unsupported representative 199k→256k run was removed.
 
 ## Open items
 
