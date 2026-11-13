@@ -23,6 +23,8 @@ University course timetabling (UCTP) is a combinatorial problem in which practic
 
 **Conclusion.** The AcaTime GA combines constructive seeding, local search, population diversity and exact delta evaluation into a practical post-optimiser. The engineering work with exact cheap evaluation and disciplined state management raised the number of evaluated moves to stay within the same 60s budget. The ITC validation shows that the design for a case study algorithm could be used to apply and measure generic problem, and is within the finalist range of other timetabling algorithms. Future work should target inprovements on time+room moves for room-heavy instances, and better multi-institution evaluation with new datasets and more solved ITC problems.
 
+**Validation evidence.** doi.org/10.5281/zenodo.24199144
+
 **Table 1.** Engineering and production measurements.
 
 | Area | Measurement | Result |

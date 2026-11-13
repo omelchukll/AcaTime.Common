@@ -32,7 +32,7 @@ Verified:
 
 - exactly **2 pages**
 - A4, 2.5 cm margins, Times New Roman 11 pt, single spacing, 1 cm indent
-- English abstract: **10 rendered lines**
+- English abstract: **9 rendered lines**
 - **5 references** (limit: 5)
 - table fits on page 2
 - page 1 ends at 766.5 pt; page 2 at 728.4 pt
@@ -52,6 +52,7 @@ external-validation paragraph reports 6,889 on `tg-fal17` (chained) and 22,180 o
   ITC code/results, not the production faculty data. A separate anonymised AcaTime
   production-data artifact is future work.
 - **Application:** all required fields are now available in `APPLICATION.md`.
+- **Validation evidence:** `https://doi.org/10.5281/zenodo.24199144` (17 runs, sanitized logs).
 
 ## Application form
 

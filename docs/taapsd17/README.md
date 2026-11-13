@@ -34,4 +34,5 @@ If you add/remove sections or change the table shape, the parser may need a smal
 - `paper.md` — editable source
 - `paper.docx` — generated A4/Times New Roman 11 pt paper
 - `paper.pdf` — 2-page preview
+- Validation evidence: `https://doi.org/10.5281/zenodo.24199144`
 - `build_paper.py` — Markdown → DOCX generator

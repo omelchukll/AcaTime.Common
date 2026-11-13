@@ -29,3 +29,5 @@ This paper is deliberately **80% AcaTime GA / 20% ITC**. It covers the GA design
 - The 22–81% range is from 17 validation runs; all 17 are recorded in `acatime-production-evidence`.
 - The ITC comparison is intentionally reduced to one paragraph; the full multi-instance comparison lives in the ITC draft (`docs/itc-paper/`).
 - ITC headline: four certified student-free instances; `tg-fal17` 6,889 chained (6,919/6,930 independent 600 s), `tg-spr18` 22,180, and `lums-fal17`/`lums-spr18` as certified seeds (1,602/826), not GA improvements.
+
+**Validation evidence DOI:** 10.5281/zenodo.24199144
