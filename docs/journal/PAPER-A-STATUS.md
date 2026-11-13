@@ -89,9 +89,9 @@ they are rerun.
 
 ## Manuscript status
 
-- Main text: approximately **5,700 words** (target 6,500–7,000; maximum 8,000).
-- References: **27 starter entries**; target 40–60, at least 30% Scopus/WoS.
-- Structure: IMRAD, with separate Methods, Results, Discussion and Conclusions.
+- Main text: approximately **6,850 words** (target 6,500–7,000; maximum 8,000).
+- References: **38 starter entries**; target 40–60, at least 30% Scopus/WoS.
+- Structure: Introduction, Related Work, Methods, Results, Discussion and Conclusions.
 - Figures: three planned; none final.
 - Tables: build-versus-adopt requirements, faculty-scale summary, engineering ablations,
   per-rule speedups; need final formatting and a per-run table or appendix.
@@ -136,17 +136,17 @@ they are rerun.
 
 ## Next actions
 
-1. Expand `PAPER-A-DRAFT.md` from ~5,700 to 6,500–7,000 words:
-   - related work and research gap;
+1. The draft is now ~6,850 words; verify the final length and trim where needed.
+   - related work and research gap — drafted in §2;
    - formal model and operator details;
    - engineering complexity/exactness argument;
    - faculty-scale results with the 17-run distribution;
    - limitations and threats to validity.
 2. ~~Insert the build-versus-adopt rationale as an Introduction subsection with a qualitative decision table.~~ Done 2026-11-13 (`§1.1`, Table 1); retain the forward-looking framing.
 3. Build the final per-run table or appendix (the summary table is now Table 2).
-4. Verify that Section 4.2 and Data Availability stay aligned with the final ITC and validation DOIs.
+4. Verify that §5.2 and Data Availability stay aligned with the final ITC and validation DOIs.
 5. Add the planned figures (architecture, operator neighbourhood, convergence/runtime).
-6. Expand the bibliography and verify all references.
+6. Expand the bibliography to 40–60 references and verify every entry.
 7. Decide whether the engineering ablations can be rerun under one protocol; if
    not, present them explicitly as development measurements.
 8. Move the manuscript into the KNU template and prepare the blinded version.

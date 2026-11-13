@@ -62,9 +62,18 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Contributions and paper organisation.
 - Brief mention of ITC 2019 validation (one sentence; details in Paper B).
 
-### 2. Methods — 2,500–3,000 words
+### 2. Related work — 1,100–1,300 words
 
-#### 2.1 Problem setting and AcaTime requirements — 900–1,000 words
+- UCTP models and surveys; curriculum-based course timetabling.
+- ITC 2019 and benchmark limitations.
+- Metaheuristics and genetic/memetic algorithms for timetabling.
+- Operational systems and rule extensibility: UniTime, system-level engineering.
+- Incremental evaluation (delta evaluation, constraint-based local search), LNS/ruin-recreate, state management.
+- Research gap: faculty-scale evidence, exact script-rule evaluation, build-versus-adopt/ownership.
+
+### 3. Methods — 2,300–2,600 words
+
+#### 3.1 Problem setting and AcaTime requirements — 700–850 words
 
 - Formal model: sets of events/series, times, rooms, teachers, groups; hard/soft constraints.
 - Curriculum-based timetabling (CB-CTT) and the Ukrainian institutional context.
@@ -72,7 +81,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Deployment requirements: 60 s budget, determinism/robustness, ability to change rules without code changes.
 - Design implications for the GA.
 
-#### 2.2 AcaTime GA design — 1,500–1,700 words
+#### 3.2 AcaTime GA design — 900–1,100 words
 
 - Genome: assignment of series to (day, slot) domains.
 - Initialisation: population seeded from several Default runs.
@@ -87,7 +96,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Time-bound loop and parameterisation.
 - Pseudocode (Algorithm 1).
 
-#### 2.3 Engineering for deployment — 1,100–1,300 words
+#### 3.3 Engineering for deployment — 650–800 words
 
 - Bottleneck: script evaluation in the inner loop.
 - Cheap delta evaluation: cell-level decomposition; affected-term recomputation; runtime verification; exactness.
@@ -97,7 +106,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Complexity analysis of a move evaluation.
 - What did not work: in-place legacy operators, naive portfolio mixing, destroy-repair state management.
 
-#### 2.4 Experimental setup — 500–600 words
+#### 3.4 Experimental setup — 350–450 words
 
 - Dataset: 830 groups, 7,485 slots; faculty/season.
 - Hardware and runtime environment.
@@ -107,9 +116,9 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Repetitions and statistical tests.
 - Reproducibility package.
 
-### 3. Results — 1,200–1,500 words
+### 4. Results — 1,000–1,200 words
 
-#### 3.1 Faculty-scale performance
+#### 4.1 Faculty-scale performance
 
 - 183 tuning runs; 17 validation runs.
 - Improvement range 22.41–80.79%; median 43.30%; mean 47.51%; all 17 improved.
@@ -117,7 +126,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - 60 s budget; reported wall-clock 70–80 s per validation run.
 - Per-run table (main text or appendix); evidence package DOI `10.5281/zenodo.24199144`.
 
-#### 3.2 Engineering ablations
+#### 4.2 Engineering ablations
 
 - Cheap evaluation: 6.5×–16.3× exact move-evaluation speedup.
 - COW cloning: 52 s → 13.6 s; iterations 198 → 894.
@@ -127,14 +136,14 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Operator portfolio: what helped, what did not.
 - Table of ablations with fixed protocol (to be run for the journal).
 
-#### 3.3 Runtime and search behaviour
+#### 4.3 Runtime and search behaviour
 
 - Iterations/moves per 60 s.
 - Time breakdown: evaluation, cloning, validation, repair.
 - Convergence/anytime behaviour.
 - Sensitivity to budget and seed quality.
 
-### 4. Discussion and Conclusions — 900–1,100 words
+### 5. Discussion and Conclusions — 800–1,000 words
 
 - **Design lessons:** exactness + state discipline + time-bound search.
 - **Engineering lessons:** what generalized, what was problem-specific.

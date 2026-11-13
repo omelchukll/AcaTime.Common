@@ -288,6 +288,7 @@ Paper A should go first if a Category A publication is needed for the PhD. Paper
 | 2026-10-30 | Paper B working draft v0.1 created (`PAPER-B-DRAFT.md`, ~6,500 words, 17-page preview). |
 | 2026-11-13 | Paper A updated to frozen 17-run faculty-scale evidence (22.41–80.79%, median 43.30%, mean 47.51%); removed representative runs. |
 | 2026-11-13 | Paper A uses a short two-instance ITC paragraph (6,889; 22,180); Paper B owns the full four-instance study. |
+| 2026-11-13 | Paper A Related Work drafted (timetabling, metaheuristics, systems, incremental evaluation); sections renumbered. |
 
 ## 14. Related files
 
