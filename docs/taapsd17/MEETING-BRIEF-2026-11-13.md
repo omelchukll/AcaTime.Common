@@ -1,5 +1,16 @@
 # TAAPSD 2026 — supervisor meeting brief (2026-11-13)
 
+
+## Resolved 2026-11-13
+
+- **Authorship:** single author — Daniil Miroshnykov.
+- **Title:** confirmed as `ACATIME HYBRID GENETIC ALGORITHM FOR UNIVERSITY COURSE TIMETABLING`.
+- **Claim:** changed from “competitive with other timetabling algorithms” to “within the finalist range.”
+- **ITC scope:** only the two GA-success cases, `tg-fal17` and `tg-spr18`; no extra ITC rows.
+- **Track:** Computer Science — Algorithmic solutions.
+- **Phone:** +380956234060.
+- **DOI:** do **not** add the ITC artifact DOI to this paper as if it covered the production study. The existing DOI covers the ITC benchmark/code only. A separate anonymised AcaTime production-data artifact is future work and should not block this submission.
+
 ## Submission target
 
 - Conference: **17th International Scientific Conference “Theoretical and Applied Aspects of Program Systems Development” (TAAPSD 2026)**
@@ -35,38 +46,25 @@ improve the Default schedule by 22–81%, with a representative run raising 199,
 256,450 (+28.7%) in 62.5 s. A short ITC 2019 external-validation paragraph reports
 6,889 on `tg-fal17` (chained) and 22,180 on `tg-spr18`.
 
-## Decisions for the supervisor
+## Open items
 
-1. **Authorship** — keep single author, or add supervisor/co-authors?
-2. **Final title** — current working title:
-   `ACATIME HYBRID GENETIC ALGORITHM FOR UNIVERSITY COURSE TIMETABLING`
-3. **Claim wording** — the conclusion currently says the design “is also competitive
-   with other timetabling algorithms.” Given the ITC numbers, consider “is within the
-   finalist range” or “approaches specialised solvers” instead.
-4. **ITC scope** — the text says four student-free instances were mapped, but only
-   `tg-fal17` and `tg-spr18` are reported in the paper. Keep it as a brief validation,
-   or mention the two `lums` certified seeds too?
-5. **Artifact DOI** — optional: add
-   `Data/code: doi.org/10.5281/zenodo.24083720` before the references. It covers the GA
-   code and ITC results, not the production faculty data.
-6. **Track** — likely “Algorithmic solutions” (Computer Science) or “Software for AI
-   systems” (Software Engineering).
+- **DOI:** keep the ITC artifact DOI out of the TAAPSD paper because it covers the
+  ITC code/results, not the production faculty data. A separate anonymised AcaTime
+  production-data artifact is future work.
+- **Application:** all required fields are now available in `APPLICATION.md`.
 
-## Application form still needs
+## Application form
 
-- scientific topic/title;
-- authors’ full names, academic titles, degrees and positions;
-- full organisation name;
-- mailing address including postal code;
-- contact telephone with area code;
-- email address.
+Fields are prepared in [`APPLICATION.md`](APPLICATION.md):
 
-We have the title, author, affiliation, address and email. **Phone number is missing.**
+- title: `ACATIME HYBRID GENETIC ALGORITHM FOR UNIVERSITY COURSE TIMETABLING`
+- author: Daniil Miroshnykov, PhD student
+- organisation and mailing address
+- telephone: `+380956234060`
+- e-mail: `daniilmiroshnykov@knu.ua`
+- track: Computer Science — Algorithmic solutions
 
-## Suggested meeting outcome
+## Next action
 
-- confirm authorship and title;
-- decide whether to soften the “competitive” sentence;
-- decide whether to include the artifact DOI and the two `lums` seeds;
-- provide the phone number for the application;
-- confirm the track.
+Send `paper.docx` and the application to `taapsd_mail@ukma.edu.ua` by
+**17 November 2026**.

@@ -1,11 +1,12 @@
 # TAAPSD 2026 — AcaTime GA paper
 
-**Working title:** ACATIME HYBRID GENETIC ALGORITHM FOR UNIVERSITY COURSE TIMETABLING
+**Title:** ACATIME HYBRID GENETIC ALGORITHM FOR UNIVERSITY COURSE TIMETABLING
 
 **Author:** Daniil Miroshnykov, PhD student
 **Affiliation:** Taras Shevchenko National University of Kyiv, Faculty of Computer Science and Cybernetics, Department of Theory and Technology of Programming
 **Address:** 4d Akademika Hlushkova Ave., Kyiv 03022, Ukraine
-**E-mail:** daniilmiroshnykov@knu.ua
+**E-mail:** daniilmiroshnykov@knu.ua  
+**Phone:** +380956234060
 
 ## English abstract (10 rendered lines in the formatted paper)
 
