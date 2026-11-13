@@ -3,7 +3,7 @@
 **Updated:** 2026-11-13
 **Status:** working draft v0.2; not submission-ready
 **Target:** *Bulletin of Taras Shevchenko National University of Kyiv. Physics and Mathematics* (KNU Visnyk)
-**Working title:** *The AcaTime Genetic Algorithm: Design, Engineering, and Production Evaluation*
+**Working title:** *The AcaTime Genetic Algorithm: Design, Engineering, and Faculty-Scale Evaluation*
 
 ## Bottom line
 
@@ -66,7 +66,7 @@ Four student-free instances are certified:
 - Paper B owns the full four-instance bridge, seed/repair distinctions, negative
   results and comparison.
 - Do not describe `lums-fal17` or `lums-spr18` as GA wins.
-- Do not claim the ITC artifact covers production data.
+- Do not claim the ITC artifact covers raw faculty data.
 
 ### Engineering measurements
 
@@ -78,9 +78,9 @@ they are rerun.
 
 ## What changed since the 2026-10-30 draft
 
-- The 17-run validation set replaced the two representative production runs.
+- The 17-run validation set replaced the two representative runs.
 - The validation range and median are now fixed: 22–81% and 43.3%.
-- The production evidence DOI is available and should be cited.
+- The validation evidence DOI is available and should be cited.
 - The ITC results advanced from the old single-instance `7,310` / `9,424` framing
   to four certified student-free instances, including `6,889` and `22,180`.
 - The TAAPSD paper was finalized and can be cited as the preliminary conference
@@ -93,22 +93,22 @@ they are rerun.
 - References: **27 starter entries**; target 40–60, at least 30% Scopus/WoS.
 - Structure: IMRAD, with separate Methods, Results, Discussion and Conclusions.
 - Figures: three planned; none final.
-- Tables: build-versus-adopt requirements, production summary, engineering ablations,
+- Tables: build-versus-adopt requirements, faculty-scale summary, engineering ablations,
   per-rule speedups; need final formatting and a per-run table or appendix.
-- Abstract: English draft is 1,884 characters with spaces; Ukrainian draft is
-  2,091. Both are within the 1,800–2,500 limit but still need author verification
+- Abstract: English draft is 1,888 characters with spaces; Ukrainian draft is
+  2,089. Both are within the 1,800–2,500 limit but still need author verification
   and journal-style structuring.
 - Metadata: UDC, ORCID, co-authors, CRediT, acknowledgments, funding and final
   repository links remain open.
-- Terminology: the working title and abstract currently say “production evaluation”.
-  If AcaTime is not yet deployed, use “faculty-scale evaluation” or
-  “deployment-oriented evaluation” and avoid claiming an installed production system.
+- Terminology: **resolved 2026-11-13** — use “faculty-scale evaluation” and
+  “faculty-scale validation”; the title is updated. Avoid claiming an installed
+  production system.
 
 ## Claim ledger for Paper A
 
 | Claim | Status | Source |
 |---|---|---|
-| 830 groups / 7,485 slots | verified | production evidence README |
+| 830 groups / 7,485 slots | verified | validation evidence README |
 | 17 validation runs, all improved | verified | `runs.csv` |
 | 22.41–80.79%, median 43.30%, mean 47.51% | verified | `runs.csv`, verifier |
 | 183 tuning runs | internal campaign record | benchmark-results |
@@ -144,7 +144,7 @@ they are rerun.
    - limitations and threats to validity.
 2. ~~Insert the build-versus-adopt rationale as an Introduction subsection with a qualitative decision table.~~ Done 2026-11-13 (`§1.1`, Table 1); retain the forward-looking framing.
 3. Build the final per-run table or appendix (the summary table is now Table 2).
-4. Verify that Section 4.2 and Data Availability stay aligned with the final ITC and production DOIs.
+4. Verify that Section 4.2 and Data Availability stay aligned with the final ITC and validation DOIs.
 5. Add the planned figures (architecture, operator neighbourhood, convergence/runtime).
 6. Expand the bibliography and verify all references.
 7. Decide whether the engineering ablations can be rerun under one protocol; if

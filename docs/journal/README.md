@@ -7,7 +7,7 @@ This folder contains the **planning** for the journal papers and the working dra
 1. [`PUBLICATION-PLAN.md`](PUBLICATION-PLAN.md) — strategy, target venues, contribution matrix, overlap/ethics, experiments, figures, timeline, open decisions.
 2. [`PAPER-A-STATUS.md`](PAPER-A-STATUS.md) — current Paper A evidence snapshot, claim ledger, gaps and next actions (updated 2026-11-13).
 3. [`PAPER-A-BUILD-VS-ADOPT.md`](PAPER-A-BUILD-VS-ADOPT.md) — verified UniTime licensing, support, data-migration and Java rule-extension facts; forward-looking AcaTime+GA vs UniTime requirements comparison, safe/unsafe claims and proposed design-rationale subsection.
-4. [`PAPER-A-KNU-OUTLINE.md`](PAPER-A-KNU-OUTLINE.md) — detailed IMRAD outline for the KNU Visnyk paper (production-oriented AcaTime GA, ~6,500–7,000 words).
+4. [`PAPER-A-KNU-OUTLINE.md`](PAPER-A-KNU-OUTLINE.md) — detailed IMRAD outline for the KNU Visnyk paper (faculty-scale AcaTime GA, ~6,500–7,000 words).
 5. [`PAPER-B-SCOPUS-OUTLINE.md`](PAPER-B-SCOPUS-OUTLINE.md) — detailed outline for the stronger Scopus paper (ITC 2019 adaptation/benchmarking, ~23–24 pages).
 6. [`PAPER-A-DRAFT.md`](PAPER-A-DRAFT.md) — working draft of Paper A (English IMRAD text, Ukrainian abstract, `[TBD]` markers).
 7. [`PAPER-B-DRAFT.md`](PAPER-B-DRAFT.md) — first working draft of Paper B (ITC 2019 transformation, scorer, wall, LNS pipeline, domain adapter, certified comparison; `[TBD]` markers).
@@ -17,14 +17,14 @@ This folder contains the **planning** for the journal papers and the working dra
 
 Two **complementary** journal papers, not a short and a long version of the same article:
 
-- **Paper A (KNU Visnyk):** AcaTime GA design, engineering, and production evaluation; ITC only as a short external validation.
+- **Paper A (KNU Visnyk):** AcaTime GA design, engineering, and faculty-scale evaluation; ITC only as a short external validation.
 - **Paper B (stronger Scopus):** ITC 2019 transformation, independent scorer, constructive wall, LNS pipeline, domain adapter, certified comparison, and negative results.
 
 ## Current stage
 
 - Strategy documented.
 - Outlines drafted.
-- Paper A draft updated to the frozen 17-run production evidence: `PAPER-A-DRAFT.md` (~5,700 words; target 6,500–7,000). The removed representative `199,180 → 256,450` and `+33%` claims are no longer part of the draft.
+- Paper A draft updated to the frozen 17-run faculty-scale validation evidence: `PAPER-A-DRAFT.md` (~5,700 words; target 6,500–7,000). The removed representative `199,180 → 256,450` and `+33%` claims are no longer part of the draft.
 - Paper A status and claim ledger: `PAPER-A-STATUS.md`.
 - Paper B first working draft: `PAPER-B-DRAFT.md` (~6,500 words; target 8,000–9,000; 17-page preview), still based on the old single-instance `7,310` result and not yet reconciled with the four certified instances.
 - Next: expand Paper A to journal length, finalize the 17-run results table, reconcile the ITC paragraph with the certified 6,889/22,180 results, and confirm venues/authorship.

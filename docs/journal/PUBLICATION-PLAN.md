@@ -5,7 +5,7 @@ Date: 2026-10-30; updated 2026-11-13
 
 > **Update (2026-11-06):** the new ITC handoff (`itc2019-benchmark/HANDOFF-RESULTS-2026-11-06.md`) supersedes some numbers below. Current certified student-free results: `tg-fal17` 6,889 chained (6,919/6,930 independent 600 s), `tg-spr18` 22,180, `lums-fal17` 1,602, `lums-spr18` 826. `iku-fal17` remains blocked. Reconcile this plan before reusing the older 7,310/7,800 figures.
 >
-> **Update (2026-11-13):** Paper A production evidence is frozen at 17 validation runs: 22.41–80.79%, median 43.30%, mean 47.51%, all 17 improved; DOI `10.5281/zenodo.24199144`. The removed representative `199,180 → 256,450 (+28.7%)` and `186,550 → 247,750 (+33%)` runs are not part of that evidence and must not be used. Paper A uses the two GA-success ITC cases (`tg-fal17` 6,889; `tg-spr18` 22,180); Paper B owns the full four-instance study.
+> **Update (2026-11-13):** Paper A faculty-scale evidence is frozen at 17 validation runs: 22.41–80.79%, median 43.30%, mean 47.51%, all 17 improved; DOI `10.5281/zenodo.24199144`. The removed representative `199,180 → 256,450 (+28.7%)` and `186,550 → 247,750 (+33%)` runs are not part of that evidence and must not be used. Paper A uses the two GA-success ITC cases (`tg-fal17` 6,889; `tg-spr18` 22,180); Paper B owns the full four-instance study.
 
 This folder records the publication strategy for the AcaTime Genetic Algorithm work. It is intentionally written before the first drafts so that scope, contributions, evidence and overlap are decided first.
 
@@ -75,9 +75,9 @@ Alternative venues for Paper B (to decide later):
 
 | | Paper A — KNU Visnyk | Paper B — stronger Scopus |
 |---|---|---|
-| Core object | AcaTime GA as a production system | ITC 2019 adaptation and benchmarking |
+| Core object | AcaTime GA for faculty-scale timetabling | ITC 2019 adaptation and benchmarking |
 | Balance | ~80% AcaTime GA / ~20% ITC | ~80% ITC / ~20% AcaTime GA |
-| Main evidence | production case study, engineering measurements | certified ITC costs, transformation, comparison |
+| Main evidence | faculty-scale case study, engineering measurements | certified ITC costs, transformation, comparison |
 | Main contribution | design + engineering + deployment | benchmark bridge + domain adaptation + honest limits |
 | Length | 6,500–7,000 words (max 8,000) | 20–25 pages (J.UCS) |
 | Audience | applied CS / software engineering | timetabling / optimisation / benchmarking |
@@ -91,22 +91,22 @@ This is **not**:
 
 ### Fallback: one comprehensive Scopus article
 
-If the KNU publication is not required, the alternative is **one** comprehensive 20–25-page Scopus article that combines the GA design, production evaluation and ITC validation. In that case, skip Paper A; do not publish both a comprehensive article and a KNU paper with the same core. The comprehensive article would be an expanded version of Paper B with selected material from Paper A.
+If the KNU publication is not required, the alternative is **one** comprehensive 20–25-page Scopus article that combines the GA design, faculty-scale evaluation and ITC validation. In that case, skip Paper A; do not publish both a comprehensive article and a KNU paper with the same core. The comprehensive article would be an expanded version of Paper B with selected material from Paper A.
 
 ## 4. Paper A — summary
 
-**Working title:** *The AcaTime Genetic Algorithm: Design, Engineering, and Production Evaluation*
+**Working title:** *The AcaTime Genetic Algorithm: Design, Engineering, and Faculty-Scale Evaluation*
 
-Alternative: *Engineering a Production-Oriented Hybrid Genetic Algorithm for University Course Timetabling: The AcaTime Experience*
+Alternative: *Engineering a Faculty-Scale Hybrid Genetic Algorithm for University Course Timetabling: The AcaTime Experience*
 
-**Thesis:** A general timetabling GA becomes production-usable when its search operators are co-designed with exact incremental evaluation and disciplined state management; the AcaTime case study shows how large the practical gains can be within a 60 s budget.
+**Thesis:** A general timetabling GA becomes deployment-ready when its search operators are co-designed with exact incremental evaluation and disciplined state management; the AcaTime case study shows how large the practical gains can be within a 60 s budget.
 
 **Scope:**
 
 - AcaTime task and institutional requirements;
 - GA design: genome, constructive seeding, operator portfolio, islands/HGT, acceptance;
 - engineering: cheap delta evaluation, COW state, clone consistency, parallel lineages;
-- production results: 830 groups, 7,485 slots, 17 validation runs, 22–81% (median 43.3%, mean 47.5%); engineering measurements;
+- faculty-scale results: 830 groups, 7,485 slots, 17 validation runs, 22–81% (median 43.3%, mean 47.5%); engineering measurements;
 - ablations/engineering measurements;
 - ITC 2019 as a short external-validation paragraph only;
 - lessons and limitations.
@@ -139,7 +139,7 @@ Alternative: *Domain Adaptation of a General Timetabling GA to ITC 2019: Transfo
 - negative results and threats to validity;
 - ideally a second instance (`tg-spr18`) and additional ablations.
 
-**What is deliberately excluded:** full production engineering detail and the complete AcaTime deployment case study. Those belong to Paper A.
+**What is deliberately excluded:** full deployment engineering detail and the complete AcaTime faculty-scale case study. Those belong to Paper A.
 
 Detailed outline: [`PAPER-B-SCOPUS-OUTLINE.md`](PAPER-B-SCOPUS-OUTLINE.md)
 
@@ -152,8 +152,8 @@ Legend: **F** = full treatment; **S** = summary / cite; **B** = brief; **—** =
 | UCTP problem definition | B | B | F | F | B |
 | AcaTime architecture | B | — | B | B | F |
 | AcaTime GA design | F (short) | B | F | S / cite A | — |
-| Production engineering | F (short) | — | F | S | — |
-| Production case study | F (short) | — | F | S | B |
+| Deployment engineering | F (short) | — | F | S | — |
+| Faculty-scale case study | F (short) | — | F | S | B |
 | ITC transformation | B | F | — / B | F | B |
 | Independent ITC scorer | B | F | — | F | — |
 | Constructive wall | — | F | — | F | — |
@@ -166,7 +166,7 @@ Legend: **F** = full treatment; **S** = summary / cite; **B** = brief; **—** =
 
 - **Paper A** is an expanded TAAPSD paper. Cite the TAAPSD paper in the introduction and disclose it in the KNU cover letter. KNU allows expanded conference papers if the journal version is significantly expanded.
 - **Paper B** is an expanded ITC draft. Cite the ITC paper and disclose it. J.UCS requires ~50% new material and a clearly different title.
-- **Paper A and Paper B must not duplicate each other.** Paper B cites Paper A for the GA design and production results; Paper A cites Paper B only if it is accepted/published, otherwise “companion study under review.”
+- **Paper A and Paper B must not duplicate each other.** Paper B cites Paper A for the GA design and faculty-scale results; Paper A cites Paper B only if it is accepted/published, otherwise “companion study under review.”
 - **Supervisor’s architecture paper:** cite it; do not reuse its text/figures; keep the boundary “architecture vs algorithm.”
 - **Titles must clearly differ** from both conference papers and from each other.
 - **No text recycling:** paraphrase; do not copy the conference drafts verbatim. Reused figures need permission/credit.
@@ -184,7 +184,7 @@ Existing evidence:
 - 830 groups, 7,485 slots;
 - 183 benchmark runs for tuning;
 - 17 validation runs, 22.41–80.79% over Default, median 43.30%, mean 47.51%, all 17 improved;
-- production evidence DOI `10.5281/zenodo.24199144` (summaries, configuration, sanitized logs, checksums);
+- validation evidence DOI `10.5281/zenodo.24199144` (summaries, configuration, sanitized logs, checksums);
 - engineering measurements: cheap eval 6.5×–16.3×, COW clone 52 s → 13.6 s and 198 → 894 iterations, clone fix 894 → 1,361, parallel lineages +17%;
 - brief ITC validation in Paper A: `tg-fal17` 6,889 best chained (6,919/6,930 independent 600 s), `tg-spr18` 22,180; full four-instance study in Paper B.
 
@@ -192,13 +192,13 @@ The old representative runs `199,180 → 256,450 (+28.7%)` and `186,550 → 247,
 
 Still needed for a journal article:
 
-- a clean experimental protocol with fixed hardware for the **engineering ablations** (the 17-run production validation set is frozen);
+- a clean experimental protocol with fixed hardware for the **engineering ablations** (the 17-run faculty-scale validation set is frozen);
 - 10–15 runs per ablation configuration;
 - mean/median/best and confidence intervals for the ablations;
 - ablations: cheap evaluation on/off, COW/clone, drift fix, parallel lineages, HGT/islands, operator portfolio;
 - runtime breakdown;
 - if possible, a second faculty/season to reduce single-institution bias;
-- reproducibility package: aggregate production evidence is available (DOI `10.5281/zenodo.24199144`); raw data is withheld; the public ITC artifact is `10.5281/zenodo.24083720`.
+- reproducibility package: aggregate faculty-scale validation evidence is available (DOI `10.5281/zenodo.24199144`); raw data is withheld; the public ITC artifact is `10.5281/zenodo.24083720`.
 
 ### Paper B
 
@@ -227,9 +227,9 @@ Still needed:
 - Fig. 1 — AcaTime GA architecture and data flow.
 - Fig. 2 — operator neighbourhood / chain relocation.
 - Fig. 3 — convergence or runtime/iterations plot.
-- Table 1 — production dataset characteristics.
-- Table 2 — engineering ablations.
-- Table 3 — production results (Default vs GA runs).
+- Table 1 — build-versus-adopt requirements.
+- Table 2 — faculty-scale validation summary.
+- Table 3 — engineering ablations.
 
 ### Paper B
 
@@ -249,7 +249,7 @@ Figures will be drawn later, using the same conventions as the thesis. The plan 
 | Phase | Work | Output |
 |---|---|---|
 | 0 | Confirm venues, authorship, scope; freeze this plan | this document |
-| 1 | Define experimental protocol; collect missing production/ITC runs | evidence tables |
+| 1 | Define experimental protocol; collect missing faculty-scale/ITC runs | evidence tables |
 | 2 | Draft Paper A; internal review; KNU formatting | Paper A draft |
 | 3 | Submit Paper A to KNU Visnyk | submission |
 | 4 | Run remaining ITC experiments; draft Paper B | Paper B draft |
@@ -265,7 +265,7 @@ Paper A should go first if a Category A publication is needed for the PhD. Paper
 3. Authorship: sole author or with supervisor/co-authors; CRediT roles.
 4. ~~Whether Paper A includes a short ITC validation paragraph or only cites Paper B.~~ Resolved 2026-11-13: short two-instance paragraph in Paper A; full four-instance study in Paper B.
 5. Whether to add `tg-spr18` before Paper B.
-6. Which production datasets/faculties to include in Paper A.
+6. Which faculty datasets to include in Paper A.
 7. Final titles.
 
 ## 12. Next actions
@@ -280,13 +280,13 @@ Paper A should go first if a Category A publication is needed for the PhD. Paper
 
 | Date | Decision |
 |---|---|
-| 2026-10-30 | Use two complementary papers: Paper A (KNU, production GA) and Paper B (stronger Scopus, ITC benchmarking). |
+| 2026-10-30 | Use two complementary papers: Paper A (KNU, faculty-scale GA) and Paper B (stronger Scopus, ITC benchmarking). |
 | 2026-10-30 | Do not treat KNU Visnyk as “non-Scopus”; it is Scopus-indexed (Q4). |
 | 2026-10-30 | Keep the full ITC comparison out of Paper A; only a short validation paragraph. |
 | 2026-10-30 | Draft Paper A first; Paper B after the experimental gaps are closed. |
 | 2026-10-30 | Paper A working draft v0.1 created (`PAPER-A-DRAFT.md`, ~4,400 words). |
 | 2026-10-30 | Paper B working draft v0.1 created (`PAPER-B-DRAFT.md`, ~6,500 words, 17-page preview). |
-| 2026-11-13 | Paper A updated to frozen 17-run production evidence (22.41–80.79%, median 43.30%, mean 47.51%); removed representative runs. |
+| 2026-11-13 | Paper A updated to frozen 17-run faculty-scale evidence (22.41–80.79%, median 43.30%, mean 47.51%); removed representative runs. |
 | 2026-11-13 | Paper A uses a short two-instance ITC paragraph (6,889; 22,180); Paper B owns the full four-instance study. |
 
 ## 14. Related files

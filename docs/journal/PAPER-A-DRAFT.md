@@ -1,4 +1,4 @@
-> **Draft status (updated 2026-11-13).** Working manuscript for Paper A (KNU Visnyk). Current main text is about 5,700 words; target 6,500–7,000 (max 8,000). The production section now uses only the verified **17-run validation set** (22–81%, median 43.3%, mean 47.5%), documented at <https://doi.org/10.5281/zenodo.24199144>. The old representative `199,180 → 256,450 (+28.7%)` and `186,550 → 247,750 (+33%)` runs are excluded because they are not covered by that evidence package. Engineering ablations remain development measurements. `[TBD]` marks data, experiments, figures or metadata that still need to be finalised. References are a starter set and must be expanded to 40–60 entries, with at least 30% from Scopus/WoS journals. The Ukrainian abstract is a draft translation. The citation to the supervisor’s architecture paper must be updated to its actual publication status.
+> **Draft status (updated 2026-11-13).** Working manuscript for Paper A (KNU Visnyk). Current main text is about 5,700 words; target 6,500–7,000 (max 8,000). The faculty-scale section now uses only the verified **17-run validation set** (22–81%, median 43.3%, mean 47.5%), documented at <https://doi.org/10.5281/zenodo.24199144>. The old representative `199,180 → 256,450 (+28.7%)` and `186,550 → 247,750 (+33%)` runs are excluded because they are not covered by that evidence package. Engineering ablations remain development measurements. `[TBD]` marks data, experiments, figures or metadata that still need to be finalised. References are a starter set and must be expanded to 40–60 entries, with at least 30% from Scopus/WoS journals. The Ukrainian abstract is a draft translation. The citation to the supervisor’s architecture paper must be updated to its actual publication status.
 
 **UDC:** 004.42:519.8 `[TBD: confirm with the library]`
 **DOI:** `[assigned by the journal]`
@@ -8,13 +8,13 @@ ORCID ID: `[TBD]`
 e-mail: daniilmiroshnykov@knu.ua
 Taras Shevchenko National University of Kyiv, Kyiv, Ukraine
 
-# THE ACATIME GENETIC ALGORITHM: DESIGN, ENGINEERING, AND PRODUCTION EVALUATION
+# THE ACATIME GENETIC ALGORITHM: DESIGN, ENGINEERING, AND FACULTY-SCALE EVALUATION
 
 ## Abstract
 
-University course timetabling (UCTP) is a hard combinatorial optimisation problem that higher education institutions solve under tight planning deadlines, heterogeneous curricula and institution-specific regulations. Genetic algorithms (GAs) are widely studied for UCTP, but most published results focus on benchmark quality and provide limited evidence about the engineering required for production deployment. This paper presents the AcaTime GA, a hybrid genetic algorithm designed as an optional post-optimiser for a curriculum-based timetabling system. The algorithm seeds a population from constructive schedules, applies series-level mutation, group and teacher swaps, ejection-chain relocation, destroy-repair and hotspot-targeted moves, and maintains diversity through an island model and horizontal gene transfer. Its main engineering contribution is an exact cheap delta-evaluation mechanism for user-defined rule scripts: the rule is decomposed into cell-level contributions, only affected terms are recomputed, and the decomposition is verified at runtime with fallback to full evaluation. Copy-on-write domain state, clone elision and a clone-consistency fix make the search practical within a 60 s budget. On a faculty-scale dataset with 830 groups and 7,485 slots, 17 validation runs improved the best constructive schedule by 22–81% (median 43.3%, mean 47.5%), and every run produced an improvement. A brief external validation on two GA-success ITC 2019 instances produced certified costs of 6,889 on `tg-fal17` (best chained; 6,919/6,930 independent 600 s) and 22,180 on `tg-spr18`; the full four-instance benchmark, including seed-only results and negative cases, is reported in a companion paper. The paper discusses the design and engineering lessons, the boundary between production and benchmark-oriented search, and directions for multi-institution evaluation.
+University course timetabling (UCTP) is a hard combinatorial optimisation problem that higher education institutions solve under tight planning deadlines, heterogeneous curricula and institution-specific regulations. Genetic algorithms (GAs) are widely studied for UCTP, but most published results focus on benchmark quality and provide limited evidence about the engineering required for operational deployment. This paper presents the AcaTime GA, a hybrid genetic algorithm designed as an optional post-optimiser for a curriculum-based timetabling system. The algorithm seeds a population from constructive schedules, applies series-level mutation, group and teacher swaps, ejection-chain relocation, destroy-repair and hotspot-targeted moves, and maintains diversity through an island model and horizontal gene transfer. Its main engineering contribution is an exact cheap delta-evaluation mechanism for user-defined rule scripts: the rule is decomposed into cell-level contributions, only affected terms are recomputed, and the decomposition is verified at runtime with fallback to full evaluation. Copy-on-write domain state, clone elision and a clone-consistency fix make the search practical within a 60 s budget. On a faculty-scale dataset with 830 groups and 7,485 slots, 17 validation runs improved the best constructive schedule by 22–81% (median 43.3%, mean 47.5%), and every run produced an improvement. A brief external validation on two GA-success ITC 2019 instances produced certified costs of 6,889 on `tg-fal17` (best chained; 6,919/6,930 independent 600 s) and 22,180 on `tg-spr18`; the full four-instance benchmark, including seed-only results and negative cases, is reported in a companion paper. The paper discusses the design and engineering lessons, the boundary between faculty-scale and benchmark-oriented search, and directions for multi-institution evaluation.
 
-**Keywords:** university course timetabling, genetic algorithm, memetic algorithm, incremental evaluation, production scheduling, AcaTime
+**Keywords:** university course timetabling, genetic algorithm, memetic algorithm, incremental evaluation, faculty-scale scheduling, AcaTime
 
 **AMS 2020 classification:** 90B35, 90C59, 68T20
 
@@ -22,7 +22,7 @@ University course timetabling (UCTP) is a hard combinatorial optimisation proble
 
 University course timetabling (UCTP) assigns classes to time slots and rooms under a set of hard constraints while minimising soft penalties that reflect institutional preferences. The problem is NP-hard and strongly institution-specific: curricula, group structures, teacher availability, room stock and regulations differ between universities and often change between academic periods (de Werra, 1985; Schaerf, 1999; Burke & Petrovic, 2002). Metaheuristics, including genetic algorithms (GAs), simulated annealing, tabu search and memetic algorithms, are the dominant practical approaches (Lewis, 2008; Blum & Roli, 2003; Hoos & Stützle, 2005). International benchmarks, especially the International Timetabling Competition (ITC) series, have made it possible to compare algorithms on shared instances and cost functions (Müller et al., 2025).
 
-Most published GA studies, however, evaluate solution quality on benchmark instances and report limited detail about the engineering required to operate the algorithm in a production system. Production timetabling has different constraints: the search must finish within a short, predictable budget; the objective is often defined by institution-specific rules rather than a fixed formula; the data are large and heterogeneous; and the algorithm must be robust to changes in curricula, group structures and room availability. A solver that performs well on a benchmark may therefore be difficult to deploy, while a production solver may lack the external validation that makes its results comparable.
+Most published GA studies, however, evaluate solution quality on benchmark instances and report limited detail about the engineering required to operate the algorithm in an operational timetabling system. Operational timetabling has different constraints: the search must finish within a short, predictable budget; the objective is often defined by institution-specific rules rather than a fixed formula; the data are large and heterogeneous; and the algorithm must be robust to changes in curricula, group structures and room availability. A solver that performs well on a benchmark may therefore be difficult to deploy, while a deployed solver may lack the external validation that makes its results comparable.
 
 This paper addresses that gap for the AcaTime system, a curriculum-based timetabling platform developed for higher education institutions. AcaTime separates the scheduling domain, institutional policy and optimisation execution; the architecture is described elsewhere (Omelchuk, 2026). The present paper treats the architecture as a given and focuses on the Genetic algorithm that operates inside it. The Default algorithm is a constructive depth-first search with forward checking; the GA is an optional post-optimiser that starts from constructive schedules and improves them within a 60 s budget.
 
@@ -53,11 +53,11 @@ UniTime would be preferable if the institution needed a comprehensive student-se
 
 The final row is a genuine limitation: AcaTime is not a comprehensive academic scheduling platform. The argument is that the earlier rows are the binding requirements for this faculty, while the final row is outside the scope of the present study.
 
-The object of the study is the process of generating university timetables; the subject is the genetic search and the engineering support required for its production use. The aim is to design, implement and evaluate a production-oriented GA that improves constructive AcaTime schedules within a 60 s budget without changing the rule semantics. The objectives are to (i) formalise the AcaTime GA and its evaluation model, (ii) design the search operators and the incremental evaluation mechanism, (iii) engineer the state management required for a production budget, (iv) evaluate the result on a faculty-scale dataset, and (v) test the design on the ITC 2019 benchmark.
+The object of the study is the process of generating university timetables; the subject is the genetic search and the engineering support required for its deployment-oriented use. The aim is to design, implement and evaluate a deployment-oriented GA that improves constructive AcaTime schedules within a 60 s budget without changing the rule semantics. The objectives are to (i) formalise the AcaTime GA and its evaluation model, (ii) design the search operators and the incremental evaluation mechanism, (iii) engineer the state management required within the deployment budget, (iv) evaluate the result on a faculty-scale dataset, and (v) test the design on the ITC 2019 benchmark.
 
 The paper is guided by three research questions:
 
-- **RQ1.** Can a general GA improve constructive AcaTime schedules consistently within a 60 s production budget?
+- **RQ1.** Can a general GA improve constructive AcaTime schedules consistently within a 60 s budget?
 - **RQ2.** Which engineering mechanisms are necessary to make exact evaluation of user-defined rules affordable at this scale?
 - **RQ3.** Does the design generalise to the ITC 2019 benchmark, and what breaks when it is moved outside its home domain?
 
@@ -66,10 +66,10 @@ The contributions are:
 1. a requirements-driven design of a hybrid GA for curriculum-based university timetabling;
 2. an exact cheap delta-evaluation mechanism for user-defined rule scripts, with runtime verification and fallback;
 3. state-management techniques (copy-on-write domains, clone elision, clone-consistency repair, frozen best snapshot) that make the search practical within a 60 s budget;
-4. a production case study on a faculty-scale dataset with 17 validation runs and engineering ablations;
-5. a brief external validation on ITC 2019 and a discussion of the boundary between production and benchmark-oriented search.
+4. a faculty-scale case study with 17 validation runs and engineering ablations;
+5. a brief external validation on ITC 2019 and a discussion of the boundary between faculty-scale and benchmark-oriented search.
 
-The remainder of the paper is organised as follows. Section 2 describes the problem setting, the GA design, the delta-evaluation mechanism, the state-management engineering and the experimental setup. Section 3 reports the production results and ablations. Section 4 discusses the lessons, the ITC validation, the limitations and the conclusions.
+The remainder of the paper is organised as follows. Section 2 describes the problem setting, the GA design, the delta-evaluation mechanism, the state-management engineering and the experimental setup. Section 3 reports the faculty-scale results and ablations. Section 4 discusses the lessons, the ITC validation, the limitations and the conclusions.
 
 ## 2. Methods
 
@@ -91,7 +91,7 @@ $$
 
 where $f_k$ is the $k$-th rule and $w_k$ is its weight. This design allows the institution to express rules that are not part of any standard benchmark model, but it also makes evaluation a first-class engineering problem: the solver does not know the internal structure of $f_k$.
 
-The production requirements that shaped the design were:
+The deployment requirements that shaped the design were:
 
 - **Short budget.** A faculty-scale run should complete in about 60 s, so the search must evaluate thousands of candidates rather than tens.
 - **Configurable rules.** Institutional constraints and preferences must be changeable without recompiling the algorithm.
@@ -182,23 +182,23 @@ Parallelism was introduced at two levels. Parallel generation of initial schedul
 
 ### 2.5. Experimental setup
 
-The study follows a design-science approach: requirements are derived from the production setting, the artifact is designed and implemented, its behaviour is measured on real data, and the design is then tested on an external benchmark.
+The study follows a design-science approach: requirements are derived from the faculty setting, the artifact is designed and implemented, its behaviour is measured on real data, and the design is then tested on an external benchmark.
 
-The production evaluation used a faculty-scale dataset with 830 student groups and 7,485 slots. The dataset is representative of a real faculty timetable: it includes weekly series of different lengths, shared teachers and groups, room constraints and institution-specific estimation rules. The production evidence package is public (Miroshnykov, 2026c); raw faculty data and schedules are withheld because they contain institutional and personal information.
+The evaluation used a faculty-scale dataset with 830 student groups and 7,485 slots. The dataset is representative of a real faculty timetable: it includes weekly series of different lengths, shared teachers and groups, room constraints and institution-specific estimation rules. The validation evidence package is public (Miroshnykov, 2026c); raw faculty data and schedules are withheld because they contain institutional and personal information.
 
-The GA was run with the production configuration: a 60 s budget, several Default seeds, the standard operation cycle and the production rule set. The August–September 2026 campaign used 183 benchmark runs for tuning; the final validation set contains 17 runs. The baseline is the best of the Default seeds used to initialise the GA; the reported improvement is the difference between the GA result and that baseline. The main metric is the schedule score reported by the AcaTime evaluator, where a higher score is better. Secondary metrics are wall-clock time, completed mutations and the number of accepted improvements.
+The GA was run with the standard configuration: a 60 s budget, several Default seeds, the standard operation cycle and the faculty rule set. The August–September 2026 campaign used 183 benchmark runs for tuning; the final validation set contains 17 runs. The baseline is the best of the Default seeds used to initialise the GA; the reported improvement is the difference between the GA result and that baseline. The main metric is the schedule score reported by the AcaTime evaluator, where a higher score is better. Secondary metrics are wall-clock time, completed mutations and the number of accepted improvements.
 
-The 17-run set is the frozen validation evidence for the production claim. The engineering ablations in Section 3.2 are development measurements collected during implementation, not a controlled ablation campaign; the paper reports them as such. A fixed-hardware campaign with repeated configurations remains future work `[TBD: protocol, hardware, repetitions]`.
+The 17-run set is the frozen validation evidence for the faculty-scale claim. The engineering ablations in Section 3.2 are development measurements collected during implementation, not a controlled ablation campaign; the paper reports them as such. A fixed-hardware campaign with repeated configurations remains future work `[TBD: protocol, hardware, repetitions]`.
 
-The implementation is written in C# on .NET and is integrated into the AcaTime generator through the `IScheduleAlgorithm` interface. The genetic algorithm is an optional algorithm: the Default algorithm and existing deployments are unaffected. The production evidence package (summaries, configuration, sanitized logs and checksums) is available at <https://doi.org/10.5281/zenodo.24199144>; the public ITC artifact is available at <https://doi.org/10.5281/zenodo.24083720> (Miroshnykov, 2026c, 2026d).
+The implementation is written in C# on .NET and is integrated into the AcaTime generator through the `IScheduleAlgorithm` interface. The genetic algorithm is an optional algorithm: the Default algorithm and existing workflows and the Default algorithm are unaffected. The validation evidence package (summaries, configuration, sanitized logs and checksums) is available at <https://doi.org/10.5281/zenodo.24199144>; the public ITC artifact is available at <https://doi.org/10.5281/zenodo.24083720> (Miroshnykov, 2026c, 2026d).
 
 ## 3. Results
 
-### 3.1. Production performance
+### 3.1. Faculty-scale performance
 
 Across the 17 validation runs, the GA improved the best Default schedule by between 22.41% and 80.79%, with a median of 43.30% and a mean of 47.51%. Every validation run produced an improvement. The range is wide because the Default seed quality varies between runs and because the GA is stochastic; the important observation is that all runs improved, not that the mean is a precise estimate of the expected gain across institutions.
 
-**Table 2.** Production validation summary over 17 runs.
+**Table 2.** Faculty-scale validation summary over 17 runs.
 
 | Metric | Value |
 |---|---:|
@@ -211,7 +211,7 @@ Across the 17 validation runs, the GA improved the best Default schedule by betw
 | Runs improved | 17/17 |
 | Wall-clock time per run | 70–80 s |
 
-The validation runs used a 60 s search budget; the reported wall-clock time includes process startup and output. The per-run table, shared configuration and sanitized logs are available in the evidence package (Miroshnykov, 2026c). The distribution is a production validation result, not a controlled comparison across faculties.
+The validation runs used a 60 s search budget; the reported wall-clock time includes process startup and output. The per-run table, shared configuration and sanitized logs are available in the evidence package (Miroshnykov, 2026c). The distribution is a faculty-scale validation result, not a controlled comparison across faculties.
 
 The GA is an optional post-optimiser. It does not replace the constructive algorithm; it starts from its output and returns the best schedule found within the budget. This matters for deployment: the Default algorithm remains the fallback, and the GA can be enabled per faculty or per season without changing the rest of the system.
 
@@ -250,7 +250,7 @@ The last row is a useful negative case. One rule passed the static check but agr
 
 ### 3.3. Runtime and search behaviour
 
-Within the 60 s search budget, the production runs complete thousands of mutations rather than tens. The 17 validation runs completed in 70–80 s wall-clock time. The time is distributed across candidate evaluation, forward checking, validation, series placement and cloning; the exact breakdown will be reported in the final paper `[TBD: profiling table]`.
+Within the 60 s search budget, the validation runs complete thousands of mutations rather than tens. The 17 validation runs completed in 70–80 s wall-clock time. The time is distributed across candidate evaluation, forward checking, validation, series placement and cloning; the exact breakdown will be reported in the final paper `[TBD: profiling table]`.
 
 The search is anytime: the best snapshot is updated whenever a better schedule is accepted, and the result can be returned at any point after the first feasible seed. A representative convergence curve will be added as Figure 3 `[TBD: convergence data]`. The engineering results suggest that the marginal value of a longer budget is not uniform: once the cheap-evaluation and cloning bottlenecks are removed, the search becomes limited by placement and validation work, not by the script interpreter.
 
@@ -268,7 +268,7 @@ Second, **state management** was as important as evaluation. Copy-on-write domai
 
 Third, **a time-bound loop with a frozen best snapshot** made the search robust to in-place operators. The best individual is never modified by an operator, so a bad move cannot destroy the incumbent. This is a simple design choice, but it changes the failure mode of the search: a bad move costs time, not quality.
 
-Not every mechanism paid off. Destroy-repair and horizontal gene transfer were sensitive to state management, and naive portfolio mixing prevented gains from accumulating because legacy operators mutate population members in place. The production configuration therefore favours a small, well-understood operator set over a larger adaptive portfolio.
+Not every mechanism paid off. Destroy-repair and horizontal gene transfer were sensitive to state management, and naive portfolio mixing prevented gains from accumulating because legacy operators mutate population members in place. The standard configuration therefore favours a small, well-understood operator set over a larger adaptive portfolio.
 
 ### 4.2. External validation on ITC 2019
 
@@ -280,9 +280,9 @@ The ITC validation reinforces the main lesson of the paper: domain adaptation is
 
 ### 4.3. Limitations
 
-The production evidence comes from one institution and a stochastic search. The 22–81% range (median 43.3%) reflects run-to-run and seed variability, not a controlled comparison across universities. The objective is defined by user scripts, so the measured gains depend on the rule set and on the quality of the Default seeds. The engineering ablations are development measurements; a fixed-hardware campaign with repeated runs and paired statistical tests remains future work.
+The faculty-scale evidence comes from one institution and a stochastic search. The 22–81% range (median 43.3%) reflects run-to-run and seed variability, not a controlled comparison across universities. The objective is defined by user scripts, so the measured gains depend on the rule set and on the quality of the Default seeds. The engineering ablations are development measurements; a fixed-hardware campaign with repeated runs and paired statistical tests remains future work.
 
-The ITC validation uses the two GA-success instances; the full study covers four certified student-free instances. The two LUMS results are seed/repair results, not GA improvements, and `iku-fal17` remains blocked by room feasibility. The ITC evidence is a generality test, not a claim of benchmark competitiveness. A multi-institution study and a room-aware fitness function for production are left for future work.
+The ITC validation uses the two GA-success instances; the full study covers four certified student-free instances. The two LUMS results are seed/repair results, not GA improvements, and `iku-fal17` remains blocked by room feasibility. The ITC evidence is a generality test, not a claim of benchmark competitiveness. A multi-institution study and a room-aware fitness function for deployment are left for future work.
 
 ### 4.4. Conclusions
 
@@ -308,7 +308,7 @@ The author declares no conflict of interest.
 
 ## Data availability
 
-The production validation evidence (17 runs, per-run summaries, shared configuration, sanitized logs and checksums) is available at <https://doi.org/10.5281/zenodo.24199144> (Miroshnykov, 2026c). Raw faculty data and schedules are withheld because they contain institutional and personal information. The ITC 2019 reproducibility artifact is available at <https://doi.org/10.5281/zenodo.24083720> (Miroshnykov, 2026d). The full four-instance benchmark study is described in the companion paper (Miroshnykov, 2026b).
+The faculty-scale validation evidence (17 runs, per-run summaries, shared configuration, sanitized logs and checksums) is available at <https://doi.org/10.5281/zenodo.24199144> (Miroshnykov, 2026c). Raw faculty data and schedules are withheld because they contain institutional and personal information. The ITC 2019 reproducibility artifact is available at <https://doi.org/10.5281/zenodo.24083720> (Miroshnykov, 2026d). The full four-instance benchmark study is described in the companion paper (Miroshnykov, 2026b).
 
 ## References
 
@@ -370,9 +370,9 @@ Wolpert, D. H., & Macready, W. G. (1997). No free lunch theorems for optimizatio
 
 ## Анотація українською
 
-Проблема формування навчального розкладу в закладах вищої освіти (ЗВО) є складною комбінаторною задачею оптимізації, яку заклади розв’язують в умовах жорстких термінів, різнорідних навчальних планів та інституційно специфічних регламентів. Генетичні алгоритми (ГА) широко досліджуються для цієї задачі, однак більшість публікацій зосереджена на якості розв’язків на еталонних наборах даних і майже не висвітлює інженерні рішення, потрібні для промислового використання. У статті представлено генетичний алгоритм AcaTime — гібридний ГА, призначений для необов’язкового пост-оптимізування розкладу в системі формування розкладу на основі навчальних планів. Алгоритм формує початкову популяцію з конструктивних розкладів, застосовує мутації серій занять, обміни між групами та викладачами, переміщення ланцюжком, операції «знищення–відновлення» та переміщення до «гарячих» комірок, а різноманітність популяції підтримує за допомогою острівної моделі та горизонтального перенесення генів. Основне інженерне рішення — точна дешева дельта-оцінка правил, заданих користувачем: правило розкладається на внески клітинок, перераховуються лише змінені доданки, а припущення перевіряється під час виконання з поверненням до повного перерахування в разі потреби. Копіювання доменів із копіюванням при записі, усунення зайвих клонувань і виправлення узгодженості клонів роблять пошук практичним у межах 60 с. На наборі даних рівня факультету (830 груп, 7 485 слотів) 17 валідаційних запусків покращили найкращий конструктивний розклад на 22–81% (медіана 43,3%, середнє 47,5%); усі запуски дали покращення. Коротка зовнішня валідація на двох наборах ITC 2019, де ГА покращив розв’язок, дала сертифіковані оцінки 6 889 для tg-fal17 (найкращий ланцюжковий запуск; 6 919/6 930 для незалежних 600-секундних запусків) і 22 180 для tg-spr18; повне дослідження чотирьох сертифікованих наборів, включно з результатами лише для початкових розв’язків і негативними випадками, наведено в окремій статті. Обговорено інженерні уроки, межу між промисловим і бенчмарк-орієнтованим пошуком та напрями подальших досліджень.
+Проблема формування навчального розкладу в закладах вищої освіти (ЗВО) є складною комбінаторною задачею оптимізації, яку заклади розв’язують в умовах жорстких термінів, різнорідних навчальних планів та інституційно специфічних регламентів. Генетичні алгоритми (ГА) широко досліджуються для цієї задачі, однак більшість публікацій зосереджена на якості розв’язків на еталонних наборах даних і майже не висвітлює інженерні рішення, потрібні для практичного впровадження. У статті представлено генетичний алгоритм AcaTime — гібридний ГА, призначений для необов’язкового пост-оптимізування розкладу в системі формування розкладу на основі навчальних планів. Алгоритм формує початкову популяцію з конструктивних розкладів, застосовує мутації серій занять, обміни між групами та викладачами, переміщення ланцюжком, операції «знищення–відновлення» та переміщення до «гарячих» комірок, а різноманітність популяції підтримує за допомогою острівної моделі та горизонтального перенесення генів. Основне інженерне рішення — точна дешева дельта-оцінка правил, заданих користувачем: правило розкладається на внески клітинок, перераховуються лише змінені доданки, а припущення перевіряється під час виконання з поверненням до повного перерахування в разі потреби. Копіювання доменів із копіюванням при записі, усунення зайвих клонувань і виправлення узгодженості клонів роблять пошук практичним у межах 60 с. На наборі даних рівня факультету (830 груп, 7 485 слотів) 17 валідаційних запусків покращили найкращий конструктивний розклад на 22–81% (медіана 43,3%, середнє 47,5%); усі запуски дали покращення. Коротка зовнішня валідація на двох наборах ITC 2019, де ГА покращив розв’язок, дала сертифіковані оцінки 6 889 для tg-fal17 (найкращий ланцюжковий запуск; 6 919/6 930 для незалежних 600-секундних запусків) і 22 180 для tg-spr18; повне дослідження чотирьох сертифікованих наборів, включно з результатами лише для початкових розв’язків і негативними випадками, наведено в окремій статті. Обговорено інженерні уроки, межу між практичним і бенчмарк-орієнтованим пошуком та напрями подальших досліджень.
 
-**Ключові слова:** формування навчального розкладу, генетичний алгоритм, меметичний алгоритм, інкрементальне оцінювання, промислове планування, AcaTime
+**Ключові слова:** формування навчального розкладу, генетичний алгоритм, меметичний алгоритм, інкрементальне оцінювання, планування в закладах вищої освіти, AcaTime
 
 *Отримано редакцією журналу / Received:* `[TBD]`
 *Прорецензовано / Revised:* `[TBD]`
@@ -383,8 +383,8 @@ Wolpert, D. H., & Macready, W. G. (1997). No free lunch theorems for optimizatio
 ## Draft notes and gaps (remove before submission)
 
 - **Length:** the main text is currently about 5,700 words; the target is 6,500–7,000 (max 8,000).
-- **Evidence freeze:** use only the 17-run production set (22.41–80.79%, median 43.30%, mean 47.51%) and the two GA-success ITC results (6,889 on `tg-fal17`, 22,180 on `tg-spr18`). Do **not** reintroduce the removed `199,180 → 256,450 (+28.7%)` or `186,550 → 247,750 (+33%)` runs.
-- **Expand Introduction / Related Work:** GA and memetic-algorithm literature for timetabling; production systems; benchmark competitions.
+- **Evidence freeze:** use only the 17-run faculty-scale set (22.41–80.79%, median 43.30%, mean 47.51%) and the two GA-success ITC results (6,889 on `tg-fal17`, 22,180 on `tg-spr18`). Do **not** reintroduce the removed `199,180 → 256,450 (+28.7%)` or `186,550 → 247,750 (+33%)` runs.
+- **Expand Introduction / Related Work:** GA and memetic-algorithm literature for timetabling; operational timetabling systems; benchmark competitions.
 - **Expand Methods:** formal constraint model; operator details; complexity of delta evaluation; exactness argument; cloning/memory analysis.
 - **Expand Results:** per-run table or appendix; convergence curve; runtime breakdown; formal ablations. Mark engineering measurements as development results unless rerun.
 - **Add Figures 1–3:** GA architecture; operator neighbourhood/chain relocation; convergence or runtime plot.

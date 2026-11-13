@@ -2,16 +2,16 @@
 
 Status: **working draft v0.2** — draft exists, evidence snapshot updated 2026-11-13
 Target: *Bulletin of Taras Shevchenko National University of Kyiv. Physics and Mathematics*
-Working title: **The AcaTime Genetic Algorithm: Design, Engineering, and Production Evaluation**
+Working title: **The AcaTime Genetic Algorithm: Design, Engineering, and Faculty-Scale Evaluation**
 
 Alternative titles:
 
-- *Engineering a Production-Oriented Hybrid Genetic Algorithm for University Course Timetabling: The AcaTime Experience*
-- *A Production-Oriented Hybrid Genetic Algorithm for University Course Timetabling*
+- *Engineering a Faculty-Scale Hybrid Genetic Algorithm for University Course Timetabling: The AcaTime Experience*
+- *A Faculty-Scale Hybrid Genetic Algorithm for University Course Timetabling*
 
 ## 1. Thesis
 
-A general timetabling GA becomes production-usable when its search operators are co-designed with exact incremental evaluation and disciplined state management. The AcaTime case study shows how large the practical gains can be within a 60 s budget, and where the approach remains institution-specific.
+A general timetabling GA becomes deployment-ready when its search operators are co-designed with exact incremental evaluation and disciplined state management. The AcaTime case study shows how large the practical gains can be within a 60 s budget, and where the approach remains institution-specific.
 
 ## 2. Target requirements
 
@@ -32,7 +32,7 @@ A general timetabling GA becomes production-usable when its search operators are
 1. Requirements-driven design of a hybrid GA for curriculum-based university timetabling.
 2. Exact cheap delta evaluation for user-defined rule scripts, with runtime verification.
 3. State-management engineering (copy-on-write domains, clone consistency, frozen best snapshot) that makes a 60 s budget practical.
-4. Production case study on a faculty-scale dataset.
+4. Faculty-scale case study on a real faculty dataset.
 5. Engineering lessons on what made the GA usable and what did not.
 
 ITC 2019 is **not** a main contribution here; it appears only as a short external-validation paragraph.
@@ -43,20 +43,20 @@ ITC 2019 is **not** a main contribution here; it appears only as a short externa
 
 Structured:
 
-- **Background:** UCTP; practical systems must fit short planning budgets; gap between research GAs and production use.
-- **Methods:** AcaTime task; GA design; exact delta evaluation; engineering; production dataset.
+- **Background:** UCTP; practical systems must fit short planning budgets; gap between research GAs and operational use.
+- **Methods:** AcaTime task; GA design; exact delta evaluation; engineering; faculty dataset.
 - **Results:** 830 groups / 7,485 slots; 17 validation runs; 22–81% over Default (median 43.3%, mean 47.5%); all 17 improved; engineering speedups. Brief ITC validation: 6,889 on `tg-fal17`, 22,180 on `tg-spr18`.
-- **Conclusions:** what made the GA production-usable; limits; brief ITC validation.
+- **Conclusions:** what made the GA deployment-ready; limits; brief ITC validation.
 
 ### Keywords — 4–8
 
-Examples: university course timetabling; genetic algorithm; memetic algorithm; incremental evaluation; production scheduling; AcaTime.
+Examples: university course timetabling; genetic algorithm; memetic algorithm; incremental evaluation; faculty-scale scheduling; AcaTime.
 
 ### 1. Introduction — 1,200–1,400 words
 
 - UCTP definition and NP-hardness.
 - Practical requirements: short budgets, institution-specific rules, evolving curricula.
-- Gap: research GAs vs production systems; lack of engineering evidence.
+- Gap: research GAs vs operational timetabling systems; lack of engineering evidence.
 - Design rationale: forward-looking comparison with UniTime — data fit, rule-change latency, manual workflow, ownership, risk; performance only as scientific credibility; no historical or sunk-cost claims.
 - AcaTime context and the Default constructive algorithm.
 - Contributions and paper organisation.
@@ -69,7 +69,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Formal model: sets of events/series, times, rooms, teachers, groups; hard/soft constraints.
 - Curriculum-based timetabling (CB-CTT) and the Ukrainian institutional context.
 - Weekly series representation; user-defined rule scripts.
-- Production requirements: 60 s budget, determinism/robustness, ability to change rules without code changes.
+- Deployment requirements: 60 s budget, determinism/robustness, ability to change rules without code changes.
 - Design implications for the GA.
 
 #### 2.2 AcaTime GA design — 1,500–1,700 words
@@ -87,7 +87,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Time-bound loop and parameterisation.
 - Pseudocode (Algorithm 1).
 
-#### 2.3 Engineering for production — 1,100–1,300 words
+#### 2.3 Engineering for deployment — 1,100–1,300 words
 
 - Bottleneck: script evaluation in the inner loop.
 - Cheap delta evaluation: cell-level decomposition; affected-term recomputation; runtime verification; exactness.
@@ -109,7 +109,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 
 ### 3. Results — 1,200–1,500 words
 
-#### 3.1 Production performance
+#### 3.1 Faculty-scale performance
 
 - 183 tuning runs; 17 validation runs.
 - Improvement range 22.41–80.79%; median 43.30%; mean 47.51%; all 17 improved.
@@ -138,7 +138,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 
 - **Design lessons:** exactness + state discipline + time-bound search.
 - **Engineering lessons:** what generalized, what was problem-specific.
-- **Practical impact:** production use, configurability, no degradation of Default.
+- **Practical impact:** deployment readiness, configurability, no degradation of Default.
 - **ITC 2019 external validation (brief):** two GA-success instances; `tg-fal17` certified 6,889 best chained (6,919/6,930 independent 600 s), `tg-spr18` 22,180; transformation + independent scorer; series operators blind to one-meeting series; adapter fixes it; both remain above optima and behind strongest specialised solvers; full four-instance study in Paper B.
 - **Limitations:** one institution; stochastic runs; script-defined objective; two GA-success ITC instances in Paper A (full four-instance study in Paper B); engineering ablations remain development measurements.
 - **Future work:** multi-institution evaluation, room-aware fitness, pattern-level recombination.
@@ -152,7 +152,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 | Fig. 2 | Operator neighbourhood / chain relocation |
 | Fig. 3 | Convergence or iterations/runtime plot |
 | Table 1 | Requirements and trade-offs: AcaTime + GA vs UniTime |
-| Table 2 | Production validation summary |
+| Table 2 | Faculty-scale validation summary |
 | Table 3 | Engineering ablations |
 | Table 4 | Per-rule delta evaluation |
 
@@ -175,12 +175,12 @@ Figures will be drawn later; the outline records only what each must show.
 
 ## 8. Required new work before submission
 
-- The production 17-run validation set is frozen and must not be replaced by new headline claims; new runs are for ablations only.
+- The 17-run faculty-scale validation set is frozen and must not be replaced by new headline claims; new runs are for ablations only.
 - Clean experimental protocol and fixed hardware for the engineering ablations.
 - 10–15 runs per ablation configuration.
 - Statistical tests and effect sizes.
 - A second faculty/season if possible.
-- Reproducibility package (production evidence DOI is already available).
+- Reproducibility package (validation evidence DOI is already available).
 - 40–60 references, at least 30% Scopus/WoS.
 - Ukrainian title/abstract/keywords if submitting in English.
 
