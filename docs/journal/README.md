@@ -6,11 +6,12 @@ This folder contains the **planning** for the journal papers and the working dra
 
 1. [`PUBLICATION-PLAN.md`](PUBLICATION-PLAN.md) — strategy, target venues, contribution matrix, overlap/ethics, experiments, figures, timeline, open decisions.
 2. [`PAPER-A-STATUS.md`](PAPER-A-STATUS.md) — current Paper A evidence snapshot, claim ledger, gaps and next actions (updated 2026-11-13).
-3. [`PAPER-A-KNU-OUTLINE.md`](PAPER-A-KNU-OUTLINE.md) — detailed IMRAD outline for the KNU Visnyk paper (production-oriented AcaTime GA, ~6,500–7,000 words).
-4. [`PAPER-B-SCOPUS-OUTLINE.md`](PAPER-B-SCOPUS-OUTLINE.md) — detailed outline for the stronger Scopus paper (ITC 2019 adaptation/benchmarking, ~23–24 pages).
-5. [`PAPER-A-DRAFT.md`](PAPER-A-DRAFT.md) — working draft of Paper A (English IMRAD text, Ukrainian abstract, `[TBD]` markers).
-6. [`PAPER-B-DRAFT.md`](PAPER-B-DRAFT.md) — first working draft of Paper B (ITC 2019 transformation, scorer, wall, LNS pipeline, domain adapter, certified comparison; `[TBD]` markers).
-7. `postprocess_docx.py` — removes Pandoc bookmark markers (the gray `[ ]` in Word), adds table borders, and justifies body text in the DOCX previews.
+3. [`PAPER-A-BUILD-VS-ADOPT.md`](PAPER-A-BUILD-VS-ADOPT.md) — verified UniTime licensing, support, data-migration and Java rule-extension facts; safe/unsafe claims and proposed design-rationale subsection.
+4. [`PAPER-A-KNU-OUTLINE.md`](PAPER-A-KNU-OUTLINE.md) — detailed IMRAD outline for the KNU Visnyk paper (production-oriented AcaTime GA, ~6,500–7,000 words).
+5. [`PAPER-B-SCOPUS-OUTLINE.md`](PAPER-B-SCOPUS-OUTLINE.md) — detailed outline for the stronger Scopus paper (ITC 2019 adaptation/benchmarking, ~23–24 pages).
+6. [`PAPER-A-DRAFT.md`](PAPER-A-DRAFT.md) — working draft of Paper A (English IMRAD text, Ukrainian abstract, `[TBD]` markers).
+7. [`PAPER-B-DRAFT.md`](PAPER-B-DRAFT.md) — first working draft of Paper B (ITC 2019 transformation, scorer, wall, LNS pipeline, domain adapter, certified comparison; `[TBD]` markers).
+8. `postprocess_docx.py` — removes Pandoc bookmark markers (the gray `[ ]` in Word), adds table borders, and justifies body text in the DOCX previews.
 
 ## Decision in one sentence
 

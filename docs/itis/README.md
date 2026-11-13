@@ -45,6 +45,8 @@ sample** with US-Letter geometry and a stale 2025 header. See
 
 ## Content
 
+> **Correction note (2026-11-13):** the submitted ITI(s) text says “possible licenses issues” and “rewriting Unitime codebase”. Both are inaccurate/too strong: UniTime 4.x is Apache 2.0, support exists, and new local constraints require Java extensions rather than a full rewrite. Do not reuse this wording. See `docs/journal/PAPER-A-BUILD-VS-ADOPT.md` for the verified facts.
+
 - Why ITC 2019: last competition devoted to university course timetabling; later competitions moved to sports (ITC 2021) and healthcare (IHTC 2024).
 - Data provenance: competition-reduced DTU instances, not the raw competition XML; cites the DTU dataset DOI.
 - Why AcaTime GA exists: rules are per-season user scripts; the Default constructive search gives a feasible start, but the GA is the production post-optimizer (60 s in production; 600 s in the ITC runs, 900 s chained) and is rule-agnostic thanks to cheap delta evaluation. The published UniTime reference uses 2 h. UniTime’s solver rules are Java classes, not user scripts; adapting it would require re-encoding our curriculum model and writing Java extensions. ITC 2019 is the neutral check: not a claim that AcaTime beats UniTime on score, but that it is within the finalist range at a much shorter budget while matching our rules, making it the better institutional fit.

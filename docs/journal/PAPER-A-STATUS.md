@@ -16,6 +16,13 @@ protocol**: fixed hardware, repeated configurations, engineering ablations with
 statistical summaries, and careful separation between production measurements and
 controlled experiments.
 
+**Build-versus-adopt evidence:** [`PAPER-A-BUILD-VS-ADOPT.md`](PAPER-A-BUILD-VS-ADOPT.md)
+records the verified UniTime facts. Licensing and support are **not** valid objections:
+UniTime 4.x is Apache 2.0 and free/commercial support exists. The defensible arguments
+are data-model migration (Triton Excel/ZIP → UniTime XML), Java-based rule extension,
+system replacement versus an optional post-optimiser, and different benchmark/budget
+positioning.
+
 ## Current evidence
 
 ### Production case study
@@ -132,10 +139,11 @@ they are rerun.
    - engineering complexity/exactness argument;
    - production results with the 17-run distribution;
    - limitations and threats to validity.
-2. Build a final production table (all 17 runs or summary plus appendix).
-3. Verify that Section 4.2 and Data Availability stay aligned with the final ITC and production DOIs.
-4. Add the planned figures (architecture, operator neighbourhood, convergence/runtime).
-5. Expand the bibliography and verify all references.
-6. Decide whether the engineering ablations can be rerun under one protocol; if
+2. Insert the build-versus-adopt rationale from `PAPER-A-BUILD-VS-ADOPT.md` as an Introduction subsection with a qualitative decision table.
+3. Build a final production table (all 17 runs or summary plus appendix).
+4. Verify that Section 4.2 and Data Availability stay aligned with the final ITC and production DOIs.
+5. Add the planned figures (architecture, operator neighbourhood, convergence/runtime).
+6. Expand the bibliography and verify all references.
+7. Decide whether the engineering ablations can be rerun under one protocol; if
    not, present them explicitly as development measurements.
-7. Move the manuscript into the KNU template and prepare the blinded version.
+8. Move the manuscript into the KNU template and prepare the blinded version.
