@@ -6,7 +6,7 @@ This folder contains the **planning** for the journal papers and the working dra
 
 1. [`PUBLICATION-PLAN.md`](PUBLICATION-PLAN.md) — strategy, target venues, contribution matrix, overlap/ethics, experiments, figures, timeline, open decisions.
 2. [`PAPER-A-STATUS.md`](PAPER-A-STATUS.md) — current Paper A evidence snapshot, claim ledger, gaps and next actions (updated 2026-11-13).
-3. [`PAPER-A-BUILD-VS-ADOPT.md`](PAPER-A-BUILD-VS-ADOPT.md) — verified UniTime licensing, support, data-migration and Java rule-extension facts; safe/unsafe claims and proposed design-rationale subsection.
+3. [`PAPER-A-BUILD-VS-ADOPT.md`](PAPER-A-BUILD-VS-ADOPT.md) — verified UniTime licensing, support, data-migration and Java rule-extension facts; stronger installed-base/rule-evolution argument, safe/unsafe claims and proposed design-rationale subsection.
 4. [`PAPER-A-KNU-OUTLINE.md`](PAPER-A-KNU-OUTLINE.md) — detailed IMRAD outline for the KNU Visnyk paper (production-oriented AcaTime GA, ~6,500–7,000 words).
 5. [`PAPER-B-SCOPUS-OUTLINE.md`](PAPER-B-SCOPUS-OUTLINE.md) — detailed outline for the stronger Scopus paper (ITC 2019 adaptation/benchmarking, ~23–24 pages).
 6. [`PAPER-A-DRAFT.md`](PAPER-A-DRAFT.md) — working draft of Paper A (English IMRAD text, Ukrainian abstract, `[TBD]` markers).

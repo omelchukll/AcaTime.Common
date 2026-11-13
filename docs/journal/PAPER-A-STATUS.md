@@ -1,8 +1,8 @@
 # Paper A — status and evidence snapshot
 
-**Updated:** 2026-11-13  
-**Status:** working draft v0.2; not submission-ready  
-**Target:** *Bulletin of Taras Shevchenko National University of Kyiv. Physics and Mathematics* (KNU Visnyk)  
+**Updated:** 2026-11-13
+**Status:** working draft v0.2; not submission-ready
+**Target:** *Bulletin of Taras Shevchenko National University of Kyiv. Physics and Mathematics* (KNU Visnyk)
 **Working title:** *The AcaTime Genetic Algorithm: Design, Engineering, and Production Evaluation*
 
 ## Bottom line
@@ -17,11 +17,11 @@ statistical summaries, and careful separation between production measurements an
 controlled experiments.
 
 **Build-versus-adopt evidence:** [`PAPER-A-BUILD-VS-ADOPT.md`](PAPER-A-BUILD-VS-ADOPT.md)
-records the verified UniTime facts. Licensing and support are **not** valid objections:
-UniTime 4.x is Apache 2.0 and free/commercial support exists. The defensible arguments
-are data-model migration (Triton Excel/ZIP → UniTime XML), Java-based rule extension,
-system replacement versus an optional post-optimiser, and different benchmark/budget
-positioning.
+records the verified UniTime facts and the stronger argument: AcaTime is the installed
+system, local rule evolution is a recurring capability, and migration would move rule
+changes into Java/release cycles and commercial services. Licensing and support are
+**not** valid objections: UniTime 4.x is Apache 2.0 and free/commercial support exists.
+Performance is treated as scientific credibility, not superiority.
 
 ## Current evidence
 
