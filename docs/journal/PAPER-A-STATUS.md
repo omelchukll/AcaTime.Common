@@ -89,12 +89,12 @@ they are rerun.
 
 ## Manuscript status
 
-- Main text: approximately **5,000 words** (target 6,500–7,000; maximum 8,000).
-- References: **25 starter entries**; target 40–60, at least 30% Scopus/WoS.
+- Main text: approximately **5,700 words** (target 6,500–7,000; maximum 8,000).
+- References: **27 starter entries**; target 40–60, at least 30% Scopus/WoS.
 - Structure: IMRAD, with separate Methods, Results, Discussion and Conclusions.
 - Figures: three planned; none final.
-- Tables: production summary, engineering ablations, per-rule speedups; need final
-  formatting and a per-run table or appendix.
+- Tables: build-versus-adopt requirements, production summary, engineering ablations,
+  per-rule speedups; need final formatting and a per-run table or appendix.
 - Abstract: English draft is 1,884 characters with spaces; Ukrainian draft is
   2,091. Both are within the 1,800–2,500 limit but still need author verification
   and journal-style structuring.
@@ -136,14 +136,14 @@ they are rerun.
 
 ## Next actions
 
-1. Expand `PAPER-A-DRAFT.md` from ~5,000 to 6,500–7,000 words:
+1. Expand `PAPER-A-DRAFT.md` from ~5,700 to 6,500–7,000 words:
    - related work and research gap;
    - formal model and operator details;
    - engineering complexity/exactness argument;
-   - production results with the 17-run distribution;
+   - faculty-scale results with the 17-run distribution;
    - limitations and threats to validity.
-2. Insert the build-versus-adopt rationale from `PAPER-A-BUILD-VS-ADOPT.md` as an Introduction subsection with a qualitative decision table.
-3. Build a final production table (all 17 runs or summary plus appendix).
+2. ~~Insert the build-versus-adopt rationale as an Introduction subsection with a qualitative decision table.~~ Done 2026-11-13 (`§1.1`, Table 1); retain the forward-looking framing.
+3. Build the final per-run table or appendix (the summary table is now Table 2).
 4. Verify that Section 4.2 and Data Availability stay aligned with the final ITC and production DOIs.
 5. Add the planned figures (architecture, operator neighbourhood, convergence/runtime).
 6. Expand the bibliography and verify all references.

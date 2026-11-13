@@ -52,7 +52,7 @@ Structured:
 
 Examples: university course timetabling; genetic algorithm; memetic algorithm; incremental evaluation; production scheduling; AcaTime.
 
-### 1. Introduction — 900–1,000 words
+### 1. Introduction — 1,200–1,400 words
 
 - UCTP definition and NP-hardness.
 - Practical requirements: short budgets, institution-specific rules, evolving curricula.
@@ -62,7 +62,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Contributions and paper organisation.
 - Brief mention of ITC 2019 validation (one sentence; details in Paper B).
 
-### 2. Methods — 3,500–4,000 words
+### 2. Methods — 2,500–3,000 words
 
 #### 2.1 Problem setting and AcaTime requirements — 900–1,000 words
 
@@ -107,7 +107,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Repetitions and statistical tests.
 - Reproducibility package.
 
-### 3. Results — 1,500–1,800 words
+### 3. Results — 1,200–1,500 words
 
 #### 3.1 Production performance
 
@@ -134,7 +134,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - Convergence/anytime behaviour.
 - Sensitivity to budget and seed quality.
 
-### 4. Discussion and Conclusions — 1,200–1,400 words
+### 4. Discussion and Conclusions — 900–1,100 words
 
 - **Design lessons:** exactness + state discipline + time-bound search.
 - **Engineering lessons:** what generalized, what was problem-specific.
@@ -151,10 +151,10 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 | Fig. 1 | AcaTime GA architecture and data flow |
 | Fig. 2 | Operator neighbourhood / chain relocation |
 | Fig. 3 | Convergence or iterations/runtime plot |
-| Table 1 | Production dataset characteristics |
-| Table 2 | Engineering ablations (fixed protocol) |
-| Table 3 | Production results: Default vs GA across runs |
-| Table 4 | Summary of mechanisms and measured effects |
+| Table 1 | Requirements and trade-offs: AcaTime + GA vs UniTime |
+| Table 2 | Production validation summary |
+| Table 3 | Engineering ablations |
+| Table 4 | Per-rule delta evaluation |
 
 Figures will be drawn later; the outline records only what each must show.
 

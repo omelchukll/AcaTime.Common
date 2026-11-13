@@ -1,4 +1,4 @@
-> **Draft status (updated 2026-11-13).** Working manuscript for Paper A (KNU Visnyk). Current main text is about 5,000 words; target 6,500–7,000 (max 8,000). The production section now uses only the verified **17-run validation set** (22–81%, median 43.3%, mean 47.5%), documented at <https://doi.org/10.5281/zenodo.24199144>. The old representative `199,180 → 256,450 (+28.7%)` and `186,550 → 247,750 (+33%)` runs are excluded because they are not covered by that evidence package. Engineering ablations remain development measurements. `[TBD]` marks data, experiments, figures or metadata that still need to be finalised. References are a starter set and must be expanded to 40–60 entries, with at least 30% from Scopus/WoS journals. The Ukrainian abstract is a draft translation. The citation to the supervisor’s architecture paper must be updated to its actual publication status.
+> **Draft status (updated 2026-11-13).** Working manuscript for Paper A (KNU Visnyk). Current main text is about 5,700 words; target 6,500–7,000 (max 8,000). The production section now uses only the verified **17-run validation set** (22–81%, median 43.3%, mean 47.5%), documented at <https://doi.org/10.5281/zenodo.24199144>. The old representative `199,180 → 256,450 (+28.7%)` and `186,550 → 247,750 (+33%)` runs are excluded because they are not covered by that evidence package. Engineering ablations remain development measurements. `[TBD]` marks data, experiments, figures or metadata that still need to be finalised. References are a starter set and must be expanded to 40–60 entries, with at least 30% from Scopus/WoS journals. The Ukrainian abstract is a draft translation. The citation to the supervisor’s architecture paper must be updated to its actual publication status.
 
 **UDC:** 004.42:519.8 `[TBD: confirm with the library]`
 **DOI:** `[assigned by the journal]`
@@ -25,6 +25,33 @@ University course timetabling (UCTP) assigns classes to time slots and rooms und
 Most published GA studies, however, evaluate solution quality on benchmark instances and report limited detail about the engineering required to operate the algorithm in a production system. Production timetabling has different constraints: the search must finish within a short, predictable budget; the objective is often defined by institution-specific rules rather than a fixed formula; the data are large and heterogeneous; and the algorithm must be robust to changes in curricula, group structures and room availability. A solver that performs well on a benchmark may therefore be difficult to deploy, while a production solver may lack the external validation that makes its results comparable.
 
 This paper addresses that gap for the AcaTime system, a curriculum-based timetabling platform developed for higher education institutions. AcaTime separates the scheduling domain, institutional policy and optimisation execution; the architecture is described elsewhere (Omelchuk, 2026). The present paper treats the architecture as a given and focuses on the Genetic algorithm that operates inside it. The Default algorithm is a constructive depth-first search with forward checking; the GA is an optional post-optimiser that starts from constructive schedules and improves them within a 60 s budget.
+
+### 1.1. Why AcaTime + GA rather than adopting UniTime
+
+The design choice evaluated in this paper is not only an algorithm choice; it is a platform choice. AcaTime is a locally designed, script-extensible timetabling system, and the GA is an optional post-optimiser inside it. The most relevant alternative is UniTime, a mature Apache-2.0 system that supports curriculum-based timetabling, student scheduling, examinations and events and has strong published ITC 2019 results (Rudová et al., 2011; Müller & Rudová, 2016; Müller, 2020; Müller et al., 2025). The question is whether adopting UniTime would better serve this faculty’s requirements.
+
+AcaTime consumes a ZIP archive of Triton Excel files containing the faculty’s curriculum plans and teacher workload distributions. UniTime’s documented import path is XML. Adoption would therefore require an ETL layer, a mapping of programmes, curricula, groups, weekly series, rooms and workload, validation of incomplete source files, parallel operation and ongoing synchronisation as plans and rules change. This is not a one-time file conversion: it is a second data pipeline that must be maintained every semester.
+
+AcaTime’s soft rules are per-season C# scripts compiled at runtime, supported by a script wizard and templates and used alongside the manual schedule editor. UniTime provides a broad constraint catalogue, and existing distribution types can be configured and registered. However, genuinely new local constraint semantics are implemented as Java classes and require a build/deploy cycle, while nontrivial customisation, training and support services are commercial. The relevant difference is not whether UniTime can express a rule, but who can change it, how quickly, and at what maintenance cost.
+
+Licensing is not the differentiator: UniTime 4.x is Apache 2.0 and free e-mail support is available. The difference is ownership. AcaTime is developed and maintained in-house by the team that understands the local data and rules; UniTime moves customisation into Java extensions or commercial services. In-house maintenance is not free, but it gives the faculty direct control over the roadmap and rule-change latency. The GA is optional and Default remains the fallback, so the optimisation layer can be introduced without a platform migration.
+
+The ITC 2019 results show that the in-house system is scientifically credible: `tg-fal17` reaches 6,889 chained and 6,919/6,930 independent at 600 s, and `tg-spr18` reaches 22,180. These are within the finalist range at a shorter budget than UniTime’s published 2-hour runs. They do not establish superiority: UniTime’s published results are stronger (5,817/6,644 and 16,140/20,418, respectively), and the budgets and hardware differ. We use ITC as an external check, not as a claim that AcaTime beats UniTime.
+
+UniTime would be preferable if the institution needed a comprehensive student-sectioning and examination platform, had a Java team or a commercial customisation budget, and prioritised benchmark-optimal solver quality over local rule-change latency. AcaTime + GA is preferable here because the Triton plans, local rules, manual editor and in-house control are the binding requirements. The table summarises the trade-off; it is a qualitative design assessment, not a measured total-cost comparison.
+
+**Table 1.** Requirements and trade-offs in the AcaTime-versus-UniTime decision.
+
+| Requirement | Why it matters | AcaTime + GA | UniTime adoption |
+|---|---|---|---|
+| Triton Excel/ZIP intake | plans and workload are the source of truth each semester | native importer | XML ETL + ongoing synchronisation |
+| Local rule evolution | rules change by faculty and season | C# scripts and templates; no solver rebuild | catalogue; new semantics need Java |
+| Manual schedule workflow | schedulers edit and validate generated results | integrated AcaTime editor | replace or integrate with UniTime workflow |
+| Short post-optimisation | improve the Default schedule within 60 s | optional GA; Default fallback | configurable; published ITC runs use 2 h |
+| Ownership and support | who can change the system, and how fast? | in-house team | Apache 2.0 + commercial services |
+| Comprehensive scheduling | student sectioning, exams and events | out of scope | explicit strength |
+
+The final row is a genuine limitation: AcaTime is not a comprehensive academic scheduling platform. The argument is that the earlier rows are the binding requirements for this faculty, while the final row is outside the scope of the present study.
 
 The object of the study is the process of generating university timetables; the subject is the genetic search and the engineering support required for its production use. The aim is to design, implement and evaluate a production-oriented GA that improves constructive AcaTime schedules within a 60 s budget without changing the rule semantics. The objectives are to (i) formalise the AcaTime GA and its evaluation model, (ii) design the search operators and the incremental evaluation mechanism, (iii) engineer the state management required for a production budget, (iv) evaluate the result on a faculty-scale dataset, and (v) test the design on the ITC 2019 benchmark.
 
@@ -171,6 +198,8 @@ The implementation is written in C# on .NET and is integrated into the AcaTime g
 
 Across the 17 validation runs, the GA improved the best Default schedule by between 22.41% and 80.79%, with a median of 43.30% and a mean of 47.51%. Every validation run produced an improvement. The range is wide because the Default seed quality varies between runs and because the GA is stochastic; the important observation is that all runs improved, not that the mean is a precise estimate of the expected gain across institutions.
 
+**Table 2.** Production validation summary over 17 runs.
+
 | Metric | Value |
 |---|---:|
 | Validation runs | 17 |
@@ -188,7 +217,9 @@ The GA is an optional post-optimiser. It does not replace the constructive algor
 
 ### 3.2. Engineering ablations
 
-Table 2 summarises the measured effects of the main engineering changes. These are development measurements from the current implementation; the final paper will rerun them under a fixed protocol.
+Table 3 summarises the measured effects of the main engineering changes. These are development measurements from the current implementation; the final paper will rerun them under a fixed protocol.
+
+**Table 3.** Engineering measurements from the development implementation.
 
 | Mechanism | Measurement | Effect |
 |---|---|---|
@@ -201,7 +232,9 @@ Table 2 summarises the measured effects of the main engineering changes. These a
 | Parallel lineages | Operations / mean delta | +49% / +17% |
 | Server GC | Stop-the-world pauses | Reduced `[TBD: exact measurement]` |
 
-The per-rule delta-evaluation results are shown in Table 3. The speedup is not uniform: rules that read a small number of slots benefit most, while rules that depend on the whole schedule benefit least. The average is therefore a better summary than the best case, and the fallback to full evaluation is essential for the rules that do not decompose.
+The per-rule delta-evaluation results are shown in Table 4. The speedup is not uniform: rules that read a small number of slots benefit most, while rules that depend on the whole schedule benefit least. The average is therefore a better summary than the best case, and the fallback to full evaluation is essential for the rules that do not decompose.
+
+**Table 4.** Per-rule cheap-delta evaluation against full evaluation.
 
 | Rule | Decomposition | Delta (ms) | Full (ms) | Speedup | Agreement |
 |---|---|---:|---:|---:|---:|
@@ -317,11 +350,15 @@ Moscato, P. (1989). *On evolution, search, optimization, genetic algorithms and 
 
 Müller, T. (2020). ITC 2019: Preliminary results using the UniTime solver. *Proceedings of the 13th International Conference on the Practice and Theory of Automated Timetabling (PATAT 2020)*, 1–5.
 
+Müller, T., & Rudová, H. (2016). Real-life curriculum-based timetabling with elective courses and course sections. *Annals of Operations Research, 239*(1), 153–170. https://doi.org/10.1007/s10479-014-1643-1
+
 Müller, T., Rudová, H., & Müllerová, Z. (2025). Real-world university course timetabling at the International Timetabling Competition 2019. *Journal of Scheduling, 28*(2), 247–267. https://doi.org/10.1007/s10951-023-00801-w
 
 Omelchuk, L. (2026). *AcaTime: A service-oriented architecture for automated academic timetabling* [Manuscript submitted for publication]. Journal of Universal Computer Science.
 
 Petrovic, S., & Burke, E. K. (2004). University timetabling. In J. Y.-T. Leung (Ed.), *Handbook of scheduling: Algorithms, models, and performance analysis* (Chapter 45). Chapman & Hall/CRC.
+
+Rudová, H., Müller, T., & Murray, K. (2011). Complex university course timetabling. *Journal of Scheduling, 14*(2), 187–207. https://doi.org/10.1007/s10951-010-0171-3
 
 Schaerf, A. (1999). A survey of automated timetabling. *Artificial Intelligence Review, 13*(2), 87–127. https://doi.org/10.1023/A:1006576209967
 
@@ -345,7 +382,7 @@ Wolpert, D. H., & Macready, W. G. (1997). No free lunch theorems for optimizatio
 
 ## Draft notes and gaps (remove before submission)
 
-- **Length:** the main text is currently about 5,000 words; the target is 6,500–7,000 (max 8,000).
+- **Length:** the main text is currently about 5,700 words; the target is 6,500–7,000 (max 8,000).
 - **Evidence freeze:** use only the 17-run production set (22.41–80.79%, median 43.30%, mean 47.51%) and the two GA-success ITC results (6,889 on `tg-fal17`, 22,180 on `tg-spr18`). Do **not** reintroduce the removed `199,180 → 256,450 (+28.7%)` or `186,550 → 247,750 (+33%)` runs.
 - **Expand Introduction / Related Work:** GA and memetic-algorithm literature for timetabling; production systems; benchmark competitions.
 - **Expand Methods:** formal constraint model; operator details; complexity of delta evaluation; exactness argument; cloning/memory analysis.

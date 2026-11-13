@@ -24,7 +24,7 @@ Two **complementary** journal papers, not a short and a long version of the same
 
 - Strategy documented.
 - Outlines drafted.
-- Paper A draft updated to the frozen 17-run production evidence: `PAPER-A-DRAFT.md` (~5,000 words; target 6,500–7,000). The removed representative `199,180 → 256,450` and `+33%` claims are no longer part of the draft.
+- Paper A draft updated to the frozen 17-run production evidence: `PAPER-A-DRAFT.md` (~5,700 words; target 6,500–7,000). The removed representative `199,180 → 256,450` and `+33%` claims are no longer part of the draft.
 - Paper A status and claim ledger: `PAPER-A-STATUS.md`.
 - Paper B first working draft: `PAPER-B-DRAFT.md` (~6,500 words; target 8,000–9,000; 17-page preview), still based on the old single-instance `7,310` result and not yet reconciled with the four certified instances.
 - Next: expand Paper A to journal length, finalize the 17-run results table, reconcile the ITC paragraph with the certified 6,889/22,180 results, and confirm venues/authorship.
