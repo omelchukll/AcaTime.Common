@@ -57,6 +57,7 @@ Examples: university course timetabling; genetic algorithm; memetic algorithm; i
 - UCTP definition and NP-hardness.
 - Practical requirements: short budgets, institution-specific rules, evolving curricula.
 - Gap: research GAs vs production systems; lack of engineering evidence.
+- Design rationale: forward-looking comparison with UniTime — data fit, rule-change latency, manual workflow, ownership, risk; performance only as scientific credibility; no historical or sunk-cost claims.
 - AcaTime context and the Default constructive algorithm.
 - Contributions and paper organisation.
 - Brief mention of ITC 2019 validation (one sentence; details in Paper B).

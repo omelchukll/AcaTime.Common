@@ -1,79 +1,128 @@
 # Paper A — build-versus-adopt evidence note
 
 **Updated:** 2026-11-13
-**Purpose:** build a defensible Paper A rationale for extending AcaTime instead of adopting
-or adapting UniTime.
+**Purpose:** a forward-looking comparison of AcaTime + GA versus adopting UniTime for the
+faculty’s requirements.
 **Status:** evidence note and draft argument, not manuscript text.
+
+## Framing
+
+This is **not** a historical defence of an installed system. AcaTime is the system under
+evaluation; the question is whether the faculty should adopt a locally owned,
+script-extensible system with an optional GA, or migrate to a comprehensive platform such
+as UniTime.
+
+The comparison is requirements-driven. It is not a claim that AcaTime is a better solver
+than UniTime, and it does not rely on sunk cost, prior deployment, or “we already built
+it.” AcaTime’s current adoption status is deliberately not used as evidence; the argument
+would hold even if the system were being evaluated from scratch.
+
+AcaTime is also not just a GUI around a solver. It is a locally designed timetabling
+artifact: Triton data intake, curriculum-plan and weekly-series modelling, script/template
+rule authoring, a manual editor and the GA are part of the same design. The comparison is
+therefore system-versus-system, not only algorithm-versus-algorithm.
 
 ## Bottom line
 
-The strong argument is **not** “migration is hard” and **not** “UniTime has licensing or
-support problems.” Those are weak or false:
+UniTime is a strong alternative:
 
-- UniTime 4.x is Apache 2.0.
-- Free e-mail support exists.
-- UniTime supports curriculum-based timetabling, student scheduling, exams and events.
+- mature and open source (Apache 2.0);
+- supports curriculum-based timetabling, student scheduling, examinations and events;
+- has a broad constraint catalogue;
+- has stronger published ITC 2019 results.
 
-The strong argument has three layers:
+AcaTime + GA is the better fit for **this faculty’s requirement profile**:
 
-1. **AcaTime is the installed system, not a greenfield solver choice.** The paper studies
-   how to improve an existing production system. A migration would replace the object of
-   study and the local workflow.
-2. **The local rule-evolution model is a capability, not a feature.** AcaTime lets the
-   institution express rules as per-season C# scripts and templates; ordinary rule
-   changes do not require rebuilding the solver. UniTime has a rich constraint catalogue,
-   but genuinely new local semantics require Java classes, build/deploy, and often
-   commercial customisation. At scale this moves rule evolution from domain experts to a
-   Java release cycle or a paid service.
-3. **Migration is recurring, not one-time.** Triton Excel/ZIP curriculum plans and
-   workload files change every semester. UniTime’s documented import path is XML. An
-   adoption would need an ETL layer, model mapping, validation and ongoing
-   synchronisation, plus parallel operation and training.
+- native Triton Excel/ZIP curriculum-plan and workload intake;
+- per-season C# rule scripts and templates, editable without a solver rebuild;
+- a manual schedule editor in the same local workflow;
+- in-house ownership and direct control of the roadmap;
+- an optional 60 s post-optimiser with Default fallback.
 
-Performance is a separate argument: it establishes **scientific credibility**, not
-superiority. AcaTime’s ITC 2019 results show that the in-house system is not a toy and is
-within the finalist range at a shorter budget, but UniTime’s published results are
-stronger. Paper A should say that plainly.
+The decisive costs are **recurring data migration** and **rule-change latency**, not
+licensing or the absence of support. Performance establishes scientific credibility, not
+superiority.
 
-## The strongest form of the argument
+## The two-layer argument
 
-### 1. Installed base, not sunk cost
+The paper should argue at two levels, because “AcaTime + GA” is a platform decision and an
+algorithmic decision.
 
-AcaTime already exists and is used to generate faculty timetables. The GA is an optional
-post-optimiser added to that system. The paper is therefore not a greenfield comparison
-of timetabling platforms; it is a study of how to improve an installed system without
-changing its data model, rule semantics or manual workflow.
+### Platform layer: why AcaTime rather than UniTime
 
-This is not a sunk-cost argument. The point is that migration costs recur: every new
-curriculum plan, workload file and local rule has to cross the boundary between the
-institution and the adopted system. The question is not “which system is cheaper on day
-one?” but “which system can absorb local change every semester?”
+- Native Triton Excel/ZIP intake and local curriculum-plan semantics.
+- Script/template rule authoring and the manual editor in the same workflow.
+- In-house ownership and direct control over rule-change latency.
+- Recurring migration/ETL and Java-extension costs avoided.
+- Optional, reversible optimisation instead of a full platform migration.
 
-### 2. Rule evolution is the real differentiator
+### GA layer: why the GA inside AcaTime
+
+- It improves the Default constructive schedule within a 60 s post-optimisation budget.
+- It is rule-agnostic: exact cheap delta evaluation works with user-defined scripts.
+- It preserves Default as a fallback and can be enabled per faculty or season.
+- It is scientifically credible: ITC 2019 results are within the finalist range at a
+  shorter budget than UniTime’s published 2-hour runs.
+
+### Joint layer: why the combination
+
+The platform makes local rule changes cheap; the GA exploits those rules efficiently.
+Replacing AcaTime with UniTime would remove the platform-specific rule model that the GA
+is designed around. Replacing the GA with a generic solver would not solve the exact
+rule-evaluation and clone-consistency problems. The contribution is the co-design.
+
+## Requirements that drive the decision
+
+| Requirement | Why it matters | AcaTime + GA | UniTime adoption |
+|---|---|---|---|
+| R1. Triton Excel/ZIP intake | plans and workload are the source of truth each semester | native importer | XML ETL + ongoing synchronisation |
+| R2. Local rule evolution | rules change by faculty and season | C# scripts and templates; no solver rebuild | catalogue; new semantics need Java |
+| R3. Manual schedule workflow | schedulers edit and validate generated results | integrated AcaTime editor | replace or integrate with UniTime workflow |
+| R4. Short post-optimisation | improve the Default schedule within 60 s | optional GA; Default fallback | configurable, but published ITC runs use 2 h |
+| R5. Ownership and roadmap | who can change the system and how fast? | in-house team | Apache 2.0 + commercial services |
+| R6. Scientific credibility | is the in-house solver defensible? | ITC finalist range at 600–900 s | stronger at 2 h |
+| R7. Comprehensive scheduling | student sectioning, exams, events | out of scope | explicit strength |
+| R8. Maturity and risk | a new system vs a mature platform | younger, smaller team | mature, broader deployment base |
+
+The table is a qualitative design assessment, not a measured total-cost comparison.
+R7 and R8 are where UniTime clearly wins. They are the honest trade-offs.
+
+## Strongest arguments
+
+### 1. Requirement fit, not feature parity
+
+AcaTime is designed around the faculty’s data and rule workflow. UniTime is designed as a
+comprehensive academic scheduling platform. The comparison should not be a feature
+checklist, because AcaTime will lose on breadth. The relevant question is whether the
+required workflows are native or require adaptation.
+
+For this faculty, R1–R5 are binding. UniTime’s strengths in R6–R8 matter, but they do not
+remove the recurring cost of R1–R3.
+
+### 2. Rule-change latency and ownership
 
 AcaTime’s soft rules are scripts:
 
 - per-season C# scripts stored as rule definitions;
 - compiled at runtime with Roslyn;
-- supported by a script wizard with templates;
+- supported by a script wizard and templates;
 - editable without rebuilding the solver;
-- used alongside a manual schedule editor in the same season workflow.
+- used alongside the manual schedule editor.
 
-UniTime’s solver constraints are implemented by Java classes. Existing distribution
-types can be configured and registered through XML scripts, and the catalogue is broad.
-But a genuinely new local constraint semantic requires a Java implementation, a build
-and a deployment. At the limit, the institution either maintains its own Java extension
-layer/fork or commissions changes through commercial services.
+UniTime’s solver constraints are implemented by Java classes. Existing distribution types
+can be configured and registered through XML scripts, and the catalogue is broad. But a
+genuinely new local constraint semantic requires a Java implementation, a build and a
+deployment. At the limit, the institution either maintains a Java extension layer/fork or
+commissions changes through commercial services.
 
-This is the argument to make:
+The argument is not “UniTime cannot express a rule.” It is:
 
-> “The issue is not whether UniTime can express a rule. The issue is who can change it,
-> how quickly, and at what maintenance cost when the local rule set evolves.”
+> “The issue is who can change the rule, how quickly, and at what maintenance cost when
+> the local rule set evolves.”
 
-For a system whose rules change between faculties and semesters, that difference matters
-more than a one-time migration estimate.
+That is a capability and total-cost-of-ownership argument, not a feature-count argument.
 
-### 3. Migration is a recurring integration cost
+### 3. Migration is recurring
 
 AcaTime’s documented intake is a ZIP archive of Triton Excel files: operative curriculum
 plans and teacher workload distributions. The importer extracts programmes, disciplines,
@@ -83,37 +132,50 @@ UniTime’s documented import path is a set of XML interfaces for academic sessi
 staff, course catalogue, curricula, course offerings, preferences and reservations.
 There is no documented native Excel/ZIP intake.
 
-A UniTime adoption would therefore need:
+Adoption would need:
 
 - an ETL layer from Triton Excel/ZIP to UniTime XML;
-- a mapping of programmes, curricula, groups/subgroups, weekly series, rooms and workload;
+- mapping of programmes, curricula, groups/subgroups, weekly series, rooms and workload;
 - validation and error handling for incomplete or inconsistent source files;
 - ongoing synchronisation as plans and rules change;
 - parallel operation and training.
 
-This is not a file conversion. It is a second data pipeline with its own failure modes.
+This is not a one-time file conversion. It is a second data pipeline with recurring
+maintenance.
 
-### 4. Ownership and support model
+### 4. Support and ownership, accurately stated
 
-UniTime is Apache 2.0, so licensing is **not** a barrier. Free e-mail support also exists.
+UniTime 4.x is **Apache 2.0**, so licensing is not a barrier. Free e-mail support exists.
 But the vendor’s service page positions installation, initial data load, solver tuning,
 training, customisation, support contracts and custom reports as commercial services.
 
-That is a legitimate model, but it has consequences:
+That is a legitimate support model, but it means:
 
-- nontrivial customisations are either paid services or internal Java work;
+- nontrivial customisations are paid services or internal Java work;
 - the institution does not directly control the solver roadmap;
-- AcaTime is maintained in-house by the team that understands the local rules and data;
-- AcaTime’s script/template model reduces the amount of solver-level code needed for
-  ordinary rule changes.
+- AcaTime is maintained in-house by the team that understands the local data and rules;
+- AcaTime’s scripts/templates reduce the amount of solver-level code needed for ordinary
+  rule changes.
 
-Do not say “UniTime has no support.” Say “support exists, but the customisation and
-ownership model is different.”
+Do not say “UniTime has no support.” Say “support exists, but customisation and ownership
+sit in a different place.”
 
-### 5. Performance establishes credibility, not superiority
+Also acknowledge that in-house maintenance is not free. The argument is about **where**
+maintenance sits and **how fast** local change can happen, not about zero cost.
 
-The ITC results answer a different question: “Is the in-house system scientifically
-credible?”
+### 5. Optional, reversible optimisation
+
+The GA is an optional post-optimiser, not a replacement for the Default algorithm. The
+institution can enable it per faculty or season and fall back to Default. That is a
+lower-risk path than a platform migration and gives the faculty a way to evaluate the
+system incrementally.
+
+This matters for a platform decision: the comparison is not only “which system is
+better?” but “which change can be introduced with bounded risk?”
+
+### 6. Performance establishes credibility
+
+The ITC results answer: “Is the in-house system scientifically credible?”
 
 They show:
 
@@ -125,87 +187,96 @@ They show:
 They do **not** show:
 
 - that AcaTime is better than UniTime;
-- that the budgets or hardware are comparable;
+- that the budgets are equal;
+- that the hardware is equal;
 - that AcaTime would win on a production instance.
 
 UniTime’s published ITC 2019 results are stronger: 5,817/6,644 on `tg-fal17` and
-16,140/20,418 on `tg-spr18`, with a 2-hour budget and different hardware. Say this
-plainly. The correct claim is: “AcaTime is credible and within the finalist range at a
-shorter budget, not superior.”
+16,140/20,418 on `tg-spr18`, with a 2-hour budget and different hardware. Paper A should
+say that plainly. The correct claim is: “AcaTime is credible and within the finalist range
+at a shorter budget, not superior.”
 
-This matters because it prevents a reviewer from treating the build decision as an
-unsupported performance claim.
+For the build-versus-adopt decision, this rules out the “home-built system is a toy”
+objection. It does not establish platform superiority.
+
+### 7. The scientific contribution is the co-design
+
+The paper is not “we built a better timetabling platform.” It is a design-science study
+of how to combine:
+
+- a local data and rule model;
+- an optional GA;
+- exact cheap delta evaluation for arbitrary rule scripts;
+- copy-on-write state and clone-consistent search.
+
+That engineering contribution would not be tested by adopting UniTime; it would become a
+different integration study. The ITC results show that the resulting system is not a toy;
+the faculty-scale validation shows that it improves the faculty’s Default schedules.
 
 ## Options considered
 
-Frame the decision as a design-space choice, not a binary “AcaTime vs UniTime”:
-
 1. **Keep Default only.** Lowest risk, but no post-optimisation and no answer to the
    research question.
-2. **Replace AcaTime with UniTime.** Strong comprehensive system and benchmark results,
-   but a system migration, new XML data pipeline, local rule mapping, parallel operation,
-   training and external customisation dependency.
-3. **Use UniTime as an external solver.** Would require transforming the AcaTime season
-   and rules to UniTime on every run, then transforming the solution back; the local
-   scripts would not be the objective. The ITC bridge already demonstrates the cost of a
+2. **Replace AcaTime with UniTime.** Strong comprehensive platform, but a migration: XML
+   ETL, local rule mapping, parallel operation, training and external customisation
+   dependency.
+3. **Use UniTime as an external solver.** Requires transforming the AcaTime season and
+   rules to UniTime on every run, then transforming the solution back. The local scripts
+   would not be the objective; the ITC bridge already demonstrates the cost of a
    semantically faithful mapping.
 4. **Embed a generic GA library.** The GA loop is not the hard part; exact evaluation of
    user-defined rules and clone-consistent state are. A library would still need the same
    domain model, evaluator, integration and validation.
-5. **Extend AcaTime with an optional GA.** Preserves the installed model and workflow,
-   keeps Default as a fallback, and allows the institution to keep rule evolution in
-   scripts/templates.
+5. **AcaTime + optional GA.** Native data/rules/workflow, in-house ownership, Default
+   fallback, and a bounded deployment path.
 
-The paper chooses option 5 because it is the only option that improves the existing
-system without changing the object of study.
+The paper chooses option 5 for this requirement profile.
 
-## Reviewer questions and answers
+## Why not simply adapt UniTime?
 
-**“Why did you not just use UniTime?”**
-Because the paper is not a greenfield solver selection. AcaTime is the installed system,
-and the requirements that matter here are the Triton curriculum-plan intake, local rule
-evolution, the manual editor and in-house control. UniTime is a strong alternative, but
-adopting it would be a system migration, not a drop-in replacement.
+There are two forms of adaptation:
 
-**“Why did you not migrate before building the GA?”**
-AcaTime predates the GA study. The GA is a later optimisation layer, and the paper studies
-that layer. A migration would have been a separate project with a different research
-question. More importantly, the migration cost would recur: plans and rules change every
-semester, so the ETL, model mapping and Java customisation would be ongoing, not one-off.
-This is not a sunk-cost argument.
+- **External adapter:** transform the faculty season and rules into UniTime, solve, and
+  transform back. That means maintaining two models and a semantic mapping on every run;
+  the local scripts are not the objective UniTime optimises.
+- **Fork/extension:** implement local semantics as Java constraints and maintain a
+  build/deploy path. This is technically possible, but it turns the institution into a
+  maintainer of a Java extension layer and depends on commercial services or internal
+  Java capacity for nontrivial changes.
 
-**“Isn’t in-house maintenance also expensive?”**
-Yes. We do not claim zero maintenance. The argument is about **where** maintenance sits
-and **how quickly** local change can be made. AcaTime’s rules are scripts/templates, so
-ordinary rule changes do not require a solver rebuild. A UniTime adoption would move new
-semantics into Java classes, build/deploy cycles and possibly commercial services. The
-paper should acknowledge both maintenance burdens and argue about the required change
-latency and ownership.
+Neither is a drop-in replacement. Both change the maintenance and ownership model.
 
-**“Doesn’t UniTime support rules and curriculum timetabling?”**
-Yes. UniTime has a broad constraint catalogue and supports curriculum-based timetabling.
-The issue is not missing standard functionality. It is the cost of expressing genuinely
-local semantics: existing distribution types can be configured, but new semantics require
-Java extensions. We should state this precisely instead of claiming UniTime “cannot” do
-it.
+## Why not use a generic GA library?
 
-**“Isn’t UniTime better on ITC 2019?”**
-Yes. Its published results are stronger. We use ITC to show that AcaTime is scientifically
-credible and within the finalist range at a shorter budget, not to claim superiority. The
-budgets and hardware differ, so a direct ranking would be misleading.
+The hard part of this system is not the genetic loop. It is:
 
-**“Why is there no production head-to-head?”**
-Because that would require porting the faculty instance, Triton plans and local rules into
-UniTime under an identical budget and workflow. That is a separate migration study. We
-state it as a limitation and future work rather than inferring production superiority from
-ITC.
+- evaluating arbitrary user rule scripts exactly;
+- decomposing rule values into cell contributions;
+- verifying the decomposition at runtime with fallback;
+- cloning state consistently across candidate moves;
+- keeping the search within a 60 s budget.
+
+A generic GA library would still require all of that domain-specific engineering. The GA
+operators are not the differentiator; the evaluation and state-management layer is.
+
+## What performance does and does not prove
+
+| The ITC results show | The ITC results do not show |
+|---|---|
+| the transformation and scorer are correct | that AcaTime is better than UniTime |
+| the GA generalises beyond the faculty data | that budgets or hardware are comparable |
+| the system is within the finalist range | that it would win on a production instance |
+| the in-house system is not a toy | that the platform choice is settled by performance |
+
+Use performance as a credibility threshold. Do not use it as the reason to choose
+AcaTime.
 
 ## When UniTime would be the better choice
 
-A credible argument must say when the alternative wins. UniTime is preferable when:
+UniTime is preferable when:
 
-- the institution needs comprehensive student sectioning, examination timetabling and
-  event management in one platform;
+- the institution needs comprehensive student sectioning, examinations and event
+  management in one platform;
 - the local rule set is stable or close to UniTime’s catalogue;
 - the institution has a Java team or a budget for commercial customisation and support;
 - benchmark-optimal solver quality matters more than local rule-change latency;
@@ -213,78 +284,128 @@ A credible argument must say when the alternative wins. UniTime is preferable wh
 
 AcaTime is preferable when:
 
-- the Triton Excel/ZIP curriculum plans and local rules are the source of truth;
+- Triton Excel/ZIP plans and local rules are the source of truth;
 - rules change frequently and domain experts need to edit them;
-- the manual schedule editor and local workflow must remain intact;
+- the manual editor and local workflow must remain intact;
 - the institution wants an incremental, reversible optimisation layer;
 - the team can own the code and the roadmap.
 
 This is a context-dependent engineering decision, not a claim that one system is
 universally better.
 
-## Decision table for the paper
+## Reviewer questions and answers
 
-| Requirement | Why it matters | AcaTime + GA | UniTime adoption |
-|---|---|---|---|
-| Triton Excel/ZIP intake | source of truth for each season | native importer | XML ETL + ongoing sync |
-| Local rule evolution | rules change by faculty/season | C# scripts and templates, no solver rebuild | catalogue + Java for new semantics |
-| Manual schedule workflow | schedulers edit and validate results | integrated AcaTime workflow | replace/integrate with UniTime workflow |
-| Adoption risk | a live timetable must keep running | optional post-optimiser, Default fallback | system migration + parallel run |
-| Ownership | who can change the system? | in-house team | Apache 2.0 + commercial services |
-| Change latency | how fast can a local rule change? | script/template edit | Java build/deploy or paid service |
+**“Why not just use UniTime?”**
+Because the requirements are not only solver quality. For this faculty, the binding
+requirements are Triton data intake, local rule evolution, the manual editor and in-house
+control. UniTime is stronger on comprehensive scheduling and benchmark quality, but
+adopting it would be a migration with recurring ETL and Java customisation costs.
 
-The table is a qualitative design assessment. It is not a measured total-cost comparison,
-and it does not claim AcaTime is a better solver.
+**“Why was AcaTime built rather than UniTime adopted in the first place?”**
+We do not use the original history as evidence, and the paper does not rely on sunk cost.
+The design is justified ex ante by the requirement profile: local data intake, rule
+scripts/templates, manual workflow and in-house ownership. AcaTime is the artifact under
+evaluation; the paper asks whether this design is a credible alternative, not whether a
+past decision can be defended.
+
+**“But UniTime is free and open source, isn’t it?”**
+Yes, UniTime 4.x is Apache 2.0; licensing is not the issue. The costs are integration,
+data mapping, training, customisation and support. The vendor offers free e-mail support
+and commercial services; nontrivial changes are paid or internal Java work.
+
+**“Doesn’t UniTime support curriculum timetabling?”**
+Yes. We should not claim otherwise. The issue is the fit between our Triton
+curriculum-plan/weekly-series model and UniTime’s XML model, not missing curriculum
+support.
+
+**“Aren’t you just defending a home-built system?”**
+No. The paper is a forward-looking design evaluation against a strong alternative. We
+state where UniTime wins — comprehensive scheduling, maturity, benchmark quality — and
+where AcaTime+GA fits this faculty’s requirements better.
+
+**“Isn’t in-house maintenance expensive?”**
+Yes. We do not claim zero maintenance. The argument is about change latency and ownership:
+script/template rule changes versus Java extensions and commercial services.
+
+**“Isn’t UniTime better on ITC 2019?”**
+Yes. We use ITC as external credibility, not as a claim of superiority. The budgets and
+hardware differ.
+
+**“Why no production head-to-head?”**
+A production comparison would require porting the faculty instance, Triton plans and local
+rules into UniTime under an identical budget and workflow. That is a separate migration
+study; we state it as a limitation and future work.
 
 ## Proposed Paper A subsection
 
-### 1.2. Why extend AcaTime rather than adopt an existing solver
+### 1.2. Why AcaTime + GA rather than adopting UniTime
 
-**Paragraph 1 — the installed system.**
-AcaTime is already the production timetabling system for the faculty. The choice in this
-paper is not between two solvers on a blank page; it is between an optional
-post-optimiser inside the existing system and a migration to another comprehensive
-timetabling platform. UniTime is the most relevant open-source comparator: it is mature,
-supports curriculum-based timetabling, student scheduling, examinations and events, and
-has strong published ITC 2019 results.
+**Paragraph 1 — a forward-looking design choice.**
+This paper evaluates a design choice for the faculty: a locally owned, script-extensible
+timetabling system with an optional GA, or a migration to a comprehensive platform such
+as UniTime. The comparison is requirements-driven. UniTime is a mature Apache 2.0 system
+with curriculum timetabling, student scheduling, examinations and strong ITC 2019 results;
+the question is whether its adoption costs fit this faculty’s workflow.
 
-**Paragraph 2 — migration is recurring.**
-AcaTime imports the faculty’s Triton Excel/ZIP curriculum plans and teacher workload
+**Paragraph 2 — data fit.**
+AcaTime consumes the faculty’s Triton Excel/ZIP curriculum plans and teacher workload
 files. UniTime’s documented import path is XML. Adoption would require an ETL layer,
 model mapping, validation, parallel operation and ongoing synchronisation as plans and
-rules change. The cost is not a one-time conversion; it is a second data pipeline that
-must be maintained every semester.
+rules change. The migration cost is recurring, not one-time.
 
 **Paragraph 3 — rule evolution.**
-AcaTime’s soft rules are per-season C# scripts compiled at runtime, supported by a
-script wizard and templates and used alongside the manual schedule editor. UniTime
-provides a rich constraint catalogue, and existing distribution types can be configured
-and registered. However, genuinely new local semantics are Java constraint classes and
+AcaTime’s soft rules are per-season C# scripts compiled at runtime, supported by a script
+wizard and templates and used alongside the manual schedule editor. UniTime provides a
+broad constraint catalogue, and existing distribution types can be configured and
+registered. However, genuinely new local semantics are Java constraint classes and
 require a build/deploy cycle, while the vendor’s nontrivial customisation, training and
-support services are commercial. The relevant difference is not whether UniTime can
-express a rule, but who can change it, how quickly, and at what maintenance cost.
+support services are commercial. The relevant difference is who can change a rule, how
+quickly, and at what maintenance cost.
 
-**Paragraph 4 — why not migrate initially.**
-AcaTime predates the GA study. It was developed as the faculty’s local case-study system,
-and the GA is a later optimisation layer. A migration would have been a separate project
-with a different research question and no evidence about AcaTime’s GA, delta evaluation or
-production behaviour. This is not a sunk-cost argument: because local plans and rules
-change continuously, the migration cost would also recur.
+**Paragraph 4 — ownership and risk.**
+Licensing is not the differentiator: UniTime 4.x is Apache 2.0 and support is available.
+The difference is ownership. AcaTime is maintained in-house by the team that understands
+the local data and rules; UniTime moves customisation into Java extensions or commercial
+services. In-house maintenance is not free, but it gives the faculty direct control over
+the roadmap and rule-change latency. The GA is an optional post-optimiser, not a platform
+replacement: its engineering contribution is exact delta evaluation of the same local
+rules, with Default as the fallback.
 
-**Paragraph 5 — performance and non-claims.**
-The ITC 2019 results establish that the in-house system is scientifically credible:
+**Paragraph 5 — scientific credibility.**
+The ITC 2019 results show that the in-house system is scientifically credible:
 `tg-fal17` reaches 6,889 chained and 6,919/6,930 independent at 600 s, and `tg-spr18`
 reaches 22,180. These are within the finalist range at a shorter budget than UniTime’s
 published 2-hour runs. They do not establish superiority: UniTime’s published results are
 stronger, and the budgets and hardware differ. We use ITC as an external check, not as a
 claim that AcaTime beats UniTime.
 
-**Paragraph 6 — conditions.**
+**Paragraph 6 — scope and conditions.**
 UniTime would be preferable if the institution needed a comprehensive student-sectioning
 and examination platform, had a Java team or a commercial customisation budget, and
-prioritised benchmark-optimal solver quality over local rule-change latency. AcaTime is
-preferable here because the Triton plans, local rules, manual editor and in-house control
-are the binding requirements.
+prioritised benchmark-optimal solver quality over local rule-change latency. AcaTime + GA
+is preferable here because the Triton plans, local rules, manual editor and in-house
+control are the binding requirements.
+
+## Language rules for the paper
+
+Use:
+
+- “AcaTime is the system under evaluation” or “the AcaTime design”.
+- “faculty-scale case study” / “deployment-oriented evaluation” unless actual deployment
+  is verified.
+- “UniTime 4.x is Apache 2.0; licensing is not the differentiator.”
+- “new local constraint semantics require Java extensions.”
+- “AcaTime is within the finalist range at a shorter budget, not superior.”
+
+Avoid:
+
+- “AcaTime is already deployed / is the production system of record.”
+- “UniTime has licensing issues.”
+- “UniTime has no support.”
+- “UniTime cannot do curriculum timetabling.”
+- “Every rule change requires rewriting UniTime.”
+- “AcaTime is better than UniTime.”
+- “Performance justifies the build decision.”
 
 ## What this means for the submitted ITI(s) paper
 

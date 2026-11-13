@@ -7,25 +7,25 @@
 
 ## Bottom line
 
-Paper A is viable as a design-science case study of a production timetabling system.
-The core production evidence is now frozen and public, and the manuscript can be
+Paper A is viable as a design-science case study of a faculty-scale timetabling system.
+The core 17-run validation evidence is now frozen and public, and the manuscript can be
 expanded from the TAAPSD paper without inventing new claims.
 
 The main remaining gap is not more headline results. It is a **formal experimental
 protocol**: fixed hardware, repeated configurations, engineering ablations with
-statistical summaries, and careful separation between production measurements and
+statistical summaries, and careful separation between faculty-scale measurements and
 controlled experiments.
 
 **Build-versus-adopt evidence:** [`PAPER-A-BUILD-VS-ADOPT.md`](PAPER-A-BUILD-VS-ADOPT.md)
-records the verified UniTime facts and the stronger argument: AcaTime is the installed
-system, local rule evolution is a recurring capability, and migration would move rule
-changes into Java/release cycles and commercial services. Licensing and support are
-**not** valid objections: UniTime 4.x is Apache 2.0 and free/commercial support exists.
-Performance is treated as scientific credibility, not superiority.
+records the verified UniTime facts and the stronger forward-looking argument: AcaTime+GA
+is evaluated against UniTime on data fit, rule-change latency, workflow, ownership and
+risk, not on sunk cost or prior deployment. Licensing and support are **not** valid
+objections: UniTime 4.x is Apache 2.0 and free/commercial support exists. Performance is
+treated as scientific credibility, not superiority.
 
 ## Current evidence
 
-### Production case study
+### Faculty-scale case study
 
 - Dataset: 830 student groups, 7,485 lesson slots, one faculty-scale season.
 - Campaign: August–September 2026; 183 tuning runs; **17 final validation runs**
@@ -100,6 +100,9 @@ they are rerun.
   and journal-style structuring.
 - Metadata: UDC, ORCID, co-authors, CRediT, acknowledgments, funding and final
   repository links remain open.
+- Terminology: the working title and abstract currently say “production evaluation”.
+  If AcaTime is not yet deployed, use “faculty-scale evaluation” or
+  “deployment-oriented evaluation” and avoid claiming an installed production system.
 
 ## Claim ledger for Paper A
 
