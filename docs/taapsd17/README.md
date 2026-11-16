@@ -36,3 +36,17 @@ If you add/remove sections or change the table shape, the parser may need a smal
 - `paper.pdf` — 2-page preview
 - Validation evidence: `https://doi.org/10.5281/zenodo.24199144`
 - `build_paper.py` — Markdown → DOCX generator
+
+## Final check — 2026-11-16
+
+- exactly **2 pages**
+- A4, 2.5 cm margins, Times New Roman 11 pt, single spacing, 1 cm indent
+- English abstract: **9 rendered lines**
+- **5 references**
+- DOI line present: `10.5281/zenodo.24199144`
+- title, author, affiliation, address, phone and e-mail present
+- page 1 ends at 766.5 pt; page 2 at 740.9 pt
+- `abstract.md` is synced to the current paper abstract
+
+Submission: attach `paper.docx` (and optionally `paper.pdf`) and send the application
+fields from `APPLICATION.md` to `taapsd_mail@ukma.edu.ua` before **17 November 2026**.

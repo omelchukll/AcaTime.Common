@@ -41,16 +41,34 @@ TAAPSD 2026 submission — Daniil Miroshnykov — AcaTime GA
 
 > Dear Organizing Committee,
 >
-> Please find attached my paper and participation application for TAAPSD 2026.
+> Please find attached my paper for TAAPSD 2026: `paper.docx`. The participation application is below.
 >
-> **Title:** ACATIME HYBRID GENETIC ALGORITHM FOR UNIVERSITY COURSE TIMETABLING  
-> **Author:** Daniil Miroshnykov, PhD student  
-> **Organisation:** Taras Shevchenko National University of Kyiv, Faculty of Computer Science and Cybernetics  
-> **Track:** Computer Science — Algorithmic solutions  
-> **Phone:** +380956234060  
+> **Scientific topic:** ACATIME HYBRID GENETIC ALGORITHM FOR UNIVERSITY COURSE TIMETABLING
+>
+> **Author:** Daniil Miroshnykov
+> **Academic title:** none
+> **Scientific degree:** none (PhD student)
+> **Position:** PhD student
+> **Organisation:** Taras Shevchenko National University of Kyiv, Faculty of Computer Science and Cybernetics, Department of Theory and Technology of Programming
+> **Mailing address:** 4d Akademika Hlushkova Ave., Kyiv 03022, Ukraine
+> **Telephone:** +380956234060
 > **E-mail:** daniilmiroshnykov@knu.ua
+> **Track:** I. Computer Science — Algorithmic solutions
 >
-> The paper is two pages and follows the conference formatting requirements.
+> The paper is exactly two pages and follows the conference formatting requirements.
 >
-> Best regards,  
+> Best regards,
 > Daniil Miroshnykov
+
+## Attachments
+
+- `paper.docx` — required submission file.
+- `paper.pdf` — optional preview; include it for convenience.
+
+## Final check before sending
+
+- [ ] Attach `docs/taapsd17/paper.docx`
+- [ ] Optionally attach `docs/taapsd17/paper.pdf`
+- [ ] Copy the complete application fields above into the e-mail
+- [ ] Send to `taapsd_mail@ukma.edu.ua`
+- [ ] Deadline: **17 November 2026**

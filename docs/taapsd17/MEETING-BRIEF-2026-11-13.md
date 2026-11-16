@@ -35,7 +35,7 @@ Verified:
 - English abstract: **9 rendered lines**
 - **5 references** (limit: 5)
 - table fits on page 2
-- page 1 ends at 766.5 pt; page 2 at 728.4 pt
+- page 1 ends at 766.5 pt; page 2 at 740.9 pt
 
 ## Paper in one paragraph
 
