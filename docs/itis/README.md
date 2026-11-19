@@ -2,11 +2,14 @@
 
 Target: **XIII International Satellite Conference “Information Technology and Implementation” (IT&I(s)-2026)**, 20 November 2026, Kyiv.
 
-> **Status update — 18 November 2026:** no acceptance notification and no published
+> **Status update — 19 November 2026:** a draft IT&Is satellite proceedings TOC was
+> posted in the Facebook group; it does **not** list the AcaTime paper. The post invites
+> corrections to `iti.fit@knu.ua` before the program is published. See
+> [`FOLLOW-UP-2026-11-18.md`](FOLLOW-UP-2026-11-18.md) for the short correction message.
+>
+> **Previous update — 18 November:** no acceptance notification and no published
 > IT&I(s) program yet (the site says “Will be soon…”). The main IT&I conference is
-> 19–20 November; the satellite is 20 November only. See
-> [`FOLLOW-UP-2026-11-18.md`](FOLLOW-UP-2026-11-18.md) for the follow-up message and
-> contact details.
+> 19–20 November; the satellite is 20 November only.
 
 ## Status
 
