@@ -1378,6 +1378,111 @@ namespace AcaTime.Algorithm.Genetic.Services
                     DataType = AlgorithmParameterType.Boolean,
                     DefaultValue = "false",
                     IsRequired = false
+                },
+                // ── Dataset collection for learned decision / world models ──
+                new AlgorithmParameterDTO
+                {
+                    Name = "SnapshotEnabled",
+                    Description = "Збір снапшотів стану для навчання decision/world-моделей (off за замовчуванням)",
+                    DataType = AlgorithmParameterType.Boolean,
+                    DefaultValue = "false",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "SnapshotDirectory",
+                    Description = "Каталог для instance/snapshot/decisions/transitions файлів",
+                    DataType = AlgorithmParameterType.String,
+                    DefaultValue = "",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "SnapshotRunId",
+                    Description = "Ідентифікатор рану в іменах файлів (порожньо = згенерувати)",
+                    DataType = AlgorithmParameterType.String,
+                    DefaultValue = "",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "SnapshotEveryNIterations",
+                    Description = "Кожні N ітерацій перевіряти, чи варто знімати снапшот",
+                    DataType = AlgorithmParameterType.Integer,
+                    DefaultValue = "10",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "SnapshotMinStagnation",
+                    Description = "Мінімальна стагнація (ітерацій без покращення) для снапшота",
+                    DataType = AlgorithmParameterType.Integer,
+                    DefaultValue = "5",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "SnapshotMaxStates",
+                    Description = "Максимум снапшотів на ран (0 = без ліміту)",
+                    DataType = AlgorithmParameterType.Integer,
+                    DefaultValue = "20",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "CounterfactualEnabled",
+                    Description = "Запускати counterfactual-форки операторів для кожного снапшота",
+                    DataType = AlgorithmParameterType.Boolean,
+                    DefaultValue = "false",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "CounterfactualSource",
+                    Description = "Яку лінію пулу знімати: best (типово), worst, random, all",
+                    DataType = AlgorithmParameterType.String,
+                    DefaultValue = "best",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "CounterfactualOps",
+                    Description = "Список операторів через кому; порожньо = авто (ITC: 9,10,11; series: 1,3,2,5,6,8)",
+                    DataType = AlgorithmParameterType.String,
+                    DefaultValue = "",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "CounterfactualRepeats",
+                    Description = "Повторів на оператор для усереднення стохастичного результату",
+                    DataType = AlgorithmParameterType.Integer,
+                    DefaultValue = "1",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "CounterfactualHorizon",
+                    Description = "Кроків легкого повторного спуску після оператора (0 = лише безпосередній gain)",
+                    DataType = AlgorithmParameterType.Integer,
+                    DefaultValue = "0",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "CounterfactualMaxMilliseconds",
+                    Description = "Сумарний бюджет часу на counterfactual-форки за ран, мс",
+                    DataType = AlgorithmParameterType.Integer,
+                    DefaultValue = "60000",
+                    IsRequired = false
+                },
+                new AlgorithmParameterDTO
+                {
+                    Name = "RandomSeed",
+                    Description = "Базовий seed для counterfactual-форків (0 = фіксований внутрішній)",
+                    DataType = AlgorithmParameterType.Integer,
+                    DefaultValue = "0",
+                    IsRequired = false
                 }
             };
         }

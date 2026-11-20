@@ -1,0 +1,9 @@
+# PyTorch / MPS training stack (Phase 1–2 prototypes on Apple Silicon)
+# Pin the tested version for reproducible paper runs. 2.15.0 has the MPS
+# SDPA-dropout limitation described in README.md; the workaround is dropout=0.0
+# or a custom attention path.
+torch==2.15.0
+transformers>=4.45
+peft>=0.12
+accelerate>=0.34
+safetensors>=0.4

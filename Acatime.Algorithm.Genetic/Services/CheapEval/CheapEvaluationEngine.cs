@@ -424,6 +424,34 @@ public class CheapEvaluationEngine
     /// (generic: через Families/Cells рушія, без знань про конкретні правила).
     /// </summary>
     internal List<List<ScheduleSlotDTO>> GetHotspots(int maxCells)
+        => GetHotspotDetails(maxCells).Select(x => x.Slots).ToList();
+
+    /// <summary>
+    /// Те саме, що <see cref="GetHotspots"/>, але з вагою клітинки
+    /// |значення - baseline|. Вага потрібна датасету для decision/world-
+    /// моделей; існуючий hotspot-оператор продовжує користуватись
+    /// GetHotspots і не змінює поведінки.
+    /// </summary>
+    internal List<(double Weight, List<ScheduleSlotDTO> Slots)> GetHotspotDetails(int maxCells)
+        => GetRuleHotspotDetails(maxCells)
+            .Select(x => (x.Weight, x.Slots))
+            .ToList();
+
+    /// <summary>
+    /// Rule-aware hotspot details for the decision/world-model datasets.
+    /// Unlike <see cref="GetHotspotDetails"/>, this keeps the rule id/name and
+    /// the cell's value/baseline so the state card can describe *which* rule
+    /// is violated and by how much.
+    /// </summary>
+    internal List<(
+        long RuleId,
+        string RuleName,
+        double Weight,
+        int Value,
+        int Baseline,
+        long Unit,
+        DateTime Date,
+        List<ScheduleSlotDTO> Slots)> GetRuleHotspotDetails(int maxCells)
     {
         var hot = new List<(double weight, RuleDeltaState rule, long unit, DateTime date)>();
         foreach (var rule in _rules)
@@ -442,9 +470,17 @@ public class CheapEvaluationEngine
 
         hot.Sort((a, b) => b.weight.CompareTo(a.weight));
 
-        var result = new List<List<ScheduleSlotDTO>>();
+        var result = new List<(
+            long RuleId,
+            string RuleName,
+            double Weight,
+            int Value,
+            int Baseline,
+            long Unit,
+            DateTime Date,
+            List<ScheduleSlotDTO> Slots)>();
         var seen = new HashSet<(long gsId, DateTime date)>();
-        foreach (var (_, rule, unit, date) in hot)
+        foreach (var (weight, rule, unit, date) in hot)
         {
             if (result.Count >= maxCells)
                 break;
@@ -463,8 +499,14 @@ public class CheapEvaluationEngine
                 }
             }
 
-            if (fresh && slots.Count > 0)
-                result.Add(slots);
+            if (!fresh || slots.Count == 0)
+                continue;
+
+            var value = rule.Cells.TryGetValue((unit, date), out var cell)
+                ? cell
+                : 0;
+            rule.Baselines.TryGetValue(unit, out var baseline);
+            result.Add((rule.RuleId, rule.Name, weight, value, baseline, unit, date, slots));
         }
 
         return result;

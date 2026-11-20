@@ -1,0 +1,68 @@
+# Scientific Synthesis & Next-Generation Breakthrough Roadmap for Jev-JEPA
+
+Date: 2026-11-20  
+Scope: Synthesis of validated publishable findings across L1–L3 & Run-Level Jev-JEPA experiments, diagnosis of the four structural bottlenecks, and the four-step breakthrough implementation plan.
+
+---
+
+## Part 1: What Is Already Scientifically Publishable (Validated Findings)
+
+Across all controlled experiments at fixed wall-clock with exact solver verification, three core scientific contributions have already been established:
+
+### 1. The Oracle-Capture Law & Winner's Curse in Runtime Meta-Control
+In Learning-to-Optimize (L2O) and Neural Combinatorial Optimization (NCO), runtime operator selection is typically benchmarked against weak, non-adaptive baselines or at fixed iteration counts. When tested at **fixed wall-clock on top of a competition-grade adaptive solver (`itc4`)**, the realized gain decomposes as:
+
+$$\text{Realized Gain} = \underbrace{(\text{Action Oracle} - \text{Best Fixed})}_{\text{State-Conditional Meta-Gap}} \times \text{Capture Rate} - \text{Inference/Fork Overhead}$$
+
+Across **125 config-oracle runs**, **198 portfolio-gate states**, **200 shared-schema L3 states**, and **316 trajectory-fork checkpoints**, we proved that short in-run stochastic forks on top of an adaptive ILS exhibit an apparent per-checkpoint oracle (+1.4% to +1.7%) that is dominated by **rollout seed variance (Winner's Curse)** rather than state-conditional operator advantage. Consequently, three distinct model families (HGB, MLP value/listwise, and JEPA-value) yield $\le 0$ capture rate when predicting pre-action labels from aggregate state cards.
+
+### 2. The Hierarchy Law of Learned Meta-Control (Where Learning Wins)
+1. **Instance & Regime Level (L1 — High Leverage, High Identifiability):**
+   - **AcaTime Config Portfolio (`itc4` vs `series-default`):** **+11.12% mean** ($p < 0.0001$, 95% CI $[+7.6\%, +14.7\%]$, 12/12 paired seed wins) on production instance 1 (830 groups), and **+66.4% mean** ($p = 0.002$, 95% CI $[+30\%, +103\%]$, 11/12 wins) on production instance 2 (`api-scheduledata-s3.json`, 992 groups).
+   - **ITC2019 Zero-Budget Structural Regime Selector (`train_instance_selector.py`):** Predicting room-aware time search vs. plain regime from demand-to-capacity ratio (`students_per_cap > 5`) achieves **5/5 in-sample and 4/5 LOO accuracy**, flipping `tg-fal17` from infeasible to **6,828 feasible** at 300s full power (3/5 feasible vs 2/5 baseline, zero loss elsewhere).
+2. **Run-Trajectory Level (JEPA Prefix World Model — Validated Ranker):**
+   - **Temporal Mini-JEPA (`train_world_model.py`, `WorldModel.cs`):** Matching prefix latents to EMA-encoded future trajectory segments predicts final 60s run scores from early prefixes with **Spearman +0.60 at $t=5\text{s}$, +0.73 at $t=10\text{s}$, and +0.83 at $t=20\text{s}$** (vs. naive `best@t` at +0.22, +0.36, +0.64), and **+0.80 vs +0.41** at $t=20\text{s}$ on 32 full-power 300s runs.
+3. **Micro-Neighborhood Level (Structured Changed-Token JEPA — 5.1× Sample Efficiency):**
+   - **Changed-Token Target (`train_jepa_proposal.py --jepa-target changed`):** Predicting post-state latents of *moved classes only* outperforms pooled JEPA and heuristic strategy baselines on top-1 (0.684) and regret (199.8).
+   - In online LNS (`TRAIN-JEPA-RESULTS.md` §Fixed wall-clock), the value shortlist reaches the same plateau (`17,444` vs `17,449`) in **5,211 iterations instead of 26,789 iterations — a 5.1× reduction in solver evaluations**, isolating the remaining wall-clock bottleneck strictly to per-step neural inference cost.
+
+---
+
+## Part 2: Diagnosis of the Four Structural Traps
+
+1. **The Python Per-Step Inference Tax (Trap 1):** A 5.1× iteration-efficiency gain in LNS turns into a 1.0× wall-clock tie if a 4-layer Transformer re-encodes all $N=676$ tokens on every step.
+2. **The Full-Restart Sunk-Cost Trap (Trap 2):** Even with Spearman +0.73 at $t=10\text{s}$, aborting a 60s single-machine run at $t=10\text{s}$ and restarting from `base_score` at $t=0$ loses 17% of wall-clock budget on a concave anytime curve and discards the evolved population.
+3. **Pre-Action Aleatoric Noise vs. Post-Perturbation Determinism (Trap 3):** Predicting whether `"ejection_chain"` or `"perturb"` will recover *before* running the perturbation fails because the perturbation itself is stochastic. Evaluating the *actual landing state* $x'$ *after* a 10ms perturbation (before spending 2,000ms on recovery re-descent) removes the operator's internal randomness.
+4. **Aggregate State Cards vs. 1-Hop/2-Hop Swapability Topology (Trap 4):** Mean/max pooling of series heat and domain sizes erases whether a blocked hotspot series has 0-blocker free slots ($D_0$), 1-blocker movable slots ($D_1$, where ejection chains succeed), or $\ge 2$-blocker coupled cycles ($D_{\ge 2}$, requiring exact sub-neighborhood search).
+
+---
+
+## Part 3: Four-Step Breakthrough Implementation Roadmap
+
+### Step 1 (Breakthrough 4): Causal 1-Hop / 2-Hop Conflict-Chain Topology Features ($D_0, D_1, D_{\ge 2}$)
+- **Goal:** Give Jev and JEPA the causal local swapability graph around hotspot series in C#.
+- **Mechanism:** For top hotspot/violating series $s$, use C# slot occupancy tables to compute:
+  - $D_0(s)$: count of valid alternative slots with 0 hard blockers and net improvement.
+  - $D_1(s)$: count of valid alternative slots blocked by **exactly 1** series $s'$ where $s'$ has alternative valid slots (2-hop augmenting path existence for `ejection_chain`).
+  - $D_{\ge 2}(s)$: fraction of alternative slots blocked by $\ge 2$ series (requiring `exact_sub` / multi-series ruin).
+  - Export these in `SnapshotWriter` / `StrategicStateCard` / `CandidateRunner` and verify identifiability gain on action selection.
+
+### Step 2 (Breakthrough 1): Post-Perturbation Latent Lookahead Critic (Fast Perturb $\to$ JEPA Score $\to$ Single Recovery)
+- **Goal:** Replace blind pre-action selection + expensive 2,000ms multi-fork rollouts with a fast **Post-Perturbation Latent Recovery Critic** in C#.
+- **Mechanism:**
+  - At stagnation checkpoints, generate $K=4\text{–}6$ fast candidate perturbations/repairs $x'_1, \dots, x'_K$ (10–25ms each, **0ms recovery rollout**).
+  - Extract the exact structural transition features $\phi(x, x'_k)$ (immediate delta, broken/resolved rule deltas, moved series $D_0/D_1$ flexibility delta, changed series count).
+  - Score $\hat{V}_{\text{recovery}}(x, x'_k)$ in $<0.2\text{ms}$ in C# using an exported JEPA recovery critic.
+  - Run the expensive re-descent / adoption **only** on the winning $x'^*$ if it clears the gate threshold.
+
+### Step 3 (Breakthrough 3): In-Solver Multi-Lineage Micro-Probe & JEPA-Guided Island / HGT Allocation
+- **Goal:** Convert `WorldModel.cs`'s +0.73 / +0.80 Spearman trajectory ranking skill into a **single-machine wall-clock gain** without the sunk-cost penalty of full restarts from $t=0$.
+- **Mechanism:**
+  - **Mode A (Successive Halving Micro-Probe):** Instead of running 1 lineage for 10s and throwing it away, run $M=3\text{–}4$ short independent micro-probes during the steep initial climb (or evaluate parallel islands/lineages inside `GeneticScheduleAlgorithmUnit`), score each prefix with `WorldModel.PredictFinal`, and allocate the remaining budget to the highest-potential lineage.
+  - **Mode B (JEPA-Guided HGT / Elite Basin Transplant):** When `WorldModel.PredictFinal` flags a trajectory collapse mid-run, do not reset to `base_score`; inject Horizontal Gene Transfer (HGT) / structured crossover from a diverse elite individual + targeted basin kick, preserving accumulated schedule structure.
+
+### Step 4 (Breakthrough 2): Amortized / Incremental C# Changed-Token JEPA for LNS Ruin Proposal
+- **Goal:** Reclaim the **5.1× LNS iteration-efficiency win** (`5,211` vs `26,789` iterations in `TRAIN-JEPA-RESULTS.md`) without the Python per-step Transformer inference tax.
+- **Mechanism:**
+  - Export a compact changed-token / candidate-set JEPA encoder + bilinear/MLP value head to C# JSON weights (extending the `WorldModel.cs` pattern).
+  - Compute per-series latent embeddings **once per stagnation epoch** (or update incrementally only for changed series $\|\Delta x\|_0 \ll N$), and score $K=16\text{–}32$ candidate destroy sets in $<0.1\text{ms}$ via vector pooling + value head in C#.

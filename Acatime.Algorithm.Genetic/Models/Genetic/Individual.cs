@@ -121,11 +121,48 @@ public class Individual
         UserFunctions = userFunctions;
         Parameters = parameters;
     }
+
+    /// <summary>
+    /// Hotspot-клітинки з вагами |значення - baseline|. Порожній список,
+    /// якщо cheap-eval ще не ініціалізований. Використовується датасетом;
+    /// сам hotspot-оператор далі кличе CheapEvaluationEngine.GetHotspots.
+    /// </summary>
+    internal List<(double Weight, List<ScheduleSlotDTO> Slots)> GetHotspotDetails(int maxCells)
+        => _cheapEngine?.GetHotspotDetails(maxCells)
+           ?? new List<(double Weight, List<ScheduleSlotDTO> Slots)>();
+
+    internal List<(
+        long RuleId,
+        string RuleName,
+        double Weight,
+        int Value,
+        int Baseline,
+        long Unit,
+        DateTime Date,
+        List<ScheduleSlotDTO> Slots)> GetRuleHotspotDetails(int maxCells)
+        => _cheapEngine?.GetRuleHotspotDetails(maxCells)
+           ?? new List<(
+               long RuleId,
+               string RuleName,
+               double Weight,
+               int Value,
+               int Baseline,
+               long Unit,
+               DateTime Date,
+               List<ScheduleSlotDTO> Slots)>();
+
+    internal bool HasCheapEngine => _cheapEngine != null;
     
     
     private bool isInit;
-    private readonly Random _random = new();
+    private Random _random = new();
     private int _diagCount;
+
+    /// <summary>
+    /// Пересіює RNG особини. Використовується counterfactual-форками, щоб
+    /// один і той самий (state, op) давав відтворюваний результат.
+    /// </summary>
+    internal void ReseedRandom(int seed) => _random = new Random(seed);
     private void PreparePrivateGeneticCache()
     {
         firstSlotsByGroupSubjects = FirstTrackers
@@ -589,7 +626,7 @@ public class Individual
     /// стан з оцінкою >= поточної. Повертає клон або null (стан не змінено).
     /// Потребує спільних груп у DTO (кластери hard-обмежень).
     /// </summary>
-    internal Individual? TryEvictChainMove(int maxEvict = 8)
+    internal Individual? TryEvictChainMove(int maxEvict = 8, int? targetSeriesId = null)
     {
         if (!isInit)
             PreparePrivateGeneticCache();
@@ -598,7 +635,11 @@ public class Individual
         if (classTrackers.Count == 0)
             return null;
 
-        var pick = classTrackers[_random.Next(classTrackers.Count)];
+        var pick = targetSeriesId.HasValue
+            ? classTrackers.FirstOrDefault(t => t.SeriesId == targetSeriesId.Value)
+            : classTrackers[_random.Next(classTrackers.Count)];
+        if (pick == null)
+            return null;
         var gsId = pick.ScheduleSlot.GroupSubject.Id;
         var seriesId = pick.SeriesId;
 
@@ -2239,6 +2280,144 @@ public class Individual
             var j = random.Next(i + 1);
             (list[i], list[j]) = (list[j], list[i]);
         }
+    }
+
+    public Individual? TryTargetedDestroyRepair(
+        IReadOnlyList<int> seriesIds,
+        int maxMilliseconds = 600,
+        bool randomized = true)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var candidate = this.clone();
+        using var scanGuard = candidate._cheapEngine is null
+            ? null
+            : new ScanVerifyGuard(candidate._cheapEngine);
+
+        var targetSeries = seriesIds
+            .Distinct()
+            .Select(seriesId => candidate.FirstTrackers.FirstOrDefault(
+                x => x.SeriesId == seriesId && x.IsFirstTrackerInSeries))
+            .Where(x => x != null)
+            .Cast<SlotTracker>()
+            .ToList();
+        if (targetSeries.Count == 0)
+            return null;
+
+        foreach (var firstTracker in targetSeries)
+        {
+            if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
+                return null;
+
+            var seriesTrackers = candidate.FirstTrackers
+                .Where(x => x.SeriesId == firstTracker.SeriesId)
+                .ToList();
+            foreach (var tracker in seriesTrackers)
+                candidate.SetSlotUnAssigned(tracker);
+
+            var assignedSlots = candidate.GetAssignedSlots();
+            if (!candidate.TryAssignSeries(
+                    firstTracker,
+                    seriesTrackers,
+                    assignedSlots,
+                    stopwatch,
+                    maxMilliseconds,
+                    randomized))
+                return null;
+        }
+
+        candidate.currentEstimation = candidate.Estimate();
+        return candidate;
+    }
+
+    public Individual? TryExactSubNeighbourhood(
+        IReadOnlyList<int> seriesIds,
+        int maxMilliseconds = 1500,
+        int maxNodes = 20000)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var candidate = this.clone();
+        using var scanGuard = candidate._cheapEngine is null
+            ? null
+            : new ScanVerifyGuard(candidate._cheapEngine);
+
+        var targets = seriesIds
+            .Distinct()
+            .Select(seriesId => candidate.FirstTrackers.FirstOrDefault(
+                x => x.SeriesId == seriesId && x.IsFirstTrackerInSeries))
+            .Where(x => x != null)
+            .Cast<SlotTracker>()
+            .OrderBy(x => x.AvailableDomains.Count)
+            .ToList();
+        if (targets.Count == 0)
+            return null;
+
+        var trackersByTarget = targets.ToDictionary(
+            target => target,
+            target => candidate.FirstTrackers
+                .Where(x => x.SeriesId == target.SeriesId)
+                .ToList());
+
+        foreach (var target in targets)
+        {
+            foreach (var tracker in trackersByTarget[target])
+                candidate.SetSlotUnAssigned(tracker);
+        }
+
+        Individual? best = null;
+        var bestScore = int.MinValue;
+        var nodes = 0;
+
+        // Bounded exact DFS over the selected series only. The rest of the
+        // schedule is fixed, so this is a CP-SAT-style sub-neighbourhood:
+        // enumerate the small neighbourhood exactly, score complete
+        // assignments, and keep the best.
+        bool Search(int index)
+        {
+            if (stopwatch.ElapsedMilliseconds >= maxMilliseconds ||
+                nodes >= maxNodes)
+                return true;
+            if (index >= targets.Count)
+            {
+                var score = candidate.Estimate();
+                candidate.currentEstimation = score;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = candidate.clone();
+                    best.currentEstimation = score;
+                }
+                return false;
+            }
+
+            var first = targets[index];
+            var trackers = trackersByTarget[first];
+            foreach (var domain in first.AvailableDomains.ToList())
+            {
+                if (stopwatch.ElapsedMilliseconds >= maxMilliseconds ||
+                    nodes >= maxNodes)
+                    return true;
+                nodes++;
+
+                var assigned = candidate.GetAssignedSlots();
+                if (!candidate.ValidateAssignment(first, domain, assigned))
+                    continue;
+
+                candidate.SetSlotAssignedGenetic(first, domain);
+                if (candidate.ApplySynchronizedDomainPatternGenetic(first, assigned))
+                {
+                    if (Search(index + 1))
+                        return true;
+                }
+
+                foreach (var tracker in trackers.Where(x => x.IsAssigned))
+                    candidate.SetSlotUnAssigned(tracker);
+            }
+
+            return false;
+        }
+
+        Search(0);
+        return best;
     }
 
     private Individual? TryDestroyRepairOnce(int seriesCount, int maxMilliseconds, bool randomized = false)

@@ -15,6 +15,7 @@ using AcaTime.Algorithm.Genetic.Models.Genetic;
 
 
 using AcaTime.Algorithm.Genetic.Services.Operations;
+using AcaTime.Algorithm.Genetic.Diagnostics;
 namespace AcaTime.Algorithm.Genetic.Services;
 
 /// <summary>
@@ -260,12 +261,54 @@ public class GeneticScheduleAlgorithmUnit
     #region Генетичний алгоритм
         
         private bool isInit;
-        private readonly Random _random = new();
+        private Random _random = new(); // non-readonly: restart-if-bad re-seeds it
         private IGeneticOperations _operations;
         private readonly double[] operationRewards = new double[13];
         private readonly int[] operationAttempts = new int[13];
         private readonly long[] operationMilliseconds = new long[13];
-        
+
+        // ── Dataset collection (learned decision/world models) ────────────
+        private SnapshotWriter? _snapshotWriter;
+        private readonly System.Diagnostics.Stopwatch _runStopwatch = new();
+        private int _snapshotSequence;
+        private int _snapshotCount;
+        private long _counterfactualElapsedMs;
+        private bool _collectingCounterfactual;
+        private readonly object _recentOpsLock = new();
+        private readonly Queue<RecentOperationInfo> _recentOperations = new();
+        private readonly Random _snapshotRandom = new();
+        private const int RecentOperationsCapacity = 20;
+
+        // ── Trajectory log (world model: final score from early prefix) ────
+        private StreamWriter? _trajectoryWriter;
+        private long _trajectoryLastMs;
+        private readonly List<(long ms, int score, int best, int stag)> _trajectoryPoints = new();
+        private WorldModel? _worldModel;
+        private bool _restartProbed;
+        private int _restarts;
+
+        // ── Strategic (meta-controller) collection ──────────────────────────
+        private List<StrategicActionSpec> _strategicActions = new();
+        private int _strategicCount;
+        private long _strategicElapsedMs;
+        private long _lastStrategicActionMs;
+        private bool _collectingStrategicAction;
+        private string? _strategicPortfolioOverride;
+        private StrategicActionHistory? _lastStrategicAction;
+
+        // ── Runtime controller (L2 safe online deviations) ────────────────
+        private List<StrategicActionSpec> _runtimeActions = new();
+        private int _runtimeControllerCount;
+        private long _runtimeControllerElapsedMs;
+        private long _lastRuntimeControllerMs;
+
+        // ── Candidate-level collection ──────────────────────────────────────
+        private int _candidateCount;
+        private long _candidateElapsedMs;
+        private long _lastCandidateMs;
+        private bool _collectingCandidate;
+        private readonly Random _candidateRandom = new();
+
         private void PreparePrivateGeneticCache()
         {
             firstSlotsByGroupSubjects = FirstTrackers
@@ -322,9 +365,16 @@ public class GeneticScheduleAlgorithmUnit
 
         private void GeneticAlgorithm(int iteration, Individual individual, IReadOnlyList<ScheduleGenome>? hgtDonors, List<Individual>? output = null)
         {
-            var beforeGenome = ScheduleGenome.FromSlots(
-                individual.Slots.Values.Where(x => x.IsAssigned).Select(x => x.ScheduleSlot),
-                individual.currentEstimation);
+            // Genome snapshots and delta events are only needed by the live
+            // search (HGT/delta transfer). Strategic-action forks discard their
+            // offspring, so skip this expensive bookkeeping there.
+            ScheduleGenome? beforeGenome = null;
+            if (!_collectingStrategicAction)
+            {
+                beforeGenome = ScheduleGenome.FromSlots(
+                    individual.Slots.Values.Where(x => x.IsAssigned).Select(x => x.ScheduleSlot),
+                    individual.currentEstimation);
+            }
             if (hgtDonors is { Count: > 0 } && iteration % 10 == 0)
             {
                 var before = individual.Estimate();
@@ -333,13 +383,7 @@ public class GeneticScheduleAlgorithmUnit
                 return;
             }
 
-            var operation = Parameters.OnlyOperation >= 0
-                ? Parameters.OnlyOperation
-                : string.Equals(Parameters.Adapter, "itc", StringComparison.OrdinalIgnoreCase)
-                    ? 9 + (iteration % (3 + Math.Max(0, Parameters.ExtraItcOperators - 3))) // ITC portfolio; 0/3 preserves 9..11
-                    : Parameters.AdaptiveOperationPortfolio
-                        ? SelectOperation()
-                        : iteration % (9 + Parameters.ExtraItcOperators);
+            var operation = ChooseOperation(iteration);
             // паралельні лінії: потомки йдуть у ВЛАСНИЙ список лінії (не в
             // спільне newGeneration — race); sequential шлях лишає field
             output ??= newGeneration;
@@ -355,16 +399,48 @@ public class GeneticScheduleAlgorithmUnit
                 .Select(x => x.currentEstimation)
                 .DefaultIfEmpty(scoreBeforeOperation)
                 .Max();
-            // Слот 7 має ВЛАСНУ статистику (масиви 9) — ремап 7→6 був легаси
-            // 7-слотових масивів і ЛАМАВ warm-start SelectOperation:
-            // attempts[7] ніколи не інкрементувався → warm-start повертав op 7
-            // вічно, і op 8 (hotspot) не отримував жодного прогону
-            // (монокультура chain у 114217/121008).
-            var trackedOperation = operation;
-            operationAttempts[trackedOperation]++;
-            operationMilliseconds[trackedOperation] += opStopwatch.ElapsedMilliseconds;
-            operationRewards[trackedOperation] += Math.Max(0, scoreAfterOperation - scoreBeforeOperation);
-            logger.LogInformation($"OP:{trackedOperation} time:{opStopwatch.ElapsedMilliseconds}ms reward:{Math.Max(0, scoreAfterOperation - scoreBeforeOperation)} attempts:{operationAttempts[trackedOperation]} totalReward:{operationRewards[trackedOperation]}");
+            if (!_collectingStrategicAction)
+            {
+                // Слот 7 має ВЛАСНУ статистику (масиви 9) — ремап 7→6 був легаси
+                // 7-слотових масивів і ЛАМАВ warm-start SelectOperation:
+                // attempts[7] ніколи не інкрементувався → warm-start повертав op 7
+                // вічно, і op 8 (hotspot) не отримував жодного прогону
+                // (монокультура chain у 114217/121008).
+                var trackedOperation = operation;
+                operationAttempts[trackedOperation]++;
+                operationMilliseconds[trackedOperation] += opStopwatch.ElapsedMilliseconds;
+                operationRewards[trackedOperation] += Math.Max(0, scoreAfterOperation - scoreBeforeOperation);
+                logger.LogInformation($"OP:{trackedOperation} time:{opStopwatch.ElapsedMilliseconds}ms reward:{Math.Max(0, scoreAfterOperation - scoreBeforeOperation)} attempts:{operationAttempts[trackedOperation]} totalReward:{operationRewards[trackedOperation]}");
+
+                // Keep the zero-overhead path when dataset collection is off.
+                // The runtime gate also needs recent search dynamics, so keep
+                // the ring populated for controller/collector modes.
+                if (_snapshotWriter != null ||
+                    Parameters.RuntimeControllerEnabled ||
+                    Parameters.StrategicActionsEnabled ||
+                    Parameters.CandidateCollectionEnabled)
+                {
+                    lock (_recentOpsLock)
+                    {
+                        _recentOperations.Enqueue(new RecentOperationInfo
+                        {
+                            Iteration = iteration,
+                            Operation = trackedOperation,
+                            OperationName = SnapshotWriter.OperationName(trackedOperation),
+                            Milliseconds = opStopwatch.ElapsedMilliseconds,
+                            Reward = Math.Max(0, scoreAfterOperation - scoreBeforeOperation),
+                            ScoreBefore = scoreBeforeOperation,
+                            ScoreAfter = scoreAfterOperation,
+                            Accepted = scoreAfterOperation > scoreBeforeOperation
+                        });
+                        while (_recentOperations.Count > RecentOperationsCapacity)
+                            _recentOperations.Dequeue();
+                    }
+                }
+            }
+
+            if (_collectingStrategicAction || beforeGenome == null)
+                return;
 
             foreach (var offspring in output)
             {
@@ -375,6 +451,33 @@ public class GeneticScheduleAlgorithmUnit
                 if (delta != null)
                     offspring.AddDeltaEvent(delta);
             }
+        }
+
+        /// <summary>
+        /// Operation selection for the live search and for strategic forks.
+        /// The optional <see cref="_strategicPortfolioOverride"/> is only set
+        /// while a switch_portfolio action is being measured; it never leaks
+        /// into the live search.
+        /// </summary>
+        private int ChooseOperation(int iteration)
+        {
+            if (Parameters.OnlyOperation >= 0)
+                return Parameters.OnlyOperation;
+
+            if (!string.IsNullOrWhiteSpace(_strategicPortfolioOverride))
+            {
+                if (string.Equals(_strategicPortfolioOverride, "itc", StringComparison.OrdinalIgnoreCase))
+                    return 9 + (iteration % (3 + Math.Max(0, Parameters.ExtraItcOperators - 3)));
+                if (string.Equals(_strategicPortfolioOverride, "series", StringComparison.OrdinalIgnoreCase))
+                    return iteration % 9;
+            }
+
+            if (string.Equals(Parameters.Adapter, "itc", StringComparison.OrdinalIgnoreCase))
+                return 9 + (iteration % (3 + Math.Max(0, Parameters.ExtraItcOperators - 3)));
+
+            return Parameters.AdaptiveOperationPortfolio
+                ? SelectOperation()
+                : iteration % (9 + Parameters.ExtraItcOperators);
         }
 
         private int SelectOperation()
@@ -421,6 +524,47 @@ public class GeneticScheduleAlgorithmUnit
         {
             cancelToken = token;
             PreparePrivateGeneticCache();
+            _snapshotWriter = SnapshotWriter.TryCreate(Parameters, Root, logger);
+            _runStopwatch.Restart();
+            _trajectoryLastMs = 0;
+            _trajectoryWriter = null;
+            _trajectoryPoints.Clear();
+            _worldModel = null;
+            _restartProbed = false;
+            _restarts = 0;
+            if (Parameters.TrajectoryEnabled && !string.IsNullOrWhiteSpace(Parameters.TrajectoryFile))
+            {
+                try
+                {
+                    var trajPath = Parameters.TrajectoryFile!;
+                    var trajDir = Path.GetDirectoryName(Path.GetFullPath(trajPath));
+                    if (!string.IsNullOrEmpty(trajDir))
+                        Directory.CreateDirectory(trajDir);
+                    _trajectoryWriter = new StreamWriter(trajPath, append: false) { AutoFlush = true };
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Trajectory writer failed to open {Path}", Parameters.TrajectoryFile);
+                    _trajectoryWriter = null;
+                }
+            }
+            _snapshotCount = 0;
+            _counterfactualElapsedMs = 0;
+            _strategicCount = 0;
+            _strategicElapsedMs = 0;
+            _lastStrategicActionMs = 0;
+            _strategicPortfolioOverride = null;
+            _lastStrategicAction = null;
+            _candidateCount = 0;
+            _candidateElapsedMs = 0;
+            _lastCandidateMs = 0;
+            _strategicActions = StrategicActionParser.Parse(
+                Parameters.StrategicActionSet, Parameters.Adapter, Parameters.StrategicActionBudgetMs);
+            _runtimeControllerCount = 0;
+            _runtimeControllerElapsedMs = 0;
+            _lastRuntimeControllerMs = 0;
+            _runtimeActions = StrategicActionParser.Parse(
+                Parameters.RuntimeControllerActionSet, Parameters.Adapter, Parameters.RuntimeControllerBudgetMs);
             populationLimitCount = Math.Max(1, Parameters.IntraBranchPopulationSize);
             
             // int baseEstimate = Estimate();
@@ -627,6 +771,84 @@ public class GeneticScheduleAlgorithmUnit
                     stagnation++;
                 }
 
+                // Trajectory log for the learned world model (run racing):
+                // one JSON line per sample with the wall-clock position and the
+                // current/best scores. Off by default; no effect when disabled.
+                if (_trajectoryWriter != null)
+                {
+                    var trajElapsedMs = _runStopwatch.ElapsedMilliseconds;
+                    if (Parameters.TrajectoryEveryMs <= 0 ||
+                        trajElapsedMs - _trajectoryLastMs >= Parameters.TrajectoryEveryMs)
+                    {
+                        _trajectoryLastMs = trajElapsedMs;
+                        try
+                        {
+                            _trajectoryWriter.WriteLine(
+                                $"{{\"elapsed_ms\":{trajElapsedMs},\"iteration\":{i},\"score\":{currEstimate},\"best_score\":{bestEstimate},\"base_score\":{baseEstimate},\"stagnation\":{stagnation}}}");
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogWarning(ex, "Trajectory write failed at iteration {Iteration}", i);
+                            _trajectoryWriter = null;
+                        }
+                    }
+                }
+
+                if (Parameters.TrajectoryEnabled || Parameters.RestartEnabled)
+                    _trajectoryPoints.Add((_runStopwatch.ElapsedMilliseconds, currEstimate, bestEstimate, stagnation));
+
+                // Restart-if-bad (run-level Jev policy on the JEPA world model):
+                // at the probe time, predict the final score from the trajectory
+                // prefix; if below the threshold, abandon the live lineage and
+                // start a fresh one with the remaining budget. best/bestEstimate
+                // are kept, so the returned result is never worse. Off by default.
+                if (Parameters.RestartEnabled && !_restartProbed && _trajectoryPoints.Count > 0 &&
+                    _runStopwatch.ElapsedMilliseconds >= Math.Max(1, Parameters.RestartProbeMs))
+                {
+                    _restartProbed = true;
+                    try
+                    {
+                        _worldModel ??= WorldModel.TryLoad(Parameters.RestartModelFile);
+                        if (_worldModel != null)
+                        {
+                            var probeElapsedMs = _runStopwatch.ElapsedMilliseconds;
+                            var prefix = WorldModel.BuildPrefix(_trajectoryPoints, probeElapsedMs,
+                                _worldModel.K, baseEstimate, Parameters.TimeoutInSeconds * 1000L);
+                            var predFinal = _worldModel.PredictFinal(prefix, bestEstimate, baseEstimate);
+                            var threshold = Parameters.RestartThreshold > 0
+                                ? Parameters.RestartThreshold
+                                : _worldModel.ThresholdForBudget(Parameters.TimeoutInSeconds * 1000L);
+                            logger.LogInformation(
+                                $"RESTART-PROBE: elapsed={probeElapsedMs} best={bestEstimate} predFinal={predFinal:F0} threshold={threshold:F0}");
+                            if (predFinal < threshold)
+                            {
+                                _restarts++;
+                                _random = new Random(Parameters.RandomSeed != 0
+                                    ? Parameters.RandomSeed + 1000 + _restarts
+                                    : Environment.TickCount + _restarts * 7919);
+                                var fresh = this.CloneFromUnit();
+                                fresh.currentEstimation = fresh.Estimate();
+                                population = new List<Individual> { fresh };
+                                stagnation = 0;
+                                kicks = 0;
+                                ilsActive = false;
+                                ilsIterationsLeft = 0;
+                                logger.LogInformation(
+                                    $"RESTART #{_restarts}: predFinal={predFinal:F0} < threshold={threshold:F0} — fresh lineage started, best kept={bestEstimate}");
+                            }
+                        }
+                        else
+                        {
+                            logger.LogWarning("RESTART-PROBE: world model file missing/invalid ({File}); probe skipped",
+                                Parameters.RestartModelFile);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogWarning(ex, "Restart probe failed; continuing without restart");
+                    }
+                }
+
                 if (geneticIterations < Parameters.GeneticIterations &&
                     stagnation >= Math.Max(1, Parameters.PopulationBranchStagnationLimit))
                 {
@@ -711,6 +933,62 @@ public class GeneticScheduleAlgorithmUnit
                     logger.LogInformation(
                         $"ILS: епізод {ilsEpisodes} не відновився ({ilsStartScore} -> {currEstimate}), відкат до best {bestEstimate}");
                 }
+
+                // Dataset collection: state card + optional counterfactual
+                // forks. Off by default; no effect on the search when disabled.
+                // Strategic (meta-controller) collection supersedes micro-op
+                // counterfactuals when enabled: it forks the state and measures
+                // whole budget blocks, not individual operators.
+                if (population.Count > 0)
+                {
+                    if (Parameters.RuntimeControllerEnabled)
+                    {
+                        var adopted = MaybeRunRuntimeController(
+                            i, population, bestEstimate, baseEstimate, stagnation, ilsActive);
+                        if (adopted != null)
+                        {
+                            // The controller runs on clones and only returns a
+                            // complete state that beat the live source. Put it
+                            // at the head of the pool so the next iteration
+                            // continues from the verified improvement.
+                            population = new List<Individual>(population);
+                            population[0] = adopted;
+                            EvaluatePopulations();
+
+                            if (adopted.currentEstimation > bestEstimate)
+                            {
+                                bestEstimate = adopted.currentEstimation;
+                                best = adopted.clone();
+                                best.currentEstimation = bestEstimate;
+                                logger.LogInformation(
+                                    $"RUNTIME-CONTROLLER: adopted {adopted.currentEstimation} " +
+                                    $"(best {bestEstimate})");
+                            }
+                            stagnation = 0;
+                        }
+                    }
+                    else if (Parameters.CandidateCollectionEnabled)
+                        MaybeCaptureCandidates(i, population, bestEstimate, baseEstimate, stagnation);
+                    else if (Parameters.StrategicActionsEnabled)
+                        MaybeCaptureStrategicActions(i, population, bestEstimate, baseEstimate, stagnation);
+                    else
+                        MaybeCaptureSnapshot(i, population, bestEstimate, baseEstimate, stagnation);
+                }
+            }
+
+            if (_trajectoryWriter != null)
+            {
+                try
+                {
+                    _trajectoryWriter.WriteLine(
+                        $"{{\"elapsed_ms\":{_runStopwatch.ElapsedMilliseconds},\"iteration\":-1,\"score\":{bestEstimate},\"best_score\":{bestEstimate},\"base_score\":{baseEstimate},\"stagnation\":{stagnation},\"final\":true}}");
+                    _trajectoryWriter.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Trajectory final write failed");
+                }
+                _trajectoryWriter = null;
             }
 
             // ДІАГНОСТИКА Stage 2: чому результат не повертається
@@ -2015,6 +2293,2154 @@ public class GeneticScheduleAlgorithmUnit
             return res2;
         }
         
+        #endregion
+
+        #region Dataset collection (learned decision / world models)
+
+        private void MaybeCaptureSnapshot(
+            int iteration, List<Individual> pool, int bestScore, int baseScore, int stagnation)
+        {
+            if (_snapshotWriter == null || _collectingCounterfactual || pool.Count == 0)
+                return;
+            if (stagnation < Parameters.SnapshotMinStagnation)
+                return;
+            if (iteration % Math.Max(1, Parameters.SnapshotEveryNIterations) != 0)
+                return;
+            if (Parameters.CounterfactualEnabled &&
+                Parameters.CounterfactualMaxMilliseconds > 0 &&
+                _counterfactualElapsedMs >= Parameters.CounterfactualMaxMilliseconds)
+                return;
+
+            foreach (var (individual, populationIndex) in SelectSnapshotSources(pool))
+            {
+                if (Parameters.SnapshotMaxStates > 0 && _snapshotCount >= Parameters.SnapshotMaxStates)
+                    break;
+                if (Parameters.CounterfactualEnabled &&
+                    Parameters.CounterfactualMaxMilliseconds > 0 &&
+                    _counterfactualElapsedMs >= Parameters.CounterfactualMaxMilliseconds)
+                    break;
+
+                try
+                {
+                    var snapshot = BuildStateSnapshot(
+                        individual, iteration, bestScore, baseScore, stagnation, populationIndex);
+                    _snapshotWriter.WriteSnapshot(snapshot);
+                    _snapshotCount++;
+
+                    if (Parameters.CounterfactualEnabled)
+                        CollectCounterfactuals(individual, snapshot, iteration);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex,
+                        "Snapshot capture failed at iteration {Iteration}, pool {PoolIndex}",
+                        iteration, populationIndex);
+                }
+            }
+        }
+
+        // ── Strategic (meta-controller) collection ──────────────────────────
+        //
+        // For each stagnation state we fork the whole solver state and run one
+        // strategic action per fork for a fixed wall-clock budget. This is the
+        // dataset the Jev policy and the JEPA value model actually need: the
+        // decision is "where to spend the next 1-3 seconds", not "which cheap
+        // operator to run once".
+
+        private void MaybeCaptureStrategicActions(
+            int iteration, List<Individual> pool, int bestScore, int baseScore, int stagnation)
+        {
+            if (_snapshotWriter == null || _collectingCounterfactual || _collectingStrategicAction ||
+                pool.Count == 0)
+                return;
+            if (stagnation < Parameters.StrategicActionMinStagnation)
+                return;
+            if (Parameters.StrategicActionMinIntervalMs > 0 &&
+                _runStopwatch.ElapsedMilliseconds - _lastStrategicActionMs <
+                Parameters.StrategicActionMinIntervalMs)
+                return;
+            if (iteration % Math.Max(1, Parameters.StrategicActionEveryNIterations) != 0)
+                return;
+            if (_strategicActions.Count == 0)
+                return;
+            if (Parameters.StrategicActionMaxStates > 0 &&
+                _strategicCount >= Parameters.StrategicActionMaxStates)
+                return;
+            if (Parameters.StrategicActionMaxMilliseconds > 0 &&
+                _strategicElapsedMs >= Parameters.StrategicActionMaxMilliseconds)
+                return;
+
+            _lastStrategicActionMs = _runStopwatch.ElapsedMilliseconds;
+            foreach (var (individual, populationIndex) in SelectStrategicActionSources(pool))
+            {
+                if (Parameters.StrategicActionMaxStates > 0 &&
+                    _strategicCount >= Parameters.StrategicActionMaxStates)
+                    break;
+                if (Parameters.StrategicActionMaxMilliseconds > 0 &&
+                    _strategicElapsedMs >= Parameters.StrategicActionMaxMilliseconds)
+                    break;
+
+                try
+                {
+                    var snapshot = BuildStateSnapshot(
+                        individual, iteration, bestScore, baseScore, stagnation, populationIndex);
+                    _snapshotWriter.WriteSnapshot(snapshot);
+                    _strategicCount++;
+                    CollectStrategicActions(individual, snapshot, iteration, pool, baseScore);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex,
+                        "Strategic action capture failed at iteration {Iteration}, pool {PoolIndex}",
+                        iteration, populationIndex);
+                }
+            }
+        }
+
+        private List<(Individual Individual, int Index)> SelectStrategicActionSources(List<Individual> pool)
+        {
+            var candidates = CompletePool(pool);
+            if (candidates.Count == 0)
+                return new List<(Individual, int)>();
+
+            var source = (Parameters.StrategicActionSource ?? "best").Trim().ToLowerInvariant();
+            return source switch
+            {
+                "all" => candidates,
+                "worst" => new List<(Individual, int)> { candidates[^1] },
+                "random" => new List<(Individual, int)> { RandomSnapshotSource(candidates) },
+                _ => new List<(Individual, int)> { candidates[0] }
+            };
+        }
+
+        // ── Runtime controller (L2 safe online deviations) ──────────────────
+        //
+        // At a stagnation checkpoint, try a small action portfolio on clones.
+        // The live search is untouched until one action has an exact-verified
+        // complete state above the source. This is deliberately an oracle-like
+        // controller for the first L2 experiment: it measures whether the
+        // action set has enough headroom to justify learning a policy. If the
+        // exact-verified best action cannot beat the base search at equal
+        // wall-clock, a learned ranker cannot either.
+
+        private Individual? MaybeRunRuntimeController(
+            int iteration, List<Individual> pool, int bestScore, int baseScore,
+            int stagnation, bool ilsActive)
+        {
+            if (!Parameters.RuntimeControllerEnabled || ilsActive || pool.Count == 0)
+                return null;
+            if (stagnation < Parameters.RuntimeControllerMinStagnation)
+                return null;
+            if (iteration % Math.Max(1, Parameters.RuntimeControllerEveryNIterations) != 0)
+                return null;
+            if (Parameters.RuntimeControllerMaxCheckpoints > 0 &&
+                _runtimeControllerCount >= Parameters.RuntimeControllerMaxCheckpoints)
+                return null;
+            if (Parameters.RuntimeControllerMinIntervalMs > 0 &&
+                _runStopwatch.ElapsedMilliseconds - _lastRuntimeControllerMs <
+                Parameters.RuntimeControllerMinIntervalMs)
+                return null;
+            if (Parameters.RuntimeControllerMaxMilliseconds > 0 &&
+                _runtimeControllerElapsedMs >= Parameters.RuntimeControllerMaxMilliseconds)
+                return null;
+            if (_runtimeActions.Count == 0)
+                return null;
+
+            var complete = CompletePool(pool);
+            if (complete.Count == 0)
+                return null;
+            var source = complete[0].Individual;
+            var sourceScore = source.currentEstimation;
+            _operations ??= new SeriesOperations(this);
+            var recentRewardSum = RecentRewardSum(Parameters.RuntimeControllerRecentRewardWindow);
+            if (Parameters.RuntimeControllerMaxRecentReward >= 0 &&
+                recentRewardSum > Parameters.RuntimeControllerMaxRecentReward)
+                return null;
+            _lastRuntimeControllerMs = _runStopwatch.ElapsedMilliseconds;
+
+            var trials = new List<(RuntimeActionOutcome Outcome, Individual Best)>();
+            var outcomes = new List<RuntimeActionOutcome>();
+            var checkpointWatch = System.Diagnostics.Stopwatch.StartNew();
+
+            var savedPopulation = population;
+            var savedGeneration = newGeneration;
+            var savedParallel = _parallelRun;
+            _collectingStrategicAction = true;
+
+            try
+            {
+                population = new List<Individual> { source };
+                _parallelRun = false;
+
+                for (var actionIndex = 0; actionIndex < _runtimeActions.Count; actionIndex++)
+                {
+                    if (cancelToken.IsCancellationRequested)
+                        break;
+                    if (Parameters.RuntimeControllerMaxMilliseconds > 0 &&
+                        _runtimeControllerElapsedMs >= Parameters.RuntimeControllerMaxMilliseconds)
+                        break;
+
+                    var action = _runtimeActions[actionIndex];
+                    if (action.Type == "perturb")
+                    {
+                        if (Parameters.RuntimeControllerPerturbLoss > 0)
+                            action.MaxLoss = Parameters.RuntimeControllerPerturbLoss;
+                        if (Parameters.RuntimeControllerPerturbMoves > 0)
+                            action.Moves = Parameters.RuntimeControllerPerturbMoves;
+                    }
+                    var seed = RuntimeControllerSeed(iteration, actionIndex);
+                    var run = ExecuteStrategicAction(source, action, seed, iteration);
+                    var recovery = RecoverAction(
+                        source, run.After, action, seed, iteration,
+                        Parameters.RuntimeControllerRecoveryMs);
+
+                    var immediate = run.After != null && IsComplete(run.After)
+                        ? run.After
+                        : source;
+                    var recovered = recovery.After != null && IsComplete(recovery.After)
+                        ? recovery.After
+                        : immediate;
+                    var best = recovered.currentEstimation >= immediate.currentEstimation
+                        ? recovered
+                        : immediate;
+                    var totalTime = Math.Max(0, run.TimeMs + recovery.TimeMs);
+
+                    _runtimeControllerElapsedMs += totalTime;
+                    var outcome = new RuntimeActionOutcome
+                    {
+                        Action = action,
+                        Seed = seed,
+                        ScoreBefore = sourceScore,
+                        ScoreAfter = immediate.currentEstimation,
+                        RecoveryAfter = recovered.currentEstimation,
+                        BestScore = best.currentEstimation,
+                        Gain = best.currentEstimation - sourceScore,
+                        TimeMs = run.TimeMs,
+                        RecoveryTimeMs = recovery.TimeMs,
+                        Iterations = run.Iterations,
+                        Complete = IsComplete(best)
+                    };
+                    outcomes.Add(outcome);
+                    trials.Add((outcome, best));
+                }
+            }
+            finally
+            {
+                population = savedPopulation;
+                newGeneration = savedGeneration;
+                _parallelRun = savedParallel;
+                _collectingStrategicAction = false;
+            }
+
+            checkpointWatch.Stop();
+            _runtimeControllerCount++;
+
+            if (outcomes.Count == 0)
+                return null;
+
+            var bestTrial = trials
+                .OrderByDescending(x => x.Outcome.BestScore)
+                .ThenBy(x => x.Outcome.TimeMs + x.Outcome.RecoveryTimeMs)
+                .First();
+            var bestOutcome = bestTrial.Outcome;
+            var required = sourceScore + Math.Max(1, Parameters.RuntimeControllerMinGain);
+            Individual? adopted = bestOutcome.Complete && bestOutcome.BestScore >= required
+                ? bestTrial.Best
+                : null;
+
+            var writer = _snapshotWriter;
+            if (writer != null)
+            {
+                writer.AppendRuntimeControllerDecision(new RuntimeControllerRecord
+                {
+                    RunId = writer.RunId,
+                    InstanceId = Root.Id.ToString(),
+                    Iteration = iteration,
+                    Stagnation = stagnation,
+                    ScoreBefore = sourceScore,
+                    BestBefore = bestScore,
+                    ElapsedMs = (int)_runStopwatch.ElapsedMilliseconds,
+                    RemainingMs = Parameters.TimeoutInSeconds > 0
+                        ? Math.Max(0, Parameters.TimeoutInSeconds * 1000L - _runStopwatch.ElapsedMilliseconds)
+                        : 0,
+                    RecentRewardSum = recentRewardSum,
+                    RecentRewardWindow = Parameters.RuntimeControllerRecentRewardWindow,
+                    Outcomes = outcomes,
+                    AdoptedAction = adopted != null ? bestOutcome.Action.Type : "",
+                    AdoptedScore = adopted?.currentEstimation ?? sourceScore,
+                    Gain = adopted != null ? adopted.currentEstimation - sourceScore : 0,
+                    TimeMs = checkpointWatch.ElapsedMilliseconds
+                });
+            }
+
+            logger.LogInformation(
+                $"RUNTIME-CONTROLLER: iteration={iteration} source={sourceScore} " +
+                $"recentReward={recentRewardSum}/{Parameters.RuntimeControllerRecentRewardWindow} " +
+                $"actions={outcomes.Count} winner={bestOutcome.Action.Type} " +
+                $"score={bestOutcome.BestScore} gain={bestOutcome.Gain} " +
+                $"adopted={adopted != null} time={checkpointWatch.ElapsedMilliseconds}ms");
+
+            return adopted;
+        }
+
+        private int RuntimeControllerSeed(int iteration, int actionIndex)
+        {
+            var seed = Parameters.RandomSeed != 0 ? Parameters.RandomSeed : 12345;
+            return unchecked(seed + iteration * 1009 + actionIndex * 101 + 7919);
+        }
+
+        private int RecentRewardSum(int count)
+        {
+            lock (_recentOpsLock)
+            {
+                return _recentOperations
+                    .Reverse()
+                    .Take(Math.Max(1, count))
+                    .Sum(x => x.Reward);
+            }
+        }
+
+        private List<(Individual Individual, int Index)> CompletePool(List<Individual> pool)
+        {
+            // Operations mutate parents in place (swap-style operators hold the
+            // worse state), so pool[0] can be a partial candidate. Forking an
+            // incomplete state makes every repair/perturb fail and produces
+            // all-zero labels. Only complete states are valid decision points.
+            var result = new List<(Individual, int)>(pool.Count);
+            for (var index = 0; index < pool.Count; index++)
+            {
+                if (IsComplete(pool[index]))
+                    result.Add((pool[index], index));
+            }
+            return result;
+        }
+
+        // ── Candidate-level collection ──────────────────────────────────────
+
+        private void MaybeCaptureCandidates(
+            int iteration, List<Individual> pool, int bestScore, int baseScore, int stagnation)
+        {
+            if (_snapshotWriter == null || _collectingCounterfactual ||
+                _collectingStrategicAction || _collectingCandidate || pool.Count == 0)
+                return;
+            if (stagnation < Parameters.CandidateMinStagnation)
+                return;
+            if (iteration % Math.Max(1, Parameters.CandidateEveryNIterations) != 0)
+                return;
+            if (Parameters.CandidateMaxStates > 0 &&
+                _candidateCount >= Parameters.CandidateMaxStates)
+                return;
+            if (Parameters.CandidateMaxMilliseconds > 0 &&
+                _candidateElapsedMs >= Parameters.CandidateMaxMilliseconds)
+                return;
+            if (Parameters.CandidateMinIntervalMs > 0 &&
+                _runStopwatch.ElapsedMilliseconds - _lastCandidateMs <
+                Parameters.CandidateMinIntervalMs)
+                return;
+
+            _lastCandidateMs = _runStopwatch.ElapsedMilliseconds;
+            foreach (var (individual, populationIndex) in SelectCandidateSources(pool))
+            {
+                if (Parameters.CandidateMaxStates > 0 &&
+                    _candidateCount >= Parameters.CandidateMaxStates)
+                    break;
+                if (Parameters.CandidateMaxMilliseconds > 0 &&
+                    _candidateElapsedMs >= Parameters.CandidateMaxMilliseconds)
+                    break;
+
+                try
+                {
+                    var snapshot = BuildStateSnapshot(
+                        individual, iteration, bestScore, baseScore, stagnation, populationIndex);
+                    _snapshotWriter.WriteSnapshot(snapshot);
+                    _candidateCount++;
+                    CollectCandidates(individual, snapshot, iteration, pool, baseScore);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex,
+                        "Candidate capture failed at iteration {Iteration}, pool {PoolIndex}",
+                        iteration, populationIndex);
+                }
+            }
+        }
+
+        private List<(Individual Individual, int Index)> SelectCandidateSources(List<Individual> pool)
+        {
+            var candidates = CompletePool(pool);
+            if (candidates.Count == 0)
+                return new List<(Individual, int)>();
+
+            var source = (Parameters.CandidateSource ?? "best").Trim().ToLowerInvariant();
+            return source switch
+            {
+                "all" => candidates,
+                "worst" => new List<(Individual, int)> { candidates[^1] },
+                "random" => new List<(Individual, int)> { RandomSnapshotSource(candidates) },
+                _ => new List<(Individual, int)> { candidates[0] }
+            };
+        }
+
+        private void CollectCandidates(
+            Individual source, StateSnapshot snapshot, int iteration,
+            List<Individual> pool, int baseScore)
+        {
+            var sourceScore = source.currentEstimation;
+            var heat = BuildHeatMap(source);
+            var seriesStates = BuildSeriesStates(source, heat)
+                .GroupBy(x => x.SeriesKey)
+                .ToDictionary(g => g.Key, g => g.First());
+            var specs = GenerateCandidates(source, snapshot, seriesStates);
+            if (specs.Count == 0)
+                return;
+
+            var outcomes = new List<CandidateOutcome>();
+            var savedPopulation = population;
+            var savedGeneration = newGeneration;
+            var savedParallel = _parallelRun;
+            _collectingCandidate = true;
+
+            try
+            {
+                population = new List<Individual> { source };
+                _parallelRun = false;
+
+                for (var index = 0; index < specs.Count; index++)
+                {
+                    if (cancelToken.IsCancellationRequested)
+                        break;
+                    if (Parameters.CandidateMaxMilliseconds > 0 &&
+                        _candidateElapsedMs >= Parameters.CandidateMaxMilliseconds)
+                        break;
+
+                    var spec = specs[index];
+                    var seed = CandidateForkSeed(snapshot.SnapshotId, index);
+                    var clone = source.clone();
+                    clone.currentEstimation = source.currentEstimation;
+                    clone.ReseedRandom(seed);
+
+                    var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                    var budget = Math.Max(1, Parameters.CandidateBudgetMs);
+                    Individual? after = null;
+                    try
+                    {
+                        after = spec.Strategy switch
+                        {
+                            "exact_sub" => clone.TryExactSubNeighbourhood(
+                                spec.SeriesIds, budget, Parameters.CandidateExactMaxNodes),
+                            "ejection_chain" => clone.TryEvictChainMove(
+                                Parameters.EvictChainMaxClasses,
+                                spec.SeriesIds.FirstOrDefault()),
+                            _ => clone.TryTargetedDestroyRepair(
+                                spec.SeriesIds, budget, randomized: true)
+                        };
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogWarning(ex,
+                            "Candidate {Candidate} repair failed", spec.CandidateId);
+                    }
+                    stopwatch.Stop();
+
+                    if (after == null || !IsComplete(after))
+                        after = source;
+
+                    var recoverySpec = new StrategicActionSpec
+                    {
+                        Type = "targeted_lns",
+                        BudgetMs = Math.Max(1, Parameters.CandidateBudgetMs)
+                    };
+                    var recovery = RecoverAction(
+                        source, after, recoverySpec, seed, iteration,
+                        Parameters.CandidateRecoveryMs);
+                    var outcome = BuildCandidateOutcome(
+                        source, after, recovery, spec, snapshot.BestScore,
+                        stopwatch.ElapsedMilliseconds);
+                    outcomes.Add(outcome);
+                    _candidateElapsedMs += outcome.TotalTimeMs;
+                }
+            }
+            finally
+            {
+                population = savedPopulation;
+                newGeneration = savedGeneration;
+                _parallelRun = savedParallel;
+                _collectingCandidate = false;
+            }
+
+            if (outcomes.Count == 0)
+                return;
+
+            var best = outcomes
+                .OrderByDescending(x => x.RecoveryBestGain)
+                .ThenBy(x => x.TotalTimeMs)
+                .First();
+
+            // Paired baseline at the same budget: normal local search. This is
+            // the gate label — should we run the repair candidate instead of
+            // simply continuing?
+            var continueSpec = new StrategicActionSpec
+            {
+                Type = "continue",
+                BudgetMs = Math.Max(1, Parameters.CandidateBudgetMs)
+            };
+            var continueSeed = CandidateForkSeed(snapshot.SnapshotId, 9999);
+            var continueClone = source.clone();
+            continueClone.currentEstimation = source.currentEstimation;
+            continueClone.ReseedRandom(continueSeed);
+            var continueWatch = System.Diagnostics.Stopwatch.StartNew();
+            var continueIterations = 0;
+            var continueAfter = RunContinueAction(
+                continueClone, continueSpec, iteration, continueWatch, ref continueIterations);
+            continueWatch.Stop();
+            var continueRecovery = RecoverAction(
+                source, continueAfter, continueSpec, continueSeed, iteration,
+                Parameters.CandidateRecoveryMs);
+            var continueGain = (continueAfter?.currentEstimation ?? sourceScore) - sourceScore;
+            var continueRecoveryGain =
+                (continueRecovery.After?.currentEstimation ?? sourceScore) - sourceScore;
+            var continueBestScore = Math.Max(
+                snapshot.BestScore,
+                Math.Max(
+                    continueAfter?.currentEstimation ?? sourceScore,
+                    continueRecovery.After?.currentEstimation ?? sourceScore));
+            var continueBestGain = continueBestScore - snapshot.BestScore;
+            _candidateElapsedMs +=
+                continueWatch.ElapsedMilliseconds + Math.Max(0, continueRecovery.TimeMs);
+
+            var stateCard = BuildStrategicStateCard(snapshot, pool, baseScore);
+            _snapshotWriter!.AppendCandidateDecision(new CandidateDecisionRecord
+            {
+                SchemaVersion = "0.2",
+                SnapshotId = snapshot.SnapshotId,
+                RunId = snapshot.RunId,
+                InstanceId = snapshot.InstanceId,
+                PopulationIndex = snapshot.PopulationIndex,
+                Iteration = iteration,
+                State = stateCard,
+                Candidates = outcomes,
+                BestCandidateId = best.Candidate.CandidateId,
+                BestRecoveryBestGain = best.RecoveryBestGain,
+                ContinueGain = continueGain,
+                ContinueRecoveryGain = continueRecoveryGain,
+                ContinueRecoveryBestGain = continueBestGain,
+                ContinueTimeMs =
+                    continueWatch.ElapsedMilliseconds + Math.Max(0, continueRecovery.TimeMs),
+                LabelSource = "candidate_long_horizon"
+            });
+
+            logger.LogInformation(
+                $"CANDIDATES: state {snapshot.SnapshotId} score={source.currentEstimation} " +
+                $"n={outcomes.Count} best={best.Candidate.CandidateId} " +
+                $"rec={best.RecoveryBestGain} source={best.Candidate.Source}");
+        }
+
+        private List<CandidateSpec> GenerateCandidates(
+            Individual source, StateSnapshot snapshot,
+            Dictionary<string, SeriesState> seriesStates)
+        {
+            var targetCount = Math.Max(2, Parameters.CandidateSeriesCount);
+            var specs = new List<CandidateSpec>();
+            var seen = new HashSet<string>();
+            var allowed = (Parameters.CandidateStrategySet ?? "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            bool Enabled(string strategy) =>
+                allowed.Count == 0 || allowed.Contains(strategy);
+
+            void AddCandidate(
+                string candidateSource, IEnumerable<int> seriesIds, string strategy,
+                int targetOverride = 0)
+            {
+                if (!Enabled(strategy))
+                    return;
+                var ids = AddRelatedSeries(
+                    source, seriesIds, targetOverride > 0 ? targetOverride : targetCount);
+                if (ids.Count == 0)
+                    return;
+                // The ejection-chain action targets one series at a time.
+                if (string.Equals(strategy, "ejection_chain", StringComparison.OrdinalIgnoreCase) &&
+                    ids.Count > 1)
+                    ids = ids.Take(1).ToList();
+                // The same series set can be meaningful for different strategies
+                // (e.g. targeted LNS vs exact DFS), so the strategy is part of the key.
+                var key = strategy + ":" + string.Join(",", ids.OrderBy(x => x));
+                if (!seen.Add(key))
+                    return;
+                var spec = new CandidateSpec
+                {
+                    Source = candidateSource,
+                    Strategy = strategy,
+                    SeriesIds = ids
+                };
+                spec.SeriesKeys = ids
+                    .Select(id => source.FirstTrackers.FirstOrDefault(
+                        x => x.SeriesId == id && x.IsFirstTrackerInSeries))
+                    .Where(x => x != null)
+                    .Select(x => SnapshotWriter.SeriesKey(x!.ScheduleSlot))
+                    .Distinct()
+                    .ToList();
+                spec.Features = BuildCandidateFeatures(
+                    source, snapshot, spec.SeriesKeys, seriesStates);
+                specs.Add(spec);
+            }
+
+            var ruleHotspots = source.GetRuleHotspotDetails(16).ToList();
+
+            // 1. Current baseline: top rule hotspot, targeted repair.
+            foreach (var hotspot in ruleHotspots.Take(2))
+            {
+                if (specs.Count >= Parameters.CandidateMaxPerState)
+                    break;
+                AddCandidate(
+                    "rule_hotspot",
+                    SeriesIdsFromSlots(source, hotspot.Slots),
+                    "targeted_lns");
+            }
+
+            // 2. Exact sub-neighbourhood on the same top rule hotspots. This is
+            // the stronger, less redundant action: bounded exact DFS instead of
+            // random destroy/repair.
+            foreach (var hotspot in ruleHotspots.Take(2))
+            {
+                if (specs.Count >= Parameters.CandidateMaxPerState)
+                    break;
+                AddCandidate(
+                    "rule_hotspot_exact",
+                    SeriesIdsFromSlots(source, hotspot.Slots),
+                    "exact_sub",
+                    Math.Max(6, targetCount + 2));
+            }
+
+            // 2b. Targeted ejection chain on the top rule hotspots. This is the
+            // single new L3 primitive for step 1; it is evaluated, not assumed.
+            foreach (var hotspot in ruleHotspots.Take(2))
+            {
+                if (specs.Count >= Parameters.CandidateMaxPerState)
+                    break;
+                AddCandidate(
+                    "rule_hotspot_eject",
+                    SeriesIdsFromSlots(source, hotspot.Slots),
+                    "ejection_chain",
+                    1);
+            }
+
+            // 3. Rule-family clusters: all series contributing to the same rule.
+            // These are larger, semantically coherent neighbourhoods.
+            var families = ruleHotspots
+                .GroupBy(h => h.RuleId != 0 ? $"rule:{h.RuleId}" : $"name:{h.RuleName}")
+                .OrderByDescending(g => g.Sum(h => h.Weight))
+                .Take(2);
+            foreach (var family in families)
+            {
+                if (specs.Count >= Parameters.CandidateMaxPerState)
+                    break;
+                AddCandidate(
+                    "rule_family:" + family.Key,
+                    family.SelectMany(h => SeriesIdsFromSlots(source, h.Slots)),
+                    "rule_family",
+                    Math.Max(targetCount + 4, 10));
+            }
+
+            // 4. Multi-hotspot union: force the repair to consider two distinct
+            // rule regions at once.
+            if (ruleHotspots.Count >= 2)
+            {
+                AddCandidate(
+                    "multi_hotspot",
+                    ruleHotspots.Take(2).SelectMany(
+                        h => SeriesIdsFromSlots(source, h.Slots)),
+                    "multi_hotspot",
+                    Math.Max(targetCount + 4, 10));
+            }
+
+            // 5. Exact DFS over a rule-family cluster, capped to a tractable size.
+            if (families.Any())
+            {
+                var family = families.First();
+                AddCandidate(
+                    "rule_family_exact:" + family.Key,
+                    family.SelectMany(h => SeriesIdsFromSlots(source, h.Slots)),
+                    "exact_sub",
+                    Math.Max(6, targetCount + 2));
+            }
+
+            if (specs.Count == 0)
+            {
+                foreach (var hotspot in source.GetHotspotDetails(8))
+                {
+                    if (specs.Count >= Parameters.CandidateMaxPerState)
+                        break;
+                    AddCandidate(
+                        "structural_hotspot",
+                        SeriesIdsFromSlots(source, hotspot.Slots),
+                        "targeted_lns");
+                }
+            }
+
+            // ITC / room-heavy instances may have no rule or structural
+            // hotspots. Fall back to random assigned series so the ejection
+            // chain, exact repair and targeted repair still have candidates to
+            // measure. This is coverage for existing actions, not a new
+            // primitive.
+            if (ruleHotspots.Count == 0 && Enabled("ejection_chain"))
+            {
+                for (var i = 0; i < 2; i++)
+                {
+                    if (specs.Count >= Parameters.CandidateMaxPerState)
+                        break;
+                    var assigned = source.FirstTrackers
+                        .Where(x => x.IsAssigned && x.SeriesId.HasValue)
+                        .ToList();
+                    if (assigned.Count == 0)
+                        break;
+                    var pick = assigned[_candidateRandom.Next(assigned.Count)];
+                    AddCandidate(
+                        "random_eject",
+                        new[] { pick.SeriesId!.Value },
+                        "ejection_chain",
+                        1);
+                }
+            }
+
+            if (ruleHotspots.Count == 0 && Enabled("exact_sub"))
+            {
+                for (var i = 0; i < 2; i++)
+                {
+                    if (specs.Count >= Parameters.CandidateMaxPerState)
+                        break;
+                    var assigned = source.FirstTrackers
+                        .Where(x => x.IsAssigned && x.SeriesId.HasValue)
+                        .ToList();
+                    if (assigned.Count == 0)
+                        break;
+                    var pick = assigned[_candidateRandom.Next(assigned.Count)];
+                    AddCandidate(
+                        "random_exact",
+                        new[] { pick.SeriesId!.Value },
+                        "exact_sub",
+                        Math.Max(4, targetCount));
+                }
+            }
+
+            for (var i = 0; i < Parameters.CandidateRandomCount; i++)
+            {
+                if (specs.Count >= Parameters.CandidateMaxPerState)
+                    break;
+                var assigned = source.FirstTrackers
+                    .Where(x => x.IsAssigned && x.SeriesId.HasValue)
+                    .ToList();
+                if (assigned.Count == 0)
+                    break;
+                var pick = assigned[_candidateRandom.Next(assigned.Count)];
+                AddCandidate(
+                    "random_related",
+                    new[] { pick.SeriesId!.Value },
+                    "targeted_lns");
+            }
+
+            for (var i = 0; i < specs.Count; i++)
+                specs[i].CandidateId = $"{snapshot.SnapshotId}-C{i:D2}";
+
+            return specs.Take(Parameters.CandidateMaxPerState).ToList();
+        }
+
+        private static List<int> SeriesIdsFromSlots(
+            Individual individual, IEnumerable<ScheduleSlotDTO> slots)
+        {
+            var ids = new List<int>();
+            foreach (var slot in slots)
+            {
+                if (individual.Slots.TryGetValue(slot, out var tracker) &&
+                    tracker.SeriesId.HasValue &&
+                    tracker.IsAssigned)
+                {
+                    ids.Add(tracker.SeriesId.Value);
+                }
+            }
+            return ids.Distinct().ToList();
+        }
+
+        private List<int> AddRelatedSeries(
+            Individual source, IEnumerable<int> seedIds, int targetCount)
+        {
+            var selected = seedIds
+                .Distinct()
+                .Select(id => source.FirstTrackers.FirstOrDefault(
+                    x => x.SeriesId == id && x.IsFirstTrackerInSeries))
+                .Where(x => x != null)
+                .Cast<SlotTracker>()
+                .ToList();
+            if (selected.Count == 0)
+            {
+                selected = seedIds
+                    .Distinct()
+                    .Select(id => source.FirstTrackers.FirstOrDefault(
+                        x => x.SeriesId == id))
+                    .Where(x => x != null)
+                    .Cast<SlotTracker>()
+                    .ToList();
+            }
+
+            var selectedIds = selected.Select(x => x.SeriesId!.Value).ToHashSet();
+            var teacherIds = selected
+                .Select(x => x.ScheduleSlot.GroupSubject.Teacher?.Id ?? 0)
+                .ToHashSet();
+            var groupIds = selected
+                .SelectMany(x => x.ScheduleSlot.GroupSubject.Groups)
+                .Select(x => x.Id)
+                .ToHashSet();
+
+            var related = source.FirstTrackers
+                .Where(x => x.IsAssigned && x.SeriesId.HasValue &&
+                            !selectedIds.Contains(x.SeriesId.Value))
+                .Where(x =>
+                    teacherIds.Contains(x.ScheduleSlot.GroupSubject.Teacher?.Id ?? 0) ||
+                    x.ScheduleSlot.GroupSubject.Groups.Any(g => groupIds.Contains(g.Id)))
+                .OrderBy(_ => _candidateRandom.Next())
+                .ToList();
+
+            var result = selected
+                .Select(x => x.SeriesId!.Value)
+                .Concat(related.Select(x => x.SeriesId!.Value))
+                .Distinct()
+                .Take(Math.Max(Math.Max(1, targetCount), selectedIds.Count))
+                .ToList();
+            return result;
+        }
+
+        private CandidateFeatureSet BuildCandidateFeatures(
+            Individual source, StateSnapshot snapshot,
+            List<string> seriesKeys, Dictionary<string, SeriesState> seriesStates)
+        {
+            var states = seriesKeys
+                .Select(key => seriesStates.TryGetValue(key, out var state) ? state : null)
+                .Where(x => x != null)
+                .Cast<SeriesState>()
+                .ToList();
+            var trackers = seriesKeys
+                .Select(key => source.FirstTrackers.FirstOrDefault(
+                    x => SnapshotWriter.SeriesKey(x.ScheduleSlot) == key))
+                .Where(x => x != null)
+                .Cast<SlotTracker>()
+                .ToList();
+
+            var ruleWeight = 0d;
+            var ruleDelta = 0d;
+            foreach (var hotspot in snapshot.Hotspots)
+            {
+                if (hotspot.RuleId == 0)
+                    continue;
+                if (hotspot.SeriesKeys.Any(seriesKeys.Contains))
+                {
+                    ruleWeight = Math.Max(ruleWeight, hotspot.Weight);
+                    ruleDelta += hotspot.RuleDelta;
+                }
+            }
+
+            return new CandidateFeatureSet
+            {
+                SeriesCount = states.Count,
+                DomainMean = states.Count > 0 ? states.Average(x => x.DomainSize) : 0d,
+                DomainMin = states.Count > 0 ? states.Min(x => x.DomainSize) : 0,
+                HeatMean = states.Count > 0 ? states.Average(x => x.Heat) : 0d,
+                ConflictMean = states.Count > 0 ? states.Average(x => x.ConflictDegree) : 0d,
+                StructuralMean = states.Count > 0 ? states.Average(x => x.StructuralScore) : 0d,
+                LowDaysCount = states.Count(x => x.IsLowDaysDanger),
+                TeacherCount = trackers
+                    .Select(x => x.ScheduleSlot.GroupSubject.Teacher?.Id ?? 0)
+                    .Distinct().Count(),
+                GroupCount = trackers
+                    .SelectMany(x => x.ScheduleSlot.GroupSubject.Groups)
+                    .Select(x => x.Id).Distinct().Count(),
+                RuleWeightMax = ruleWeight,
+                RuleDeltaSum = ruleDelta
+            };
+        }
+
+        private CandidateOutcome BuildCandidateOutcome(
+            Individual source, Individual? after, StrategicActionRecoveryResult recovery,
+            CandidateSpec spec, int bestBefore, long actionTimeMs)
+        {
+            var immediatePost = after != null && IsComplete(after) ? after : source;
+            var recoveryPost = recovery.After != null && IsComplete(recovery.After)
+                ? recovery.After
+                : immediatePost;
+            var scoreBefore = source.currentEstimation;
+            var immediateScore = immediatePost.currentEstimation;
+            var recoveryScore = recoveryPost.currentEstimation;
+            var recoveryBestAfter = Math.Max(
+                bestBefore, Math.Max(immediateScore, recoveryScore));
+            var changed = ChangedSeries(source, recoveryPost);
+            var recoveryTime = Math.Max(0, recovery.TimeMs);
+
+            return new CandidateOutcome
+            {
+                Candidate = spec,
+                Gain = immediateScore - scoreBefore,
+                RecoveryGain = recoveryScore - scoreBefore,
+                RecoveryBestGain = recoveryBestAfter - bestBefore,
+                TimeMs = Math.Max(0, actionTimeMs),
+                RecoveryTimeMs = recoveryTime,
+                TotalTimeMs = Math.Max(0, actionTimeMs) + recoveryTime,
+                ChangedCount = changed.Count,
+                Accepted = recoveryBestAfter > bestBefore ||
+                           immediateScore > scoreBefore,
+                Recovered = recoveryScore >= scoreBefore,
+                Unassigned = recoveryPost.Slots.Values.Count(x => !x.IsAssigned)
+            };
+        }
+
+        private int CandidateForkSeed(string snapshotId, int candidateIndex)
+        {
+            var seed = Parameters.RandomSeed != 0 ? Parameters.RandomSeed : 12345;
+            var hash = 17;
+            foreach (var character in snapshotId)
+                hash = unchecked(hash * 31 + character);
+            return unchecked(seed + hash * 1009 + candidateIndex * 313 + 524287);
+        }
+
+        private void CollectStrategicActions(
+            Individual source, StateSnapshot snapshot, int iteration, List<Individual> pool, int baseScore)
+        {
+            _operations ??= new SeriesOperations(this);
+            var sourceScore = source.currentEstimation;
+            var bestBefore = snapshot.BestScore;
+            var outcomes = new List<StrategicActionOutcome>();
+
+            var savedPopulation = population;
+            var savedGeneration = newGeneration;
+            var savedParallel = _parallelRun;
+            _collectingStrategicAction = true;
+
+            try
+            {
+                population = new List<Individual> { source };
+                _parallelRun = false;
+
+                for (var actionIndex = 0; actionIndex < _strategicActions.Count; actionIndex++)
+                {
+                    if (cancelToken.IsCancellationRequested)
+                        break;
+                    if (Parameters.StrategicActionMaxMilliseconds > 0 &&
+                        _strategicElapsedMs >= Parameters.StrategicActionMaxMilliseconds)
+                        break;
+
+                    var action = _strategicActions[actionIndex];
+                    for (var repeat = 0; repeat < Math.Max(1, Parameters.StrategicActionRepeats); repeat++)
+                    {
+                        if (cancelToken.IsCancellationRequested)
+                            break;
+                        if (Parameters.StrategicActionMaxMilliseconds > 0 &&
+                            _strategicElapsedMs >= Parameters.StrategicActionMaxMilliseconds)
+                            break;
+
+                        var seed = StrategicForkSeed(snapshot.SnapshotId, actionIndex, repeat);
+                        var run = ExecuteStrategicAction(source, action, seed, iteration);
+                        var recovery = RecoverAction(source, run.After, action, seed, iteration);
+                        _strategicElapsedMs += Math.Max(0, run.TimeMs + recovery.TimeMs);
+
+                        var outcome = BuildStrategicActionOutcome(
+                            source, run.After, recovery, action, run, repeat, bestBefore);
+                        outcomes.Add(outcome);
+
+                        _snapshotWriter!.AppendActionTransition(BuildStrategicActionTransition(
+                            snapshot, iteration, source, recovery.After ?? run.After, outcome));
+                    }
+                }
+            }
+            finally
+            {
+                population = savedPopulation;
+                newGeneration = savedGeneration;
+                _parallelRun = savedParallel;
+                _collectingStrategicAction = false;
+            }
+
+            if (outcomes.Count == 0)
+                return;
+
+            var longHorizon = Parameters.StrategicActionRecoveryMs > 0;
+            var improving = outcomes
+                .Where(x => (longHorizon ? x.RecoveryBestGain : x.Gain) > 0)
+                .ToList();
+            var best = improving.Count > 0
+                ? improving
+                    .OrderByDescending(x => longHorizon
+                        ? x.RecoveryBestGain * 1000.0 / Math.Max(1, x.TotalTimeMs)
+                        : x.GainPerSecond)
+                    .ThenByDescending(x => longHorizon ? x.RecoveryBestGain : x.Gain)
+                    .ThenBy(x => x.TotalTimeMs)
+                    .First()
+                : outcomes.FirstOrDefault(x => x.Action.Type == "stop") ?? outcomes[0];
+            var bestImmediate = outcomes
+                .OrderByDescending(x => x.Gain)
+                .ThenBy(x => x.TimeMs)
+                .First();
+
+            var stateCard = BuildStrategicStateCard(snapshot, pool, baseScore);
+            _snapshotWriter!.AppendActionDecision(new StrategicDecisionRecord
+            {
+                SchemaVersion = "0.2",
+                SnapshotId = snapshot.SnapshotId,
+                RunId = snapshot.RunId,
+                InstanceId = snapshot.InstanceId,
+                PopulationIndex = snapshot.PopulationIndex,
+                Iteration = iteration,
+                State = stateCard,
+                Outcomes = outcomes,
+                BestAction = best.Action.Type,
+                BestActionMode = improving.Count > 0
+                    ? (longHorizon ? "recovery" : "positive")
+                    : "stop",
+                BestRepeat = best.Repeat,
+                BestGain = longHorizon ? best.RecoveryBestGain : best.Gain,
+                BestBestGain = best.BestGain,
+                BestGainPerSecond = longHorizon
+                    ? best.RecoveryBestGain * 1000.0 / Math.Max(1, best.TotalTimeMs)
+                    : best.GainPerSecond,
+                BestImmediateAction = bestImmediate.Action.Type,
+                BestImmediateGain = bestImmediate.Gain,
+                BestRecoveryAction = best.Action.Type,
+                BestRecoveryGain = best.RecoveryGain,
+                BestRecoveryBestGain = best.RecoveryBestGain,
+                LabelSource = longHorizon
+                    ? "counterfactual_long_horizon"
+                    : "counterfactual_action"
+            });
+
+            logger.LogInformation(
+                $"STRATEGIC: state {snapshot.SnapshotId} score={sourceScore} best={bestBefore} " +
+                $"actions={outcomes.Count} label={best.Action.Type} " +
+                $"gain={best.Gain} recovery={best.RecoveryBestGain} " +
+                $"gain/s={best.GainPerSecond:F1}");
+
+            _lastStrategicAction = new StrategicActionHistory
+            {
+                Type = best.Action.Type,
+                Gain = longHorizon ? best.RecoveryBestGain : best.Gain,
+                TimeMs = best.TotalTimeMs,
+                Accepted = longHorizon ? best.RecoveryBestGain > 0 : best.Accepted
+            };
+        }
+
+        private StrategicActionRecoveryResult RecoverAction(
+            Individual source, Individual? after, StrategicActionSpec action,
+            int seed, int iteration, int recoveryMs = -1)
+        {
+            var start = after ?? source;
+            var budgetMs = recoveryMs >= 0
+                ? recoveryMs
+                : Parameters.StrategicActionRecoveryMs;
+            if (budgetMs <= 0 || action.Type == "stop")
+            {
+                return new StrategicActionRecoveryResult
+                {
+                    After = start,
+                    BestScore = start.currentEstimation,
+                    TimeMs = 0,
+                    Iterations = 0
+                };
+            }
+
+            var clone = start.clone();
+            clone.currentEstimation = start.currentEstimation;
+            clone.ReseedRandom(unchecked(seed + 104729));
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var recoverySpec = new StrategicActionSpec
+            {
+                Type = "continue",
+                BudgetMs = Math.Max(1, budgetMs)
+            };
+
+            // A portfolio switch changes the active operator set; recovery
+            // must continue on the new portfolio, not silently snap back.
+            var previousPortfolio = _strategicPortfolioOverride;
+            if (action.Type == "switch_portfolio")
+                _strategicPortfolioOverride = action.Portfolio;
+            try
+            {
+                var iterations = 0;
+                var best = RunContinueAction(
+                    clone, recoverySpec, iteration, stopwatch, ref iterations);
+                stopwatch.Stop();
+                return new StrategicActionRecoveryResult
+                {
+                    After = best,
+                    BestScore = best.currentEstimation,
+                    TimeMs = stopwatch.ElapsedMilliseconds,
+                    Iterations = iterations
+                };
+            }
+            finally
+            {
+                _strategicPortfolioOverride = previousPortfolio;
+            }
+        }
+
+        private StrategicActionRunResult ExecuteStrategicAction(
+            Individual source, StrategicActionSpec action, int seed, int iteration)
+        {
+            var clone = source.clone();
+            clone.currentEstimation = source.currentEstimation;
+            clone.ReseedRandom(seed);
+
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            Individual? after = null;
+            var iterations = 0;
+
+            switch (action.Type)
+            {
+                case "continue":
+                    after = RunContinueAction(clone, action, iteration, stopwatch, ref iterations);
+                    break;
+                case "repair":
+                    after = RunRepairAction(clone, action, stopwatch);
+                    break;
+                case "targeted_lns":
+                    after = RunTargetedLnsAction(clone, action, stopwatch);
+                    break;
+                case "exact_sub":
+                    after = RunExactSubAction(clone, action, stopwatch);
+                    break;
+                case "ejection_chain":
+                    after = RunEjectionChainAction(clone, action, stopwatch);
+                    break;
+                case "diversify":
+                    after = RunDiversifyAction(clone, action, stopwatch);
+                    break;
+                case "perturb":
+                    after = RunPerturbAction(clone, action, stopwatch);
+                    break;
+                case "switch_portfolio":
+                {
+                    var previous = _strategicPortfolioOverride;
+                    _strategicPortfolioOverride = action.Portfolio;
+                    try
+                    {
+                        after = RunContinueAction(clone, action, iteration, stopwatch, ref iterations);
+                    }
+                    finally
+                    {
+                        _strategicPortfolioOverride = previous;
+                    }
+                    break;
+                }
+                case "stop":
+                    after = clone;
+                    break;
+                default:
+                    // Unknown action type: record the no-op rather than
+                    // silently measuring a different strategy.
+                    after = clone;
+                    break;
+            }
+
+            stopwatch.Stop();
+            return new StrategicActionRunResult
+            {
+                After = after,
+                TimeMs = stopwatch.ElapsedMilliseconds,
+                Iterations = iterations,
+                Seed = seed
+            };
+        }
+
+        private Individual RunContinueAction(
+            Individual start, StrategicActionSpec action, int iterationBase,
+            System.Diagnostics.Stopwatch stopwatch, ref int iterations)
+        {
+            var budget = Math.Max(1, action.BudgetMs);
+            var maxIterations = action.Iterations > 0 ? action.Iterations : int.MaxValue;
+            var current = start;
+            var best = start;
+
+            for (var step = 0; step < maxIterations; step++)
+            {
+                if (stopwatch.ElapsedMilliseconds >= budget || cancelToken.IsCancellationRequested)
+                    break;
+
+                var output = new List<Individual>();
+                GeneticAlgorithm(iterationBase + step, current, null, output);
+                iterations++;
+
+                // Series operators can unassign a partially-moved series in
+                // place. Never let an incomplete state win the greedy step:
+                // it has an artificially low score and would poison the action
+                // label (observed as ~120 unassigned slots in the ITC run).
+                var next = output
+                    .Where(IsComplete)
+                    .Append(current)
+                    .Where(IsComplete)
+                    .OrderByDescending(x => x.currentEstimation)
+                    .FirstOrDefault();
+                if (next == null)
+                    break;
+
+                current = next;
+                if (current.currentEstimation > best.currentEstimation)
+                    best = current;
+            }
+
+            return best;
+        }
+
+        private Individual RunTargetedLnsAction(
+            Individual start, StrategicActionSpec action, System.Diagnostics.Stopwatch stopwatch)
+        {
+            var budget = Math.Max(1, action.BudgetMs);
+            var maxSeries = Math.Clamp(
+                action.SeriesCount > 0 ? action.SeriesCount : 6, 1, 16);
+            var best = start;
+            var rounds = 0;
+            while (stopwatch.ElapsedMilliseconds < budget &&
+                   !cancelToken.IsCancellationRequested &&
+                   rounds++ < 128)
+            {
+                var seriesIds = SelectTargetedLnsSeries(start, maxSeries, rounds - 1);
+                if (seriesIds.Count == 0)
+                    break;
+
+                var remaining = (int)Math.Max(
+                    1, budget - stopwatch.ElapsedMilliseconds);
+                var candidate = start.TryTargetedDestroyRepair(
+                    seriesIds, remaining, randomized: true);
+
+                // If the targeted neighbourhood cannot be repaired, fall back
+                // to one random burst so the action is not a guaranteed no-op.
+                if (candidate == null || !IsComplete(candidate))
+                {
+                    candidate = start.TryDestroyRepair(maxSeries, remaining, 1);
+                }
+
+                if (candidate != null && IsComplete(candidate) &&
+                    candidate.currentEstimation > best.currentEstimation)
+                {
+                    best = candidate;
+                }
+            }
+
+            return best;
+        }
+
+        private List<int> SelectTargetedLnsSeries(
+            Individual individual, int maxSeries, int offset)
+        {
+            var ids = new List<int>();
+            foreach (var hotspot in individual.GetRuleHotspotDetails(8))
+            {
+                foreach (var slot in hotspot.Slots)
+                {
+                    if (individual.Slots.TryGetValue(slot, out var tracker) &&
+                        tracker.SeriesId.HasValue &&
+                        tracker.IsAssigned)
+                    {
+                        ids.Add(tracker.SeriesId.Value);
+                    }
+                }
+            }
+
+            if (ids.Count == 0)
+            {
+                foreach (var hotspot in individual.GetHotspotDetails(8))
+                {
+                    foreach (var slot in hotspot.Slots)
+                    {
+                        if (individual.Slots.TryGetValue(slot, out var tracker) &&
+                            tracker.SeriesId.HasValue &&
+                            tracker.IsAssigned)
+                        {
+                            ids.Add(tracker.SeriesId.Value);
+                        }
+                    }
+                }
+            }
+
+            var distinct = ids.Distinct().ToList();
+            if (distinct.Count == 0)
+                return distinct;
+
+            var start = distinct.Count > 0 ? offset % distinct.Count : 0;
+            return distinct
+                .Skip(start)
+                .Concat(distinct.Take(start))
+                .Take(maxSeries)
+                .ToList();
+        }
+
+        private Individual RunExactSubAction(
+            Individual start, StrategicActionSpec action, System.Diagnostics.Stopwatch stopwatch)
+        {
+            var budget = Math.Max(1, action.BudgetMs);
+            var maxSeries = Math.Clamp(
+                action.SeriesCount > 0 ? action.SeriesCount : 6, 2, 12);
+            var seriesIds = SelectTargetedLnsSeries(start, maxSeries, 0);
+            if (seriesIds.Count == 0)
+                return RunTargetedLnsAction(start, action, stopwatch);
+
+            var remaining = (int)Math.Max(
+                1, budget - stopwatch.ElapsedMilliseconds);
+            var maxNodes = action.Iterations > 0 ? action.Iterations : 20000;
+            var candidate = start.TryExactSubNeighbourhood(
+                seriesIds, remaining, maxNodes);
+            if (candidate == null || !IsComplete(candidate))
+                return start;
+
+            return candidate.currentEstimation > start.currentEstimation
+                ? candidate
+                : start;
+        }
+
+        private Individual RunEjectionChainAction(
+            Individual start, StrategicActionSpec action, System.Diagnostics.Stopwatch stopwatch)
+        {
+            var budget = Math.Max(1, action.BudgetMs);
+            var maxSeries = Math.Clamp(
+                action.SeriesCount > 0 ? action.SeriesCount : 1, 1, 4);
+            var seriesIds = SelectTargetedLnsSeries(start, maxSeries, 0);
+            var targetSeriesId = seriesIds.FirstOrDefault();
+            var maxEvict = action.Attempts > 0
+                ? action.Attempts
+                : Math.Max(1, Parameters.EvictChainMaxClasses);
+
+            var best = start;
+            var rounds = 0;
+            while (stopwatch.ElapsedMilliseconds < budget &&
+                   !cancelToken.IsCancellationRequested &&
+                   rounds++ < 64)
+            {
+                var candidate = start.TryEvictChainMove(
+                    maxEvict,
+                    targetSeriesId == 0 ? null : targetSeriesId);
+                if (candidate != null && IsComplete(candidate) &&
+                    candidate.currentEstimation > best.currentEstimation)
+                {
+                    best = candidate;
+                }
+            }
+
+            return best;
+        }
+
+        private Individual RunDiversifyAction(
+            Individual start, StrategicActionSpec action, System.Diagnostics.Stopwatch stopwatch)
+        {
+            var budget = Math.Max(1, action.BudgetMs);
+            var kickCount = Math.Clamp(
+                action.SeriesCount > 0 ? action.SeriesCount : 8, 2, 32);
+            var kicked = start.clone();
+            kicked.currentEstimation = start.currentEstimation;
+            kicked.Kick(kickCount);
+            if (!IsComplete(kicked))
+                return start;
+
+            var remaining = (int)Math.Max(
+                1, budget - stopwatch.ElapsedMilliseconds);
+            var continueSpec = new StrategicActionSpec
+            {
+                Type = "continue",
+                BudgetMs = remaining
+            };
+            var iterations = 0;
+            var best = RunContinueAction(
+                kicked, continueSpec, 0, stopwatch, ref iterations);
+            return best != null && IsComplete(best) ? best : start;
+        }
+
+        private Individual RunRepairAction(
+            Individual start, StrategicActionSpec action, System.Diagnostics.Stopwatch stopwatch)
+        {
+            var budget = Math.Max(1, action.BudgetMs);
+            var seriesCount = action.SeriesCount > 0
+                ? action.SeriesCount
+                : Math.Max(1, Parameters.DestroyRepairSeriesCount);
+            var attempts = action.Attempts > 0
+                ? action.Attempts
+                : Math.Max(1, Parameters.DestroyRepairAttempts);
+
+            // "Spend the budget on repair" means repeated independent bursts,
+            // not one burst that can fail in 50 ms and leave 950 ms unused.
+            // Repair is improvement-oriented: candidates outside the accepted
+            // loss band are rejected, as in PopulationDestroyRepair. The
+            // perturb action exists for deliberate loss-taking.
+            var maxAcceptedLoss = Math.Max(0, Parameters.DestroyRepairMaxAcceptedLoss);
+            Individual? bestCandidate = null;
+            var rounds = 0;
+            while (stopwatch.ElapsedMilliseconds < budget &&
+                   !cancelToken.IsCancellationRequested &&
+                   rounds++ < 64)
+            {
+                var remaining = (int)Math.Max(1, budget - stopwatch.ElapsedMilliseconds);
+                var candidate = start.TryDestroyRepair(seriesCount, remaining, attempts);
+                if (candidate != null && IsComplete(candidate) &&
+                    candidate.currentEstimation >= start.currentEstimation - maxAcceptedLoss &&
+                    (bestCandidate == null ||
+                     candidate.currentEstimation > bestCandidate.currentEstimation))
+                {
+                    bestCandidate = candidate;
+                }
+            }
+
+            if (bestCandidate == null)
+                return start;
+
+            var relocal = action.RelocalIterations > 0
+                ? action.RelocalIterations
+                : Math.Max(0, Parameters.DestroyRepairRelocalIterations);
+            var best = bestCandidate;
+            for (var i = 0; i < relocal && stopwatch.ElapsedMilliseconds < budget; i++)
+            {
+                var improved = best.TryQuickImprovement(best.currentEstimation, longSeries: i % 2 == 1);
+                if (improved == null)
+                    break;
+                best = improved;
+            }
+
+            // The solver only adopts a repaired state if it beats the source.
+            return best.currentEstimation > start.currentEstimation ? best : start;
+        }
+
+        private Individual RunPerturbAction(
+            Individual start, StrategicActionSpec action, System.Diagnostics.Stopwatch stopwatch)
+        {
+            var budget = Math.Max(1, action.BudgetMs);
+            var loss = action.MaxLoss > 0
+                ? action.MaxLoss
+                : Parameters.IlsChainKickLoss > 0
+                    ? Parameters.IlsChainKickLoss
+                    : Math.Max(1, Parameters.DestroyRepairMaxAcceptedLoss);
+            var moves = action.Moves > 0
+                ? action.Moves
+                : Math.Max(1, Parameters.IlsChainKickMoves);
+
+            Individual? bestCandidate = null;
+            var rounds = 0;
+            while (stopwatch.ElapsedMilliseconds < budget &&
+                   !cancelToken.IsCancellationRequested &&
+                   rounds++ < 64)
+            {
+                var remaining = (int)Math.Max(1, budget - stopwatch.ElapsedMilliseconds);
+                var candidate = start.TryChainPerturb(remaining, loss, moves);
+                if (candidate == null)
+                {
+                    candidate = start.TryPerturb(
+                        Math.Max(1, Parameters.IlsKickSeriesCount),
+                        remaining,
+                        3,
+                        loss);
+                }
+                if (candidate != null && IsComplete(candidate) &&
+                    (bestCandidate == null ||
+                     candidate.currentEstimation > bestCandidate.currentEstimation))
+                {
+                    bestCandidate = candidate;
+                }
+            }
+
+            if (bestCandidate == null)
+                return start;
+
+            var relocal = action.RelocalIterations > 0
+                ? action.RelocalIterations
+                : Math.Max(1, Parameters.IlsRepairIterations);
+            var best = bestCandidate;
+            for (var i = 0; i < relocal && stopwatch.ElapsedMilliseconds < budget; i++)
+            {
+                var improved = best.TryQuickImprovement(best.currentEstimation, longSeries: i % 2 == 1);
+                if (improved == null)
+                    break;
+                best = improved;
+            }
+
+            return best;
+        }
+
+        private StrategicActionOutcome BuildStrategicActionOutcome(
+            Individual source, Individual? after, StrategicActionRecoveryResult recovery,
+            StrategicActionSpec action, StrategicActionRunResult run, int repeat, int bestBefore)
+        {
+            var immediatePost = after ?? source;
+            // Defensive: no incomplete state may become a decision label.
+            if (!IsComplete(immediatePost))
+                immediatePost = source;
+            var recoveryPost = recovery.After ?? immediatePost;
+            if (!IsComplete(recoveryPost))
+                recoveryPost = source;
+
+            var scoreBefore = source.currentEstimation;
+            var immediateScore = immediatePost.currentEstimation;
+            var recoveryScore = recoveryPost.currentEstimation;
+            var bestAfter = Math.Max(bestBefore, immediateScore);
+            var recoveryBestAfter = Math.Max(
+                bestBefore, Math.Max(immediateScore, recoveryScore));
+            var gain = immediateScore - scoreBefore;
+            var bestGain = bestAfter - bestBefore;
+            var recoveryGain = recoveryScore - scoreBefore;
+            var recoveryBestGain = recoveryBestAfter - bestBefore;
+            var timeMs = Math.Max(0, run.TimeMs);
+            var totalTimeMs = Math.Max(0, run.TimeMs + recovery.TimeMs);
+            var gainPerSecond = timeMs > 0 ? gain * 1000.0 / timeMs : gain;
+            var changed = ChangedSeries(source, recoveryPost);
+
+            return new StrategicActionOutcome
+            {
+                Action = action,
+                Repeat = repeat,
+                Seed = run.Seed,
+                ScoreBefore = scoreBefore,
+                ImmediateScoreAfter = immediateScore,
+                ImmediateGain = gain,
+                RecoveryScoreAfter = recoveryScore,
+                RecoveryBestAfter = recoveryBestAfter,
+                RecoveryGain = recoveryGain,
+                RecoveryBestGain = recoveryBestGain,
+                RecoveryTimeMs = Math.Max(0, recovery.TimeMs),
+                TotalTimeMs = totalTimeMs,
+                ScoreAfter = immediateScore,
+                BestBefore = bestBefore,
+                BestAfter = bestAfter,
+                Gain = gain,
+                BestGain = bestGain,
+                GainPerSecond = gainPerSecond,
+                TimeMs = timeMs,
+                Iterations = run.Iterations + recovery.Iterations,
+                Accepted = recoveryBestGain > 0 || gain > 0,
+                Recovered = recoveryScore >= scoreBefore,
+                Unassigned = recoveryPost.Slots.Values.Count(x => !x.IsAssigned),
+                ChangedCount = changed.Count,
+                ChangedSeries = changed
+            };
+        }
+
+        private StrategicActionTransitionRecord BuildStrategicActionTransition(
+            StateSnapshot snapshot, int iteration, Individual source, Individual? after,
+            StrategicActionOutcome outcome)
+        {
+            var post = after != null && IsComplete(after) ? after : source;
+            var sourcePositions = SeriesPositions(source);
+            var postPositions = SeriesPositions(post);
+            var changed = new List<string>();
+            var delta = new Dictionary<string, SeriesPosition>();
+
+            foreach (var (seriesKey, position) in postPositions)
+            {
+                if (!sourcePositions.TryGetValue(seriesKey, out var before) ||
+                    before.Date != position.Date ||
+                    before.Pair != position.Pair ||
+                    before.ClassroomId != position.ClassroomId)
+                {
+                    changed.Add(seriesKey);
+                    delta[seriesKey] = position;
+                }
+            }
+
+            return new StrategicActionTransitionRecord
+            {
+                SchemaVersion = "0.2",
+                SnapshotId = snapshot.SnapshotId,
+                RunId = snapshot.RunId,
+                InstanceId = snapshot.InstanceId,
+                PopulationIndex = snapshot.PopulationIndex,
+                Iteration = iteration,
+                Action = outcome.Action,
+                Repeat = outcome.Repeat,
+                Seed = outcome.Seed,
+                ScoreBefore = outcome.ScoreBefore,
+                ScoreAfter = outcome.ScoreAfter,
+                ImmediateScoreAfter = outcome.ImmediateScoreAfter,
+                RecoveryScoreAfter = outcome.RecoveryScoreAfter,
+                RecoveryBestAfter = outcome.RecoveryBestAfter,
+                RecoveryGain = outcome.RecoveryGain,
+                RecoveryBestGain = outcome.RecoveryBestGain,
+                RecoveryTimeMs = outcome.RecoveryTimeMs,
+                BestBefore = outcome.BestBefore,
+                BestAfter = outcome.BestAfter,
+                Gain = outcome.Gain,
+                BestGain = outcome.BestGain,
+                Milliseconds = outcome.TimeMs,
+                Iterations = outcome.Iterations,
+                Accepted = outcome.Accepted,
+                Recovered = outcome.Recovered,
+                Unassigned = outcome.Unassigned,
+                ChangedSeries = changed,
+                PostSeries = delta
+            };
+        }
+
+        private StrategicStateCard BuildStrategicStateCard(
+            StateSnapshot snapshot, List<Individual> pool, int baseScore)
+        {
+            return new StrategicStateCard
+            {
+                SchemaVersion = "0.2",
+                SnapshotId = snapshot.SnapshotId,
+                RunId = snapshot.RunId,
+                InstanceId = snapshot.InstanceId,
+                PopulationIndex = snapshot.PopulationIndex,
+                Iteration = snapshot.Iteration,
+                Score = snapshot.Score,
+                BestScore = snapshot.BestScore,
+                BaseScore = baseScore,
+                Stagnation = snapshot.Stagnation,
+                ElapsedMs = snapshot.ElapsedMs,
+                RemainingMs = Parameters.TimeoutInSeconds > 0
+                    ? Math.Max(0, Parameters.TimeoutInSeconds * 1000L - snapshot.ElapsedMs)
+                    : 0,
+                LineageTag = snapshot.LineageTag,
+                CheapEngineAvailable = snapshot.CheapEngineAvailable,
+                Portfolio = Parameters.Adapter ?? "series",
+                AdaptivePortfolio = Parameters.AdaptiveOperationPortfolio,
+                Instance = BuildInstanceSummary(),
+                Population = pool
+                    .Select((x, index) => new PopulationCard
+                    {
+                        Index = index,
+                        Score = x.currentEstimation,
+                        Lineage = x.LineageTag
+                    })
+                    .OrderByDescending(x => x.Score)
+                    .Take(8)
+                    .ToList(),
+                TopSeries = snapshot.Series
+                    .OrderByDescending(x => x.Heat)
+                    .ThenByDescending(x => x.StructuralScore)
+                    .ThenByDescending(x => x.ConflictDegree)
+                    .Take(12)
+                    .ToList(),
+                Hotspots = snapshot.Hotspots.Take(8).ToList(),
+                RecentOps = snapshot.RecentOps.Take(10).ToList(),
+                Actions = _strategicActions.ToList(),
+                LastAction = _lastStrategicAction,
+                Question = "Which strategic action should be executed next?"
+            };
+        }
+
+        private static List<string> ChangedSeries(Individual source, Individual post)
+        {
+            var sourcePositions = SeriesPositions(source);
+            var postPositions = SeriesPositions(post);
+            var changed = new List<string>();
+            foreach (var (seriesKey, position) in postPositions)
+            {
+                if (!sourcePositions.TryGetValue(seriesKey, out var before) ||
+                    before.Date != position.Date ||
+                    before.Pair != position.Pair ||
+                    before.ClassroomId != position.ClassroomId)
+                {
+                    changed.Add(seriesKey);
+                }
+            }
+            return changed;
+        }
+
+        private int StrategicForkSeed(string snapshotId, int actionIndex, int repeat)
+        {
+            var seed = Parameters.RandomSeed != 0 ? Parameters.RandomSeed : 12345;
+            var hash = 17;
+            foreach (var character in snapshotId)
+                hash = unchecked(hash * 31 + character);
+            return unchecked(seed + hash * 1009 + actionIndex * 101 + repeat + 7919);
+        }
+
+        private sealed class StrategicActionRunResult
+        {
+            public Individual? After { get; set; }
+            public long TimeMs { get; set; }
+            public int Iterations { get; set; }
+            public int Seed { get; set; }
+        }
+
+        private sealed class StrategicActionRecoveryResult
+        {
+            public Individual? After { get; set; }
+            public int BestScore { get; set; }
+            public long TimeMs { get; set; }
+            public int Iterations { get; set; }
+        }
+
+
+        private List<(Individual Individual, int Index)> SelectSnapshotSources(List<Individual> pool)
+        {
+            var candidates = CompletePool(pool);
+            if (candidates.Count == 0)
+                return new List<(Individual, int)>();
+
+            var source = (Parameters.CounterfactualSource ?? "best").Trim().ToLowerInvariant();
+            return source switch
+            {
+                "all" => candidates,
+                "worst" => new List<(Individual, int)> { candidates[^1] },
+                "random" => new List<(Individual, int)> { RandomSnapshotSource(candidates) },
+                _ => new List<(Individual, int)> { candidates[0] }
+            };
+        }
+
+        private (Individual Individual, int Index) RandomSnapshotSource(List<Individual> pool)
+        {
+            // Separate RNG: snapshot selection must not perturb the search.
+            var index = _snapshotRandom.Next(pool.Count);
+            return (pool[index], index);
+        }
+
+        private (Individual Individual, int Index) RandomSnapshotSource(
+            List<(Individual Individual, int Index)> candidates) =>
+            candidates[_snapshotRandom.Next(candidates.Count)];
+
+        private StateSnapshot BuildStateSnapshot(
+            Individual individual, int iteration, int bestScore, int baseScore, int stagnation,
+            int populationIndex)
+        {
+            var snapshotId = $"{_snapshotWriter!.RunId}-{++_snapshotSequence:D5}-P{populationIndex}";
+            var heatBySlot = BuildHeatMap(individual);
+            return new StateSnapshot
+            {
+                SnapshotId = snapshotId,
+                RunId = _snapshotWriter.RunId,
+                InstanceId = Root.Id.ToString(),
+                PopulationIndex = populationIndex,
+                Iteration = iteration,
+                Score = individual.currentEstimation,
+                BestScore = bestScore,
+                BaseScore = baseScore,
+                Stagnation = stagnation,
+                ElapsedMs = _runStopwatch.ElapsedMilliseconds,
+                LineageTag = individual.LineageTag,
+                CheapEngineAvailable = individual.HasCheapEngine,
+                Series = BuildSeriesStates(individual, heatBySlot),
+                Hotspots = BuildHotspots(individual, heatBySlot),
+                RecentOps = TakeRecentOps()
+            };
+        }
+
+        private static Dictionary<IScheduleSlot, double> BuildHeatMap(Individual individual)
+        {
+            var heat = new Dictionary<IScheduleSlot, double>();
+            foreach (var (weight, slots) in individual.GetHotspotDetails(64))
+            {
+                foreach (var slot in slots)
+                {
+                    var current = heat.TryGetValue(slot, out var value) ? value : 0d;
+                    heat[slot] = Math.Max(current, weight);
+                }
+            }
+            return heat;
+        }
+
+        private List<SeriesState> BuildSeriesStates(
+            Individual individual, Dictionary<IScheduleSlot, double> heatBySlot)
+        {
+            var teacherLoad = new Dictionary<(long TeacherId, DateTime Date, int Pair), int>();
+            var groupLoad = new Dictionary<(long GroupId, DateTime Date, int Pair), int>();
+
+            foreach (var tracker in individual.Slots.Values.Where(x => x.IsAssigned))
+            {
+                var slot = tracker.ScheduleSlot;
+                var teacherKey = (slot.GroupSubject.Teacher?.Id ?? 0, slot.Date, slot.PairNumber);
+                teacherLoad[teacherKey] = teacherLoad.TryGetValue(teacherKey, out var teacherCount)
+                    ? teacherCount + 1
+                    : 1;
+
+                foreach (var group in slot.GroupSubject.Groups)
+                {
+                    var groupKey = (group.Id, slot.Date, slot.PairNumber);
+                    groupLoad[groupKey] = groupLoad.TryGetValue(groupKey, out var groupCount)
+                        ? groupCount + 1
+                        : 1;
+                }
+            }
+
+            var result = new List<SeriesState>();
+            var seen = new HashSet<string>();
+            var firsts = individual.Slots.Values.Where(x => x.IsFirstTrackerInSeries).ToList();
+            if (firsts.Count == 0)
+                firsts = individual.Slots.Values.ToList();
+            var maxDomainSize = firsts.Select(x => x.AvailableDomains.Count).DefaultIfEmpty(0).Max();
+
+            foreach (var tracker in firsts)
+            {
+                var slot = tracker.ScheduleSlot;
+                var seriesKey = SnapshotWriter.SeriesKey(slot);
+                if (!seen.Add(seriesKey))
+                    continue;
+
+                var conflictDegree = 0;
+                if (tracker.IsAssigned)
+                {
+                    var teacherKey = (slot.GroupSubject.Teacher?.Id ?? 0, slot.Date, slot.PairNumber);
+                    conflictDegree += Math.Max(0,
+                        (teacherLoad.TryGetValue(teacherKey, out var teacherCount) ? teacherCount : 1) - 1);
+
+                    foreach (var group in slot.GroupSubject.Groups)
+                    {
+                        var groupKey = (group.Id, slot.Date, slot.PairNumber);
+                        conflictDegree += Math.Max(0,
+                            (groupLoad.TryGetValue(groupKey, out var groupCount) ? groupCount : 1) - 1);
+                    }
+                }
+
+                result.Add(new SeriesState
+                {
+                    SeriesKey = seriesKey,
+                    Date = slot.Date,
+                    Pair = slot.PairNumber,
+                    ClassroomId = slot.Classroom?.Id,
+                    Assigned = tracker.IsAssigned,
+                    DomainSize = tracker.AvailableDomains.Count,
+                    Heat = heatBySlot.TryGetValue(slot, out var heat) ? heat : 0d,
+                    ConflictDegree = conflictDegree,
+                    StructuralScore = conflictDegree + Math.Max(0, maxDomainSize - tracker.AvailableDomains.Count),
+                    IsFirst = tracker.IsFirstTrackerInSeries,
+                    IsLowDaysDanger = tracker.IsLowDaysDanger
+                });
+            }
+
+            return result;
+        }
+
+        private List<HotspotInfo> BuildHotspots(
+            Individual individual,
+            Dictionary<IScheduleSlot, double>? heatBySlot = null)
+        {
+            var result = new List<HotspotInfo>();
+            foreach (var hotspot in individual.GetRuleHotspotDetails(8))
+            {
+                var slots = hotspot.Slots;
+                if (slots.Count == 0)
+                    continue;
+
+                var first = slots[0];
+                var trackers = slots
+                    .Select(slot => individual.Slots.TryGetValue(slot, out var tracker)
+                        ? tracker
+                        : null)
+                    .Where(tracker => tracker != null && tracker.IsAssigned)
+                    .GroupBy(tracker => SnapshotWriter.SeriesKey(tracker!.ScheduleSlot))
+                    .Select(group => group.First()!)
+                    .ToList();
+                var domains = trackers
+                    .Select(tracker => tracker.AvailableDomains.Count)
+                    .ToList();
+                var heat = trackers
+                    .Select(tracker =>
+                        heatBySlot != null &&
+                        heatBySlot.TryGetValue(tracker.ScheduleSlot, out var value)
+                            ? value
+                            : 0d)
+                    .ToList();
+
+                result.Add(new HotspotInfo
+                {
+                    Source = "cheap_eval",
+                    Weight = hotspot.Weight,
+                    RuleId = hotspot.RuleId,
+                    RuleName = hotspot.RuleName,
+                    RuleValue = hotspot.Value,
+                    RuleBaseline = hotspot.Baseline,
+                    RuleDelta = hotspot.Value - hotspot.Baseline,
+                    Unit = hotspot.Unit,
+                    SeriesCount = trackers.Count,
+                    SeriesDomainMean = domains.Count > 0 ? domains.Average() : 0d,
+                    SeriesDomainMin = domains.Count > 0 ? domains.Min() : 0,
+                    SeriesHeatMean = heat.Count > 0 ? heat.Average() : 0d,
+                    SeriesLowDaysCount = trackers.Count(tracker => tracker.IsLowDaysDanger),
+                    SlotKeys = slots.Select(SnapshotWriter.SlotKey).Distinct().ToList(),
+                    SeriesKeys = slots.Select(SnapshotWriter.SeriesKey).Distinct().ToList(),
+                    TeacherIds = slots.Select(x => x.GroupSubject.Teacher?.Id ?? 0).Distinct().ToList(),
+                    GroupIds = slots.SelectMany(x => x.GroupSubject.Groups).Select(x => x.Id).Distinct().ToList(),
+                    Date = first.Date,
+                    Pair = first.PairNumber
+                });
+            }
+
+            // ITC generated scripts are often not cell-decomposable, so the
+            // cheap-eval hotspot list is empty. Fall back to a structural
+            // proxy: dense + constrained series. It is not a rule hotspot, but
+            // it gives the decision model a usable, non-leaking state signal.
+            if (result.Count == 0)
+            {
+                var firstBySeries = individual.Slots.Values
+                    .Where(x => x.IsFirstTrackerInSeries)
+                    .GroupBy(x => SnapshotWriter.SeriesKey(x.ScheduleSlot))
+                    .ToDictionary(g => g.Key, g => g.First());
+
+                foreach (var state in BuildSeriesStates(individual, new Dictionary<IScheduleSlot, double>())
+                             .OrderByDescending(x => x.StructuralScore)
+                             .ThenBy(x => x.DomainSize)
+                             .Take(8))
+                {
+                    if (!firstBySeries.TryGetValue(state.SeriesKey, out var tracker))
+                        continue;
+
+                    var slot = tracker.ScheduleSlot;
+                    result.Add(new HotspotInfo
+                    {
+                        Source = "structural",
+                        Weight = state.StructuralScore,
+                        SlotKeys = new List<string> { SnapshotWriter.SlotKey(slot) },
+                        SeriesKeys = new List<string> { state.SeriesKey },
+                        TeacherIds = new List<long> { slot.GroupSubject.Teacher?.Id ?? 0 },
+                        GroupIds = slot.GroupSubject.Groups.Select(x => x.Id).Distinct().ToList(),
+                        Date = slot.Date,
+                        Pair = slot.PairNumber
+                    });
+                }
+            }
+
+            return result;
+        }
+
+        private List<RecentOperationInfo> TakeRecentOps()
+        {
+            lock (_recentOpsLock)
+                return _recentOperations.Reverse().Take(12).ToList();
+        }
+
+        private void CollectCounterfactuals(Individual source, StateSnapshot snapshot, int iteration)
+        {
+            var operations = SnapshotWriter.ParseOps(Parameters.CounterfactualOps, Parameters.Adapter);
+            if (operations.Count == 0)
+                return;
+
+            _operations ??= new SeriesOperations(this);
+            var sourceScore = source.currentEstimation;
+            var candidates = new List<CandidateRecord>();
+
+            var savedPopulation = population;
+            var savedGeneration = newGeneration;
+            var savedParallel = _parallelRun;
+            _collectingCounterfactual = true;
+
+            try
+            {
+                population = new List<Individual> { source };
+                _parallelRun = false;
+
+                foreach (var operation in operations)
+                {
+                    if (cancelToken.IsCancellationRequested)
+                        break;
+                    if (Parameters.CounterfactualMaxMilliseconds > 0 &&
+                        _counterfactualElapsedMs >= Parameters.CounterfactualMaxMilliseconds)
+                        break;
+
+                    Individual? best = null;
+                    var bestScore = int.MinValue;
+                    var repeatGains = new List<int>();
+                    long totalMilliseconds = 0;
+
+                    try
+                    {
+                        for (var repeat = 0; repeat < Math.Max(1, Parameters.CounterfactualRepeats); repeat++)
+                        {
+                            if (cancelToken.IsCancellationRequested)
+                                break;
+                            if (Parameters.CounterfactualMaxMilliseconds > 0 &&
+                                _counterfactualElapsedMs >= Parameters.CounterfactualMaxMilliseconds)
+                                break;
+
+                            var clone = source.clone();
+                            clone.currentEstimation = sourceScore;
+                            clone.ReseedRandom(ForkSeed(snapshot.SnapshotId, operation, repeat));
+
+                            var output = new List<Individual>();
+                            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                            _operations.Run(operation, clone, output);
+                            stopwatch.Stop();
+                            totalMilliseconds += stopwatch.ElapsedMilliseconds;
+                            _counterfactualElapsedMs += stopwatch.ElapsedMilliseconds;
+
+                            var accepted = output
+                                .Where(IsComplete)
+                                .OrderByDescending(x => x.currentEstimation)
+                                .FirstOrDefault();
+                            var after = accepted?.currentEstimation ?? sourceScore;
+                            repeatGains.Add(after - sourceScore);
+
+                            if (accepted != null && (best == null || accepted.currentEstimation > bestScore))
+                            {
+                                best = accepted;
+                                bestScore = accepted.currentEstimation;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogWarning(ex, "Counterfactual op {Operation} failed on snapshot {Snapshot}",
+                            operation, snapshot.SnapshotId);
+                    }
+
+                    var scoreAfter = best?.currentEstimation ?? sourceScore;
+                    var gain = scoreAfter - sourceScore;
+                    var horizonScore = scoreAfter;
+                    var horizonGain = gain;
+
+                    if (Parameters.CounterfactualHorizon > 0)
+                    {
+                        var rollout = (best ?? source).clone();
+                        rollout.currentEstimation = scoreAfter;
+                        var current = scoreAfter;
+                        for (var step = 0; step < Parameters.CounterfactualHorizon; step++)
+                        {
+                            if (cancelToken.IsCancellationRequested)
+                                break;
+                            var improved = rollout.TryQuickImprovement(
+                                current, longSeries: step % 2 == 1);
+                            if (improved == null || !IsComplete(improved))
+                                break;
+                            rollout = improved;
+                            current = improved.currentEstimation;
+                        }
+                        horizonScore = current;
+                        horizonGain = horizonScore - sourceScore;
+                    }
+
+                    candidates.Add(new CandidateRecord
+                    {
+                        Operation = operation,
+                        OperationName = SnapshotWriter.OperationName(operation),
+                        ScoreAfter = scoreAfter,
+                        Gain = gain,
+                        HorizonScoreAfter = horizonScore,
+                        HorizonGain = horizonGain,
+                        Milliseconds = totalMilliseconds,
+                        Accepted = gain > 0,
+                        RepeatGains = repeatGains
+                    });
+
+                    var post = best ?? source;
+                    _snapshotWriter!.AppendTransition(BuildTransitionRecord(
+                        snapshot, iteration, operation, source, post, sourceScore,
+                        scoreAfter, horizonScore, horizonGain, totalMilliseconds));
+                }
+            }
+            finally
+            {
+                population = savedPopulation;
+                newGeneration = savedGeneration;
+                _parallelRun = savedParallel;
+                _collectingCounterfactual = false;
+            }
+
+            var bestCandidate = candidates.OrderByDescending(x => x.Gain).FirstOrDefault();
+            var bestHorizonCandidate = candidates.OrderByDescending(x => x.HorizonGain).FirstOrDefault();
+            _snapshotWriter!.AppendDecision(new DecisionRecord
+            {
+                SnapshotId = snapshot.SnapshotId,
+                RunId = snapshot.RunId,
+                InstanceId = snapshot.InstanceId,
+                PopulationIndex = snapshot.PopulationIndex,
+                Iteration = iteration,
+                Score = snapshot.Score,
+                BestScore = snapshot.BestScore,
+                Stagnation = snapshot.Stagnation,
+                ElapsedMs = snapshot.ElapsedMs,
+                CheapEngineAvailable = snapshot.CheapEngineAvailable,
+                HotspotSource = snapshot.Hotspots.Any(h => h.Source == "cheap_eval")
+                    ? "cheap_eval"
+                    : snapshot.Hotspots.Count > 0 ? "structural" : "none",
+                Instance = BuildInstanceSummary(),
+                Hotspots = snapshot.Hotspots.Take(8).ToList(),
+                RecentOps = snapshot.RecentOps.Take(10).ToList(),
+                Candidates = candidates,
+                BestOp = bestCandidate is { Gain: > 0 } ? bestCandidate.OperationName : "none",
+                BestGain = bestCandidate is { Gain: > 0 } ? bestCandidate.Gain : 0,
+                BestHorizonOp = bestHorizonCandidate is { HorizonGain: > 0 } ? bestHorizonCandidate.OperationName : "none",
+                BestHorizonGain = bestHorizonCandidate is { HorizonGain: > 0 } ? bestHorizonCandidate.HorizonGain : 0,
+                LabelSource = Parameters.CounterfactualHorizon > 0
+                    ? "counterfactual_horizon"
+                    : "counterfactual"
+            });
+        }
+
+        private TransitionRecord BuildTransitionRecord(
+            StateSnapshot snapshot,
+            int iteration,
+            int operation,
+            Individual source,
+            Individual post,
+            int scoreBefore,
+            int scoreAfter,
+            int horizonScore,
+            int horizonGain,
+            long milliseconds)
+        {
+            var sourcePositions = SeriesPositions(source);
+            var postPositions = SeriesPositions(post);
+            var changed = new List<string>();
+            var delta = new Dictionary<string, SeriesPosition>();
+
+            foreach (var (seriesKey, position) in postPositions)
+            {
+                if (!sourcePositions.TryGetValue(seriesKey, out var before) ||
+                    before.Date != position.Date ||
+                    before.Pair != position.Pair ||
+                    before.ClassroomId != position.ClassroomId)
+                {
+                    changed.Add(seriesKey);
+                    delta[seriesKey] = position;
+                }
+            }
+
+            return new TransitionRecord
+            {
+                SnapshotId = snapshot.SnapshotId,
+                RunId = snapshot.RunId,
+                PopulationIndex = snapshot.PopulationIndex,
+                Iteration = iteration,
+                Operation = operation,
+                OperationName = SnapshotWriter.OperationName(operation),
+                ScoreBefore = scoreBefore,
+                ScoreAfter = scoreAfter,
+                Gain = scoreAfter - scoreBefore,
+                HorizonScoreAfter = horizonScore,
+                HorizonGain = horizonGain,
+                Milliseconds = milliseconds,
+                ChangedSeries = changed,
+                PostSeries = delta
+            };
+        }
+
+        private static Dictionary<string, SeriesPosition> SeriesPositions(Individual individual)
+        {
+            var result = new Dictionary<string, SeriesPosition>();
+            foreach (var tracker in individual.Slots.Values.Where(x => x.IsFirstTrackerInSeries))
+            {
+                var slot = tracker.ScheduleSlot;
+                result[SnapshotWriter.SeriesKey(slot)] = new SeriesPosition
+                {
+                    Date = slot.Date,
+                    Pair = slot.PairNumber,
+                    ClassroomId = slot.Classroom?.Id
+                };
+            }
+            return result;
+        }
+
+        private InstanceSummary BuildInstanceSummary()
+        {
+            var allSlots = Root.GroupSubjects.SelectMany(x => x.ScheduleSlots).ToList();
+            return new InstanceSummary
+            {
+                GroupSubjects = Root.GroupSubjects.Count,
+                Slots = allSlots.Count,
+                Series = allSlots.Select(SnapshotWriter.SeriesKey).Distinct().Count(),
+                Teachers = Root.GroupSubjects.Select(x => x.Teacher?.Id ?? 0).Distinct().Count(),
+                StudentGroups = Root.GroupSubjects.SelectMany(x => x.Groups).Select(x => x.Id).Distinct().Count(),
+                Classrooms = Root.Classrooms.Count,
+                MaxLessonsPerDay = Root.MaxLessonsPerDay,
+                Days = Math.Max(1, (int)(Root.EndSeason.Date - Root.BeginSeason.Date).TotalDays + 1)
+            };
+        }
+
+        private int ForkSeed(string snapshotId, int operation, int repeat)
+        {
+            var seed = Parameters.RandomSeed != 0 ? Parameters.RandomSeed : 12345;
+            var hash = 17;
+            foreach (var character in snapshotId)
+                hash = unchecked(hash * 31 + character);
+            return unchecked(seed + hash * 1009 + operation * 101 + repeat);
+        }
+
         #endregion
     
 }
