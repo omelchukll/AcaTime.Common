@@ -19,6 +19,10 @@
 </PropertyGroup>
 
 <ItemGroup>
+    <InternalsVisibleTo Include="AcaTime.Algorithm.Genetic.Tests" />
+</ItemGroup>
+
+<ItemGroup>
     <ProjectReference Include="..\AcaTime.Algorithm.Default\AcaTime.Algorithm.Default.csproj" />
     <ProjectReference Include="..\AcaTime.ScheduleCommon\AcaTime.ScheduleCommon.csproj" />
 <!-- todo прибрати коли вийде згенерувати популяцію іншим чином-->

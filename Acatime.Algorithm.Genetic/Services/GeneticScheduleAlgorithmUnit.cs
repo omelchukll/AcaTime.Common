@@ -2855,13 +2855,28 @@ public class GeneticScheduleAlgorithmUnit
                 if (!Enabled(strategy))
                     return;
                 var ids = AddRelatedSeries(
-                    source, seriesIds, targetOverride > 0 ? targetOverride : targetCount);
+                    source, seriesIds, targetOverride > 0 ? targetOverride : targetCount, seriesStates);
                 if (ids.Count == 0)
                     return;
-                // The ejection-chain action targets one series at a time.
+                // The ejection-chain action targets one series at a time; pick
+                // the series in the seed with the strongest 2-hop augmenting-path topology.
                 if (string.Equals(strategy, "ejection_chain", StringComparison.OrdinalIgnoreCase) &&
                     ids.Count > 1)
-                    ids = ids.Take(1).ToList();
+                {
+                    ids = ids
+                        .OrderByDescending(id =>
+                        {
+                            var tr = source.FirstTrackers.FirstOrDefault(
+                                x => x.SeriesId == id && x.IsFirstTrackerInSeries);
+                            if (tr == null) return -1;
+                            var k = SnapshotWriter.SeriesKey(tr.ScheduleSlot);
+                            return seriesStates.TryGetValue(k, out var st)
+                                ? st.EjectableDomainCount * 100 + st.SingleBlockerDomainCount * 10 + st.FreeDomainCount
+                                : 0;
+                        })
+                        .Take(1)
+                        .ToList();
+                }
                 // The same series set can be meaningful for different strategies
                 // (e.g. targeted LNS vs exact DFS), so the strategy is part of the key.
                 var key = strategy + ":" + string.Join(",", ids.OrderBy(x => x));
@@ -2985,16 +3000,26 @@ public class GeneticScheduleAlgorithmUnit
             // primitive.
             if (ruleHotspots.Count == 0 && Enabled("ejection_chain"))
             {
+                var ejectablePool = source.FirstTrackers
+                    .Where(x => x.IsAssigned && x.SeriesId.HasValue && x.AvailableDomains.Count > 1)
+                    .Where(x =>
+                    {
+                        var k = SnapshotWriter.SeriesKey(x.ScheduleSlot);
+                        return seriesStates.TryGetValue(k, out var st) &&
+                               (st.EjectableDomainCount > 0 || st.SingleBlockerDomainCount > 0);
+                    })
+                    .ToList();
+                if (ejectablePool.Count == 0)
+                {
+                    ejectablePool = source.FirstTrackers
+                        .Where(x => x.IsAssigned && x.SeriesId.HasValue && x.AvailableDomains.Count > 1)
+                        .ToList();
+                }
                 for (var i = 0; i < 2; i++)
                 {
-                    if (specs.Count >= Parameters.CandidateMaxPerState)
+                    if (specs.Count >= Parameters.CandidateMaxPerState || ejectablePool.Count == 0)
                         break;
-                    var assigned = source.FirstTrackers
-                        .Where(x => x.IsAssigned && x.SeriesId.HasValue)
-                        .ToList();
-                    if (assigned.Count == 0)
-                        break;
-                    var pick = assigned[_candidateRandom.Next(assigned.Count)];
+                    var pick = ejectablePool[_candidateRandom.Next(ejectablePool.Count)];
                     AddCandidate(
                         "random_eject",
                         new[] { pick.SeriesId!.Value },
@@ -3062,7 +3087,8 @@ public class GeneticScheduleAlgorithmUnit
         }
 
         private List<int> AddRelatedSeries(
-            Individual source, IEnumerable<int> seedIds, int targetCount)
+            Individual source, IEnumerable<int> seedIds, int targetCount,
+            Dictionary<string, SeriesState>? seriesStates = null)
         {
             var selected = seedIds
                 .Distinct()
@@ -3083,6 +3109,27 @@ public class GeneticScheduleAlgorithmUnit
             }
 
             var selectedIds = selected.Select(x => x.SeriesId!.Value).ToHashSet();
+            var blockerIds = new List<int>();
+            if (seriesStates != null)
+            {
+                var blockerKeys = selected
+                    .Select(x => SnapshotWriter.SeriesKey(x.ScheduleSlot))
+                    .Where(k => seriesStates.ContainsKey(k))
+                    .SelectMany(k => seriesStates[k].SingleBlockerSeriesKeys)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToHashSet(StringComparer.Ordinal);
+                if (blockerKeys.Count > 0)
+                {
+                    blockerIds = source.FirstTrackers
+                        .Where(x => x.IsAssigned && x.SeriesId.HasValue &&
+                                    !selectedIds.Contains(x.SeriesId.Value) &&
+                                    blockerKeys.Contains(SnapshotWriter.SeriesKey(x.ScheduleSlot)))
+                        .Select(x => x.SeriesId!.Value)
+                        .Distinct()
+                        .ToList();
+                }
+            }
+
             var teacherIds = selected
                 .Select(x => x.ScheduleSlot.GroupSubject.Teacher?.Id ?? 0)
                 .ToHashSet();
@@ -3102,6 +3149,7 @@ public class GeneticScheduleAlgorithmUnit
 
             var result = selected
                 .Select(x => x.SeriesId!.Value)
+                .Concat(blockerIds)
                 .Concat(related.Select(x => x.SeriesId!.Value))
                 .Distinct()
                 .Take(Math.Max(Math.Max(1, targetCount), selectedIds.Count))
@@ -3138,6 +3186,14 @@ public class GeneticScheduleAlgorithmUnit
                 }
             }
 
+            var keySet = seriesKeys.ToHashSet(StringComparer.Ordinal);
+            var unlockedDomains = states.Sum(s => s.SingleBlockerSeriesKeys.Count(b => keySet.Contains(b)));
+            var externalBlockers = states
+                .SelectMany(s => s.SingleBlockerSeriesKeys)
+                .Where(b => !keySet.Contains(b))
+                .Distinct(StringComparer.Ordinal)
+                .Count();
+
             return new CandidateFeatureSet
             {
                 SeriesCount = states.Count,
@@ -3154,7 +3210,17 @@ public class GeneticScheduleAlgorithmUnit
                     .SelectMany(x => x.ScheduleSlot.GroupSubject.Groups)
                     .Select(x => x.Id).Distinct().Count(),
                 RuleWeightMax = ruleWeight,
-                RuleDeltaSum = ruleDelta
+                RuleDeltaSum = ruleDelta,
+                FreeDomainMean = states.Count > 0 ? states.Average(x => x.FreeDomainCount) : 0d,
+                FreeDomainSum = states.Sum(x => x.FreeDomainCount),
+                SingleBlockerDomainMean = states.Count > 0 ? states.Average(x => x.SingleBlockerDomainCount) : 0d,
+                EjectableDomainMean = states.Count > 0 ? states.Average(x => x.EjectableDomainCount) : 0d,
+                EjectableDomainSum = states.Sum(x => x.EjectableDomainCount),
+                MultiBlockerDomainMean = states.Count > 0 ? states.Average(x => x.MultiBlockerDomainCount) : 0d,
+                SameDayPeerMean = states.Count > 0 ? states.Average(x => x.SameDayPeerCount) : 0d,
+                LockedSeriesCount = states.Count(x => x.FreeDomainCount == 0),
+                UnlockedDomainCount = unlockedDomains,
+                ExternalBlockerCount = externalBlockers
             };
         }
 
@@ -3578,6 +3644,11 @@ public class GeneticScheduleAlgorithmUnit
             if (seriesIds.Count == 0)
                 return RunTargetedLnsAction(start, action, stopwatch);
 
+            var seriesStates = BuildSeriesStates(start, new Dictionary<IScheduleSlot, double>())
+                .GroupBy(x => x.SeriesKey, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            seriesIds = AddRelatedSeries(start, seriesIds, maxSeries, seriesStates);
+
             var remaining = (int)Math.Max(
                 1, budget - stopwatch.ElapsedMilliseconds);
             var maxNodes = action.Iterations > 0 ? action.Iterations : 20000;
@@ -3597,8 +3668,6 @@ public class GeneticScheduleAlgorithmUnit
             var budget = Math.Max(1, action.BudgetMs);
             var maxSeries = Math.Clamp(
                 action.SeriesCount > 0 ? action.SeriesCount : 1, 1, 4);
-            var seriesIds = SelectTargetedLnsSeries(start, maxSeries, 0);
-            var targetSeriesId = seriesIds.FirstOrDefault();
             var maxEvict = action.Attempts > 0
                 ? action.Attempts
                 : Math.Max(1, Parameters.EvictChainMaxClasses);
@@ -3609,6 +3678,8 @@ public class GeneticScheduleAlgorithmUnit
                    !cancelToken.IsCancellationRequested &&
                    rounds++ < 64)
             {
+                var seriesIds = SelectTargetedLnsSeries(start, maxSeries, rounds - 1);
+                var targetSeriesId = seriesIds.FirstOrDefault();
                 var candidate = start.TryEvictChainMove(
                     maxEvict,
                     targetSeriesId == 0 ? null : targetSeriesId);
@@ -3992,6 +4063,7 @@ public class GeneticScheduleAlgorithmUnit
         {
             var snapshotId = $"{_snapshotWriter!.RunId}-{++_snapshotSequence:D5}-P{populationIndex}";
             var heatBySlot = BuildHeatMap(individual);
+            var seriesStates = BuildSeriesStates(individual, heatBySlot);
             return new StateSnapshot
             {
                 SnapshotId = snapshotId,
@@ -4006,8 +4078,8 @@ public class GeneticScheduleAlgorithmUnit
                 ElapsedMs = _runStopwatch.ElapsedMilliseconds,
                 LineageTag = individual.LineageTag,
                 CheapEngineAvailable = individual.HasCheapEngine,
-                Series = BuildSeriesStates(individual, heatBySlot),
-                Hotspots = BuildHotspots(individual, heatBySlot),
+                Series = seriesStates,
+                Hotspots = BuildHotspots(individual, heatBySlot, seriesStates),
                 RecentOps = TakeRecentOps()
             };
         }
@@ -4027,80 +4099,20 @@ public class GeneticScheduleAlgorithmUnit
         }
 
         private List<SeriesState> BuildSeriesStates(
-            Individual individual, Dictionary<IScheduleSlot, double> heatBySlot)
-        {
-            var teacherLoad = new Dictionary<(long TeacherId, DateTime Date, int Pair), int>();
-            var groupLoad = new Dictionary<(long GroupId, DateTime Date, int Pair), int>();
-
-            foreach (var tracker in individual.Slots.Values.Where(x => x.IsAssigned))
-            {
-                var slot = tracker.ScheduleSlot;
-                var teacherKey = (slot.GroupSubject.Teacher?.Id ?? 0, slot.Date, slot.PairNumber);
-                teacherLoad[teacherKey] = teacherLoad.TryGetValue(teacherKey, out var teacherCount)
-                    ? teacherCount + 1
-                    : 1;
-
-                foreach (var group in slot.GroupSubject.Groups)
-                {
-                    var groupKey = (group.Id, slot.Date, slot.PairNumber);
-                    groupLoad[groupKey] = groupLoad.TryGetValue(groupKey, out var groupCount)
-                        ? groupCount + 1
-                        : 1;
-                }
-            }
-
-            var result = new List<SeriesState>();
-            var seen = new HashSet<string>();
-            var firsts = individual.Slots.Values.Where(x => x.IsFirstTrackerInSeries).ToList();
-            if (firsts.Count == 0)
-                firsts = individual.Slots.Values.ToList();
-            var maxDomainSize = firsts.Select(x => x.AvailableDomains.Count).DefaultIfEmpty(0).Max();
-
-            foreach (var tracker in firsts)
-            {
-                var slot = tracker.ScheduleSlot;
-                var seriesKey = SnapshotWriter.SeriesKey(slot);
-                if (!seen.Add(seriesKey))
-                    continue;
-
-                var conflictDegree = 0;
-                if (tracker.IsAssigned)
-                {
-                    var teacherKey = (slot.GroupSubject.Teacher?.Id ?? 0, slot.Date, slot.PairNumber);
-                    conflictDegree += Math.Max(0,
-                        (teacherLoad.TryGetValue(teacherKey, out var teacherCount) ? teacherCount : 1) - 1);
-
-                    foreach (var group in slot.GroupSubject.Groups)
-                    {
-                        var groupKey = (group.Id, slot.Date, slot.PairNumber);
-                        conflictDegree += Math.Max(0,
-                            (groupLoad.TryGetValue(groupKey, out var groupCount) ? groupCount : 1) - 1);
-                    }
-                }
-
-                result.Add(new SeriesState
-                {
-                    SeriesKey = seriesKey,
-                    Date = slot.Date,
-                    Pair = slot.PairNumber,
-                    ClassroomId = slot.Classroom?.Id,
-                    Assigned = tracker.IsAssigned,
-                    DomainSize = tracker.AvailableDomains.Count,
-                    Heat = heatBySlot.TryGetValue(slot, out var heat) ? heat : 0d,
-                    ConflictDegree = conflictDegree,
-                    StructuralScore = conflictDegree + Math.Max(0, maxDomainSize - tracker.AvailableDomains.Count),
-                    IsFirst = tracker.IsFirstTrackerInSeries,
-                    IsLowDaysDanger = tracker.IsLowDaysDanger
-                });
-            }
-
-            return result;
-        }
+            Individual individual, Dictionary<IScheduleSlot, double> heatBySlot) =>
+            ConflictTopologyAnalyzer.BuildSeriesStates(individual, heatBySlot);
 
         private List<HotspotInfo> BuildHotspots(
             Individual individual,
-            Dictionary<IScheduleSlot, double>? heatBySlot = null)
+            Dictionary<IScheduleSlot, double>? heatBySlot = null,
+            List<SeriesState>? precomputedSeriesStates = null)
         {
+            var seriesStates = precomputedSeriesStates ?? BuildSeriesStates(
+                individual, heatBySlot ?? new Dictionary<IScheduleSlot, double>());
+            var stateByKey = seriesStates
+                .GroupBy(x => x.SeriesKey, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
             var result = new List<HotspotInfo>();
             foreach (var hotspot in individual.GetRuleHotspotDetails(8))
             {
@@ -4127,6 +4139,12 @@ public class GeneticScheduleAlgorithmUnit
                             ? value
                             : 0d)
                     .ToList();
+                var sKeys = slots.Select(SnapshotWriter.SeriesKey).Distinct().ToList();
+                var sStates = sKeys
+                    .Select(k => stateByKey.TryGetValue(k, out var st) ? st : null)
+                    .Where(st => st != null)
+                    .Cast<SeriesState>()
+                    .ToList();
 
                 result.Add(new HotspotInfo
                 {
@@ -4143,8 +4161,15 @@ public class GeneticScheduleAlgorithmUnit
                     SeriesDomainMin = domains.Count > 0 ? domains.Min() : 0,
                     SeriesHeatMean = heat.Count > 0 ? heat.Average() : 0d,
                     SeriesLowDaysCount = trackers.Count(tracker => tracker.IsLowDaysDanger),
+                    SeriesFreeDomainMean = sStates.Count > 0 ? sStates.Average(x => x.FreeDomainCount) : 0d,
+                    SeriesFreeDomainMax = sStates.Count > 0 ? sStates.Max(x => x.FreeDomainCount) : 0,
+                    SeriesEjectableDomainMean = sStates.Count > 0 ? sStates.Average(x => x.EjectableDomainCount) : 0d,
+                    SeriesEjectableDomainMax = sStates.Count > 0 ? sStates.Max(x => x.EjectableDomainCount) : 0,
+                    SeriesMultiBlockerMean = sStates.Count > 0 ? sStates.Average(x => x.MultiBlockerDomainCount) : 0d,
+                    SeriesSameDayPeerMean = sStates.Count > 0 ? sStates.Average(x => x.SameDayPeerCount) : 0d,
+                    SeriesLockedCount = sStates.Count(x => x.FreeDomainCount == 0),
                     SlotKeys = slots.Select(SnapshotWriter.SlotKey).Distinct().ToList(),
-                    SeriesKeys = slots.Select(SnapshotWriter.SeriesKey).Distinct().ToList(),
+                    SeriesKeys = sKeys,
                     TeacherIds = slots.Select(x => x.GroupSubject.Teacher?.Id ?? 0).Distinct().ToList(),
                     GroupIds = slots.SelectMany(x => x.GroupSubject.Groups).Select(x => x.Id).Distinct().ToList(),
                     Date = first.Date,
@@ -4163,7 +4188,7 @@ public class GeneticScheduleAlgorithmUnit
                     .GroupBy(x => SnapshotWriter.SeriesKey(x.ScheduleSlot))
                     .ToDictionary(g => g.Key, g => g.First());
 
-                foreach (var state in BuildSeriesStates(individual, new Dictionary<IScheduleSlot, double>())
+                foreach (var state in seriesStates
                              .OrderByDescending(x => x.StructuralScore)
                              .ThenBy(x => x.DomainSize)
                              .Take(8))
@@ -4176,6 +4201,18 @@ public class GeneticScheduleAlgorithmUnit
                     {
                         Source = "structural",
                         Weight = state.StructuralScore,
+                        SeriesCount = 1,
+                        SeriesDomainMean = state.DomainSize,
+                        SeriesDomainMin = state.DomainSize,
+                        SeriesHeatMean = state.Heat,
+                        SeriesLowDaysCount = state.IsLowDaysDanger ? 1 : 0,
+                        SeriesFreeDomainMean = state.FreeDomainCount,
+                        SeriesFreeDomainMax = state.FreeDomainCount,
+                        SeriesEjectableDomainMean = state.EjectableDomainCount,
+                        SeriesEjectableDomainMax = state.EjectableDomainCount,
+                        SeriesMultiBlockerMean = state.MultiBlockerDomainCount,
+                        SeriesSameDayPeerMean = state.SameDayPeerCount,
+                        SeriesLockedCount = state.FreeDomainCount == 0 ? 1 : 0,
                         SlotKeys = new List<string> { SnapshotWriter.SlotKey(slot) },
                         SeriesKeys = new List<string> { state.SeriesKey },
                         TeacherIds = new List<long> { slot.GroupSubject.Teacher?.Id ?? 0 },

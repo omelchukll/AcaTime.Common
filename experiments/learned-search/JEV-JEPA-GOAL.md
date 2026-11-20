@@ -12,6 +12,15 @@ Branch: `learned-decision-models`
 > **Execution plan:** [GENERIC-META-ROADMAP.md](GENERIC-META-ROADMAP.md) — the
 > bounded steps 1–5 and the anti-loop contract. Use it when deciding what to
 > build next.
+>
+> **Scientific synthesis & next-gen breakthrough roadmap (2026-11-20):**
+> **[SCIENTIFIC-FINDINGS-AND-BREAKTHROUGHS.md](SCIENTIFIC-FINDINGS-AND-BREAKTHROUGHS.md)** —
+> documents the publishable laws (Oracle-Capture Law, Winner's Curse, Hierarchy Law),
+> diagnoses the 4 structural traps, and defines the 4 Breakthrough Implementation Steps:
+> 1. **Step 1:** Causal 1-Hop / 2-Hop Conflict-Chain Topology ($D_0, D_1, D_{\ge 2}$ & internal neighborhood unlocking)
+> 2. **Step 2:** Post-Perturbation Latent Lookahead Critic (Fast Perturb $\to$ C# JEPA Score $\to$ Single Recovery)
+> 3. **Step 3:** In-Solver Multi-Lineage Micro-Probe & JEPA-Guided HGT / Island Allocation
+> 4. **Step 4:** Amortized / Incremental C# Changed-Token JEPA for LNS Ruin Proposal
 
 ## 1. The goal
 

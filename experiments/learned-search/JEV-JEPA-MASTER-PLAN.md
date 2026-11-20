@@ -6,8 +6,11 @@ Branch: `learned-decision-models`
 > **Read this first after context compaction.** It captures the goal, what has
 > been validated, what failed, the two-track plan, the anti-loop rules, and the
 > next step. Then read [JEV-JEPA-GOAL.md](JEV-JEPA-GOAL.md) for the long-term
-> vision and [GENERIC-META-ROADMAP.md](GENERIC-META-ROADMAP.md) for the
-> step-by-step execution contract.
+> vision, [GENERIC-META-ROADMAP.md](GENERIC-META-ROADMAP.md) for the
+> step-by-step execution contract, and
+> **[SCIENTIFIC-FINDINGS-AND-BREAKTHROUGHS.md](SCIENTIFIC-FINDINGS-AND-BREAKTHROUGHS.md)**
+> for the scientific synthesis of validated findings and the 4-step breakthrough
+> implementation roadmap (Steps 1–4).
 
 ## 1. The goal
 

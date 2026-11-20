@@ -39,13 +39,16 @@ Across **125 config-oracle runs**, **198 portfolio-gate states**, **200 shared-s
 
 ## Part 3: Four-Step Breakthrough Implementation Roadmap
 
-### Step 1 (Breakthrough 4): Causal 1-Hop / 2-Hop Conflict-Chain Topology Features ($D_0, D_1, D_{\ge 2}$)
+### Step 1 (Breakthrough 4): Causal 1-Hop / 2-Hop Conflict-Chain Topology Features ($D_0, D_1, D_{\ge 2}$) — **DONE**
 - **Goal:** Give Jev and JEPA the causal local swapability graph around hotspot series in C#.
-- **Mechanism:** For top hotspot/violating series $s$, use C# slot occupancy tables to compute:
-  - $D_0(s)$: count of valid alternative slots with 0 hard blockers and net improvement.
-  - $D_1(s)$: count of valid alternative slots blocked by **exactly 1** series $s'$ where $s'$ has alternative valid slots (2-hop augmenting path existence for `ejection_chain`).
-  - $D_{\ge 2}(s)$: fraction of alternative slots blocked by $\ge 2$ series (requiring `exact_sub` / multi-series ruin).
-  - Export these in `SnapshotWriter` / `StrategicStateCard` / `CandidateRunner` and verify identifiability gain on action selection.
+- **Implemented (`Acatime.Algorithm.Genetic/Diagnostics/ConflictTopologyAnalyzer.cs`, `SnapshotWriter.cs`, `CandidateRunner.cs`, `GeneticScheduleAlgorithmUnit.cs`, `Individual.cs`, `meta_schema.py`, `train_jev_meta.py`):**
+  - $D_0(s)$ (`FreeDomainCount`): count of valid alternative domains in `AvailableDomains` with 0 teacher/group/cluster blockers across the full multi-week series pattern.
+  - $D_1^{\text{raw}}(s)$ (`SingleBlockerDomainCount`): count of alternative domains blocked by **exactly 1** other series $s'$.
+  - $D_1(s)$ (`EjectableDomainCount`): 2-hop augmenting path count — 1-blocker domains where the unique blocker $s'$ either has $D_0(s') > 0$ (open 2-hop chain) OR can swap directly into $s$'s vacated slot (closed 2-cycle swap).
+  - $D_{\ge 2}(s)$ (`MultiBlockerDomainCount`): alternative domains blocked by $\ge 2$ distinct series (coupled clusters).
+  - `SameDayPeerCount` & ITC hard-cluster (`cluSA#`/`cluNO#`) same-date blocker detection across different start `PairNumber`s (fixing the all-zero `conflict_degree` and constraint summary bug on ITC2019).
+  - Candidate neighborhood unlocking (`UnlockedDomainCount`, `ExternalBlockerCount`, `LockedSeriesCount`), plus topology-guided `AddRelatedSeries` (pulling actual 1-hop domain blockers into `exact_sub`/`targeted_lns` neighborhoods) and multi-week teacher/group 1-blocker prioritized `TryEvictChainMove`.
+  - Verified with 10/10 C# xUnit tests (`ConflictTopologyTests.cs`) and 6/6 Python schema tests (`test_meta_schema.py`), plus live AcaTime and ITC2019 (`tg-spr18`) smoke runs showing `ejection_chain` immediate/recovery gains up to $+10,100$ / $+26,560$ on AcaTime and `exact_sub` $+340$ on ITC2019 when $D_1 > 0$ and `UnlockedDomainCount > 0`.
 
 ### Step 2 (Breakthrough 1): Post-Perturbation Latent Lookahead Critic (Fast Perturb $\to$ JEPA Score $\to$ Single Recovery)
 - **Goal:** Replace blind pre-action selection + expensive 2,000ms multi-fork rollouts with a fast **Post-Perturbation Latent Recovery Critic** in C#.

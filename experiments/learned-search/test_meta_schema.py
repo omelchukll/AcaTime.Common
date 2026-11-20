@@ -295,6 +295,41 @@ class MetaSchemaTests(unittest.TestCase):
         self.assertEqual(len(decision["actions"]), 1)
         self.assertEqual(validate_decision(decision), [])
 
+    def test_conflict_topology_features_mapped(self):
+        record = acatime_record()
+        record["state"]["top_series"][0]["free_domain_count"] = 1
+        record["state"]["top_series"][0]["single_blocker_domain_count"] = 2
+        record["state"]["top_series"][0]["ejectable_domain_count"] = 2
+        record["state"]["top_series"][0]["multi_blocker_domain_count"] = 1
+        record["state"]["top_series"][0]["same_day_peer_count"] = 3
+        record["state"]["top_series"][0]["single_blocker_series_keys"] = ["6871:524"]
+        record["state"]["hotspots"][0]["series_free_domain_mean"] = 0.5
+        record["state"]["hotspots"][0]["series_ejectable_domain_mean"] = 1.5
+        record["state"]["hotspots"][0]["series_locked_count"] = 2
+        record["candidates"][0]["candidate"]["features"]["free_domain_mean"] = 0.5
+        record["candidates"][0]["candidate"]["features"]["ejectable_domain_sum"] = 3
+        record["candidates"][0]["candidate"]["features"]["unlocked_domain_count"] = 2
+        record["candidates"][0]["candidate"]["features"]["external_blocker_count"] = 1
+
+        decision = adapt_decision(record, "acatime")
+        self.assertEqual(validate_decision(decision), [])
+        ent = decision["entities"][0]["features"]
+        self.assertEqual(ent["free_domain_count"], 1.0)
+        self.assertEqual(ent["ejectable_domain_count"], 2.0)
+        self.assertEqual(ent["same_day_peer_count"], 3.0)
+        self.assertEqual(
+            decision["entities"][0]["metadata"]["single_blocker_series_keys"],
+            ["6871:524"],
+        )
+        con = decision["constraints"][0]
+        self.assertEqual(con["free_domain_mean"], 0.5)
+        self.assertEqual(con["ejectable_domain_mean"], 1.5)
+        self.assertEqual(con["locked_count"], 2)
+        act_feat = decision["actions"][1]["features"]
+        self.assertEqual(act_feat["ejectable_domain_sum"], 3.0)
+        self.assertEqual(act_feat["unlocked_domain_count"], 2.0)
+        self.assertEqual(act_feat["external_blocker_count"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

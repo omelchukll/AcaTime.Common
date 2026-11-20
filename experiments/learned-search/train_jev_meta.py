@@ -68,6 +68,16 @@ CANDIDATE_KEYS = (
     "group_count",
     "rule_weight_max",
     "rule_delta_sum",
+    "free_domain_mean",
+    "free_domain_sum",
+    "single_blocker_domain_mean",
+    "ejectable_domain_mean",
+    "ejectable_domain_sum",
+    "multi_blocker_domain_mean",
+    "same_day_peer_mean",
+    "locked_series_count",
+    "unlocked_domain_count",
+    "external_blocker_count",
 )
 
 
@@ -129,6 +139,10 @@ def state_features(record: dict[str, Any]) -> dict[str, float]:
         ("constraint_domain_mean", [float(c.get("domain_mean") or 0) for c in constraints]),
         ("constraint_domain_min", [float(c.get("domain_min") or 0) for c in constraints]),
         ("constraint_heat_mean", [float(c.get("heat_mean") or 0) for c in constraints]),
+        ("constraint_free_domain_mean", [float(c.get("free_domain_mean") or 0) for c in constraints]),
+        ("constraint_ejectable_domain_mean", [float(c.get("ejectable_domain_mean") or 0) for c in constraints]),
+        ("constraint_multi_blocker_mean", [float(c.get("multi_blocker_mean") or 0) for c in constraints]),
+        ("constraint_same_day_peer_mean", [float(c.get("same_day_peer_mean") or 0) for c in constraints]),
     ):
         features[f"{prefix}_mean"] = mean(values)
         features[f"{prefix}_max"] = max(values) if values else 0.0
@@ -136,8 +150,23 @@ def state_features(record: dict[str, Any]) -> dict[str, float]:
     features["constraint_low_days_sum"] = sum(
         float(c.get("low_days_count") or 0) for c in constraints
     )
+    features["constraint_locked_sum"] = sum(
+        float(c.get("locked_count") or 0) for c in constraints
+    )
 
-    for key in ("heat", "domain_size", "conflict_degree", "structural_score"):
+    for key in (
+        "heat",
+        "domain_size",
+        "conflict_degree",
+        "structural_score",
+        "free_domain_count",
+        "single_blocker_domain_count",
+        "ejectable_domain_count",
+        "multi_blocker_domain_count",
+        "unique_blocker_count",
+        "same_day_peer_count",
+        "min_blockers",
+    ):
         values = [
             float((entity.get("features") or {}).get(key) or 0)
             for entity in entities

@@ -304,6 +304,14 @@ internal sealed class SeriesState
     public int StructuralScore { get; set; }
     public bool IsFirst { get; set; }
     public bool IsLowDaysDanger { get; set; }
+    public int FreeDomainCount { get; set; }
+    public int SingleBlockerDomainCount { get; set; }
+    public int EjectableDomainCount { get; set; }
+    public int MultiBlockerDomainCount { get; set; }
+    public int UniqueBlockerCount { get; set; }
+    public int SameDayPeerCount { get; set; }
+    public int MinBlockers { get; set; }
+    public List<string> SingleBlockerSeriesKeys { get; set; } = new();
 }
 
 internal sealed class HotspotInfo
@@ -321,6 +329,13 @@ internal sealed class HotspotInfo
     public int SeriesDomainMin { get; set; }
     public double SeriesHeatMean { get; set; }
     public int SeriesLowDaysCount { get; set; }
+    public double SeriesFreeDomainMean { get; set; }
+    public int SeriesFreeDomainMax { get; set; }
+    public double SeriesEjectableDomainMean { get; set; }
+    public int SeriesEjectableDomainMax { get; set; }
+    public double SeriesMultiBlockerMean { get; set; }
+    public double SeriesSameDayPeerMean { get; set; }
+    public int SeriesLockedCount { get; set; }
     public List<string> SeriesKeys { get; set; } = new();
     public List<string> SlotKeys { get; set; } = new();
     public List<long> TeacherIds { get; set; } = new();

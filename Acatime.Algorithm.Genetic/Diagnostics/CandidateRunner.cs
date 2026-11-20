@@ -30,6 +30,16 @@ internal sealed class CandidateFeatureSet
     public int GroupCount { get; set; }
     public double RuleWeightMax { get; set; }
     public double RuleDeltaSum { get; set; }
+    public double FreeDomainMean { get; set; }
+    public int FreeDomainSum { get; set; }
+    public double SingleBlockerDomainMean { get; set; }
+    public double EjectableDomainMean { get; set; }
+    public int EjectableDomainSum { get; set; }
+    public double MultiBlockerDomainMean { get; set; }
+    public double SameDayPeerMean { get; set; }
+    public int LockedSeriesCount { get; set; }
+    public int UnlockedDomainCount { get; set; }
+    public int ExternalBlockerCount { get; set; }
 }
 
 internal sealed class CandidateOutcome

@@ -657,10 +657,80 @@ public class Individual
         if (first.AvailableDomains.Count <= 1)
             return null;
 
-        var domains = first.AvailableDomains.OrderBy(_ => _random.Next()).ToList();
-        var target = domains[0];
-        if (target.Date.Date == first.ScheduleSlot.Date.Date && target.PairNumber == first.ScheduleSlot.PairNumber && domains.Count > 1)
-            target = domains[1];
+        List<SlotTracker> SeriesOf(SlotTracker t) => t.ScheduleSlot.GroupSubject.ScheduleSlots
+            .Select(s => work.Slots[s])
+            .Where(x => x.SeriesId == t.SeriesId)
+            .OrderBy(x => x.ScheduleSlot.LessonNumber)
+            .ToList();
+
+        var firstSeries = SeriesOf(first);
+        var seriesLen = Math.Max(1, firstSeries.Count);
+        var stepDays = Math.Max(1, first.WeekShift) * 7;
+        var teacherId = gs.Teacher?.Id ?? 0;
+        var groupIds = new HashSet<long>(gs.Groups
+            .Where(g => !(g.Id >= 2_000_000 && g.Id < 3_000_000))
+            .Select(g => g.Id));
+        var clusterGroupIds = new HashSet<long>(gs.Groups
+            .Where(g => g.Id >= 3_000_000 || (g.Name != null && (g.Name.StartsWith("cluSA#", StringComparison.Ordinal) || g.Name.StartsWith("cluNO#", StringComparison.Ordinal))))
+            .Select(g => g.Id));
+
+        List<SlotTracker> FindBlockersForDomain(DomainValue dom)
+        {
+            var targetDates = new HashSet<DateTime>();
+            for (var k = 0; k < seriesLen; k++)
+                targetDates.Add(dom.Date.Date.AddDays(k * stepDays));
+
+            var found = new List<SlotTracker>();
+            var seenSeries = new HashSet<(long GsId, int? SeriesId)>();
+            foreach (var t in work.Slots.Values)
+            {
+                if (!t.IsAssigned)
+                    continue;
+                var otherGs = t.ScheduleSlot.GroupSubject;
+                if (otherGs.Id == gs.Id && t.SeriesId == first.SeriesId)
+                    continue;
+                var tDate = t.ScheduleSlot.Date.Date;
+                if (!targetDates.Contains(tDate))
+                    continue;
+
+                var samePair = t.ScheduleSlot.PairNumber == dom.PairNumber;
+                var teacherConflict = samePair && teacherId != 0 && (otherGs.Teacher?.Id ?? 0) == teacherId;
+                var groupConflict = samePair && otherGs.Groups.Any(g => groupIds.Contains(g.Id));
+                var clusterConflict = clusterGroupIds.Count > 0 && otherGs.Groups.Any(g => clusterGroupIds.Contains(g.Id));
+
+                if (!teacherConflict && !groupConflict && !clusterConflict)
+                    continue;
+
+                if (seenSeries.Add((otherGs.Id, t.SeriesId)))
+                {
+                    var bt = otherGs.ScheduleSlots
+                        .Select(s => work.Slots[s])
+                        .FirstOrDefault(x => x.SeriesId == t.SeriesId && x.IsFirstTrackerInSeries)
+                        ?? t;
+                    found.Add(bt);
+                    if (found.Count >= maxEvict)
+                        break;
+                }
+            }
+            return found;
+        }
+
+        var candidateDomains = first.AvailableDomains
+            .Where(d => d.Date.Date != first.ScheduleSlot.Date.Date || d.PairNumber != first.ScheduleSlot.PairNumber)
+            .OrderBy(_ => _random.Next())
+            .ToList();
+        if (candidateDomains.Count == 0)
+            return null;
+
+        // Prioritize 0-blocker and 1-blocker (2-hop augmenting path) domains
+        var rankedDomains = candidateDomains
+            .Select(d => (Domain: d, Blockers: FindBlockersForDomain(d)))
+            .Where(x => x.Blockers.Count <= maxEvict)
+            .OrderBy(x => x.Blockers.Count == 1 ? 0 : x.Blockers.Count == 0 ? 1 : x.Blockers.Count)
+            .Take(3)
+            .ToList();
+        if (rankedDomains.Count == 0)
+            return null;
 
         // знімок стану для відкату
         var snapshot = work.Slots.Values
@@ -668,17 +738,10 @@ public class Individual
             .Select(t => (t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber }))
             .ToList();
 
-        List<SlotTracker> SeriesOf(SlotTracker t) => t.ScheduleSlot.GroupSubject.ScheduleSlots
-            .Select(s => work.Slots[s])
-            .Where(x => x.SeriesId == t.SeriesId)
-            .OrderBy(x => x.ScheduleSlot.LessonNumber)
-            .ToList();
-
-        void UnassignClass(GroupSubjectDTO g)
+        void UnassignSeries(SlotTracker f)
         {
-            foreach (var s in g.ScheduleSlots)
+            foreach (var tr in SeriesOf(f))
             {
-                var tr = work.Slots[s];
                 if (tr.IsAssigned)
                     work.SetSlotUnAssigned(tr);
             }
@@ -705,88 +768,72 @@ public class Individual
                 work.SetSlotAssignedGenetic(t, d);
         }
 
-        // 1) пряма спроба (без виселення)
-        if (TryPlace(first, target))
+        foreach (var (target, blockers) in rankedDomains)
         {
-            var est = work.Estimate();
-            if (est >= before)
+            // 1) пряма спроба (без виселення)
+            if (blockers.Count == 0 && TryPlace(first, target))
             {
-                work.currentEstimation = est;
+                var est = work.Estimate();
+                if (est >= before)
+                {
+                    work.currentEstimation = est;
+                    return work;
+                }
+            }
+            Restore();
+
+            if (blockers.Count == 0)
+                continue;
+
+            // 2) виселення блокувальників
+            foreach (var bt in blockers)
+                UnassignSeries(bt);
+            UnassignSeries(first);
+
+            if (!TryPlace(first, target))
+            {
+                Restore();
+                continue;
+            }
+
+            // 3) повернення виселених: backtracking з лімітом вузлів (W4)
+            var order = blockers.OrderBy(bt => bt.AvailableDomains.Count).ThenBy(_ => _random.Next()).ToList();
+            var nodeCap = Math.Max(10, Parameters.EvictChainNodeCap);
+            var nodes = 0;
+            bool Reinsert(int idx)
+            {
+                if (idx >= order.Count)
+                    return true;
+                if (++nodes > nodeCap)
+                    return false;
+                var bt = order[idx];
+                foreach (var dom in bt.AvailableDomains.OrderBy(_ => _random.Next()).ToList())
+                {
+                    if (TryPlace(bt, dom))
+                    {
+                        if (Reinsert(idx + 1))
+                            return true;
+                    }
+                    UnassignSeries(bt);
+                }
+                return false;
+            }
+            if (!Reinsert(0))
+            {
+                Restore();
+                continue;
+            }
+
+            var after = work.Estimate();
+            if (after >= before)
+            {
+                work.currentEstimation = after;
                 return work;
             }
-        }
-        Restore();
-
-        // 2) виселення блокувальників: класи зі спільними групами на ту саму дату
-        var groupIds = new HashSet<long>(gs.Groups.Select(g => g.Id));
-        var targetDate = target.Date.Date;
-        var blockers = new List<GroupSubjectDTO>();
-        var seen = new HashSet<long>();
-        foreach (var t in work.Slots.Values)
-        {
-            if (!t.IsAssigned)
-                continue;
-            var other = t.ScheduleSlot.GroupSubject;
-            if (other.Id == gs.Id)
-                continue;
-            if (t.ScheduleSlot.Date.Date != targetDate)
-                continue;
-            if (!other.Groups.Any(g => groupIds.Contains(g.Id)))
-                continue;
-            if (seen.Add(other.Id))
-                blockers.Add(other);
-            if (blockers.Count >= maxEvict)
-                break;
-        }
-        if (blockers.Count == 0)
-            return null;
-
-        foreach (var b in blockers)
-            UnassignClass(b);
-        UnassignClass(gs);
-
-        if (!TryPlace(first, target))
-        {
             Restore();
-            return null;
         }
 
-        // 3) повернення виселених: backtracking з лімітом вузлів (W4)
-        var order = blockers.OrderBy(_ => _random.Next()).ToList();
-        var nodeCap = Math.Max(10, Parameters.EvictChainNodeCap);
-        var nodes = 0;
-        bool Reinsert(int idx)
-        {
-            if (idx >= order.Count)
-                return true;
-            if (++nodes > nodeCap)
-                return false;
-            var b = order[idx];
-            var bt = b.ScheduleSlots.Select(s => work.Slots[s]).FirstOrDefault(x => x.IsFirstTrackerInSeries);
-            if (bt == null)
-                return false;
-            foreach (var dom in bt.AvailableDomains.OrderBy(_ => _random.Next()).ToList())
-            {
-                if (TryPlace(bt, dom))
-                {
-                    if (Reinsert(idx + 1))
-                        return true;
-                }
-                UnassignClass(b);
-            }
-            return false;
-        }
-        if (!Reinsert(0))
-        {
-            Restore();
-            return null;
-        }
-
-        var after = work.Estimate();
-        if (after < before)
-            return null;
-        work.currentEstimation = after;
-        return work;
+        return null;
     }
 
     /// <summary>
