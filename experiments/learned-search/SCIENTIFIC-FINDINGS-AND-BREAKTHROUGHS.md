@@ -1,7 +1,17 @@
 # Scientific Synthesis & Next-Generation Breakthrough Roadmap for Jev-JEPA
 
-Date: 2026-11-20  
+Date: 2026-11-20 (Audit Errata added 2026-11-29)  
 Scope: Synthesis of validated publishable findings across L1–L3 & Run-Level Jev-JEPA experiments, diagnosis of the four structural bottlenecks, and the four-step breakthrough implementation plan.
+
+> [!WARNING]
+> **Audit Errata (2026-11-29) — Active Successor: [PATH1-MOVE-JEV-JEPA-PLAN.md](PATH1-MOVE-JEV-JEPA-PLAN.md)**
+>
+> A code- and data-level audit (see [JEV-JEPA-MASTER-PLAN.md](JEV-JEPA-MASTER-PLAN.md) §2026-11-29) invalidated three claims below and shifted active development to **Path 1** ([PATH1-MOVE-JEV-JEPA-PLAN.md](PATH1-MOVE-JEV-JEPA-PLAN.md)):
+> 1. **Run-level `WorldModel.cs` (Section 2.2 below):** The `+0.73 / +0.846` 60 s correlation resulted from mixing `15s/30s/60s/300s` budgets with total budget `T/3600` as an input feature; within every fixed budget at $t=10\text{s}$, JEPA lost to naive `best@10s` (`15s`: `+0.335` vs `+0.576`; `30s`: `+0.391` vs `+0.474`; `60s`: `+0.309` vs `+0.458`). The 300 s `+0.80` score was a `seed=0` LOO bifurcation artifact (4-fold CV across seeds `0/2/3/4` = `+0.082..+0.374` vs naive `+0.408`), and live logs emitted near-constant offsets (`best + 13,740 ± 20` at 60 s; `best + 19,700 ± 150` at 300 s).
+> 2. **Phase-2 Changed-Token JEPA `5.1×` LNS claim (Section 2.3 & Trap 1 below):** `TRAIN-JEPA-RESULTS.md` records an equal-iteration (`5,000`) tie (`17,449` vs `17,452`); both policies hit the plateau before 5,000 iterations, so `5,211` vs `26,789` was a plateau tie, not a 5.1× sample-efficiency gain.
+> 3. **Step 2 Post-Perturbation Recovery Critic (Part 3 Step 2 below):** Frozen and archived under `archive/step2/`. On `strat-step2fix` (250 ms recovery), `recovery_gain - imm_gain` had median `0`, so trivial `argmax(imm_gain)` achieved Spearman `+0.9106` / top-1 `0.853`, beating Critic v3 (`+0.692` / `0.667`), and the uncommitted C# hook contained budget double-counting and train/serve feature skew.
+>
+> **Remains Validated:** L1 `itc4` (`+11.12%` / `+66.4%` paired), ITC `students_per_cap` feasibility rule (`tg-fal17` -> `6,828`), Step 1 causal conflict topology (`7b4487d`, `+13.97%` paired, $p = 0.00048$, 11/12 wins), and the Oracle-Capture / Winner's Curse findings on macro forks.
 
 ---
 

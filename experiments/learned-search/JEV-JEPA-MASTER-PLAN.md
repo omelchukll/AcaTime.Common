@@ -550,6 +550,19 @@ wins are instance-level (ITC regime selector, feasible 3/5 vs 2/5) and
 config-portfolio (+11.1% / +66.4% paired on two AcaTime instances); server
 race-kill (+2.6–3.0% offline) remains the only in-run path, needs ≥16 cores.
 
+**2026-11-20 — Step 1 (commit 7b4487d, blocker-aware conflict topology + repaired
+primitives) is a REAL same-config win: +13.97% at 60 s.**
+
+Paired 12v12 at 60 s, itc4 params, AcaTime bench: pre-Step-1 baseline (8fbb817,
+worktree /tmp/acatime-base) mean 169,178 vs current committed code 192,812 →
+**+23,633 (+13.97%), paired t=4.89, p=0.0005, 95% CI [+7.7%, +20.3%], 11/12 wins**
+(`ab-restart/ab-step1.log`). The old TryEvictChainMove/AddRelatedSeries were
+blind on AcaTime (1-slot ITC logic, random padding); the D0/D1/D2-aware versions
+fix that. Combined with the config portfolio (+11.12% vs series-default measured
+on pre-Step-1 code), the committed solver is roughly +27% over plain GA on the
+bench instance. Smoke anecdotes from the other agent's log are now backed by a
+paired A/B.
+
 **Open next steps (in order):**
 
 1. **M4/M5 done (2026-11-18):** ITC regime oracle at 300 s measured (§2.4) —
@@ -573,17 +586,141 @@ Do not train action-level Jev on more checkpoint forks; do not mix low-power
 and full-power trajectory batches in one model; do not claim fixed-wall-clock
 racing wins on 8 cores.
 
+**2026-11-20 — Step 2 implemented: post-perturbation recovery critic (Breakthrough 1) in C#, live A/B running.**
+
+- `Diagnostics/RecoveryCritic.cs`: HGB JSON port (`config/feature_keys/trees`,
+  prediction = `init + Σ leaf value` — exporter stores leaf values pre-scaled
+  by lr; verified against exported `test_vectors`). Parity test
+  `RecoveryCriticTests.cs`: 13/13 pass (`dotnet test -c Release`).
+- Params (off by default): `RecoveryCriticEnabled`, `RecoveryCriticModelFile`,
+  `RecoveryCriticTopK` (default 1).
+- Wiring: `MaybeRunRuntimeController` is now two-phase when enabled — phase 1
+  executes ALL `_runtimeActions` fast (0 ms recovery) and scores each landing
+  state with the critic (portable 16 features, `BuildCriticFeatures`); phase 2
+  gives the expensive `RuntimeControllerRecoveryMs` rollout only to the top-K
+  by predicted recovery gain (others get `recoveryMs=0`). Adoption logic
+  unchanged. Smoke 60 s: critic live, top-1 recovery per checkpoint.
+- Model used: `data/step2_critic_v2_portable.json` (16 portable features,
+  trained on strat-batch1/2 + strat-step2 forks; held-out spearman +0.481,
+  top-1 null p=0.66 — the 135-feature topology critic v1 had top-1 p=0.017 on
+  one split, so a topology-feature v3 retrained on strat-step2raw snapshots is
+  the follow-up if this A/B is null). Versioned files, never overwritten.
+- A/B: `ab_step2_critic.sh`, 12 paired seeds @60 s bench, itc4 + runtime
+  controller (5 actions, recovery 2000 ms, max 30 s controller budget),
+  arm off = recover all, arm on = critic top-1. Log:
+  `data/ab-restart/ab-step2.log` (2 batches of 12, interleaved arms).
+  **Result 2026-11-20: NULL — mean −0.18% (195,326 vs 195,677), paired
+  t=−0.05, p=0.96, 95% CI [−15,174, +14,472], 5 wins / 7 losses.**
+  Consistent with the portable critic's offline top-1 gate being null
+  (p=0.66): the 16 portable features do not separate recovery winners live.
+  Gate frozen per the anti-loop contract; the only remaining Step-2 variant
+  is a topology-feature critic (v3, from strat-step2raw snapshots), whose
+  offline top-1 was itself inconsistent (p=0.017 one split, p=0.33 another) —
+  treat as low-probability.
+
+**2026-11-20 (fix) — Step 2 rebuilt with the landing state actually visible; v3 critic shows real offline signal.**
+
+Review of the null found the structural cause: `RunTargetedLnsAction` /
+`RunExactSubAction` / `RunEjectionChainAction` returned `source` unchanged
+unless the candidate *immediately* improved, so for most forks `run.After ==
+source` and the 2 s "recovery" was just continue-from-source with a new seed
+(RNG drift → unpredictable label). Fix (uncommitted): `KeepPerturbed` flag on
+`StrategicActionSpec` (+ `StrategicActionKeepPerturbed` /
+`RuntimeControllerKeepPerturbed` params) makes those executors return the true
+perturbed x'; `BuildPostFeatures` adds imm_gain, post_unassigned,
+changed_imm_count, changed_d0/d1/d2 sums of x' to both the live critic
+features and the collected outcome records (`Post` field), keeping
+train/serve symmetric. Collection `strat-step2fix` (14/16 runs complete
+before a power cut; 314 forks, 290 with post, 48 negative-imm cases that
+previously collapsed), RecoveryMs=250.
+**Critic v3** (`data/step2_critic_v3.json`, 22 features, trained on
+strat-step2fix only; v1/v2 files untouched): held-out **spearman +0.692,
+top-1 0.667 vs random 0.111, p=0.0133** — first real fork-ranking signal.
+C# parity test on its test_vectors passes (14/14). Live A/B
+(`ab_step2_v3.sh`, 12 paired seeds @60 s, both arms KeepPerturbed +
+250 ms recovery, on = v3 top-1) is ready but NOT run yet — needs full power
+for clean wall-clock.
+
+**2026-11-29 — Rigorous Audit of Prior Claims, Step 2 Freeze, and Pivot to Path 1.**
+
+A code- and data-level audit uncovered **three evaluation mirages** in prior
+reports and froze Step 2 in favour of a move-level architecture:
+
+1. **Run-level `WorldModel.cs` is NOT better than `best@t` within a fixed budget:**
+   - **60 s (`world_model_t10.json`):** `export_world_model.py` mixed
+     `15s/30s/60s/300s` runs and leaked total budget `T/3600` as feature 5
+     while naive `best@t` did not see `T`. Evaluated strictly within each fixed
+     budget at $t=10\text{s}$, JEPA lost to naive `best@10s` on all three:
+     15 s (`+0.335` vs `+0.576`), 30 s (`+0.391` vs `+0.474`), and 60 s
+     (`+0.309` vs `+0.458`).
+   - **300 s (`+0.795` vs `+0.408`):** Single-seed (`seed=0`) LOO bifurcation
+     artifact (`pred_v` split bimodally between `~0.129` and `~0.194`). At
+     `seed=1`, LOO drops to `+0.371`; under 4-fold CV across seeds `0/2/3/4`,
+     JEPA scores `+0.324, +0.082, +0.364, +0.374` — all below naive `+0.408`.
+   - **Live confirmation:** In `ab-ga-vs-jev-t60.log` and `ab-t300.log`, the
+     deployed `WorldModel.cs` emitted near-constant offsets (`best + 13,740 ± 20`
+     at 60 s; `best + 19,700 ± 150` at 300 s), behaving identically to
+     thresholding `best@t`.
+2. **Step 2 Critic v3 is weaker than trivial `argmax(imm_gain)` and had 4 implementation bugs:**
+   - On `strat-step2fix` (350 outcomes, 35 states), 250 ms `recovery_gain - imm_gain`
+     has **median `0`** (mean `+257`). Trivial `argmax(imm_gain)` already achieves
+     Spearman **`+0.9106`** and top-1 **`29/34 = 0.853`**, beating Critic v3
+     (`+0.692` / `0.667`).
+   - Post features correlate null with recovery delta (`rec - imm`): `imm_gain`
+     `-0.021` ($p=0.71$), `changed_d0_sum` `-0.045`, `changed_d1_sum` `-0.021`,
+     `changed_d2_sum` `-0.023`. Only `4/56` negative-`imm` perturbations recovered
+     above `0` in 250 ms.
+   - Code audit found four bugs: (a) `_runtimeControllerElapsedMs` double-counted
+     `run.TimeMs` across Phases 1 and 2, (b) `changed_count` and
+     `changed_hotspot_*` used post-recovery state in training logs vs pre-recovery
+     state in live inference (29.6% mismatch), (c) `2000ms` training action budget
+     vs `500ms` in `ab_step2_v3.sh`, and (d) no tracked training script for
+     `step2_critic_v3.json`.
+   - **Resolution:** Step 2 solver wiring reverted cleanly to `7b4487d`;
+     `RecoveryCritic.cs` and `RecoveryCriticTests.cs` archived under
+     `experiments/learned-search/archive/step2/`. `ab_step2_v3.sh` cancelled.
+3. **Phase-2 Changed-Token JEPA `5.1×` LNS claim was a plateau tie:**
+   - `TRAIN-JEPA-RESULTS.md` explicitly records that at equal iterations
+     (`5,000`), random LNS and the value model tied (`17,449 vs 17,452`);
+     `5,211 vs 26,789` reflected plateau saturation plus 5× slower Python
+     inference rather than 5.1× sample efficiency.
+4. **Verified Bright Spot & Active Pivot (`PATH1-MOVE-JEV-JEPA-PLAN.md`):**
+   - Even on top of Step 1 (`192,812`), hotspot-targeted `ejection_chain` beat
+     `continue` by **`+4,422` mean** (median `+810`, 15W/8L) in `strat-step2fix`
+     because `TryEvictChainMove` inside `itc4` still chooses random targets,
+     clones the 7,485-slot schedule blindly, and reinserts blockers randomly.
+   - Active roadmap shifts to **Path 1** ([PATH1-MOVE-JEV-JEPA-PLAN.md](PATH1-MOVE-JEV-JEPA-PLAN.md)):
+     1) benchmark a strong non-ML heuristic baseline (`heat + D0/D1`, no-clone pre-filter),
+     2) collect `50k–100k` dense local conflict-graph transitions with shared train/serve features,
+     3) pass a strict offline PyTorch gate (`jepa_w > 0` + VICReg vs non-ML heuristic, multi-seed k-fold CV + zero-shot `s3`),
+     4) export to C# (`< 0.1 ms`) for live 60 s A/B.
+
+**2026-11-30 — Path 1 Stage 1 non-ML heuristic baseline (`EvictChainTopologyHeuristic`) beats Step 1 by +17.45% (12/12 wins).**
+
+- Implemented opt-in `EvictChainTopologyHeuristic` (`LocalConflictQueries.cs`,
+  `TryEvictChainMoveHeuristic` in `Individual.cs`, off by default): 75% hotspot
+  + 25% exploration targeting, O(20) indexed blocker & 2-hop pre-screening
+  before cloning, in-place touched-only trials under `ScanVerifyGuard` (0 clones
+  on miss), and `D0`-first blocker reinsertion. Unit-tested (`12/12` pass).
+- Paired 12v12 @ 60 s A/B (`ab_stage1_heuristic.sh`,
+  `data/ab-restart/ab-stage1-heuristic.log`, seeds 1–12, interleaved batches
+  of 6): `off` (`7b4487d` baseline) mean **`193,690`** (median `189,965`) vs
+  `on` (`EvictChainTopologyHeuristic=true`) mean **`227,480`** (median
+  **`226,270`**) → **`+33,790` (`+17.45%` of `off` mean; `+18.00%` mean paired
+  %), paired $t = 6.90$, $p = 2.60 \times 10^{-5}$, 95% CI `[+23,008, +44,572]`
+  pts (`[+11.88%, +23.01%]`), 12/12 wins**.
+- Progression on AcaTime 830-group 60 s benchmark: plain GA (`~152.4k`) →
+  `itc4` (`169.2k`) → Step 1 `7b4487d` (`193.7k`) → Stage 1 non-ML heuristic
+  (**`227.5k`**). **`227,480`** is now the honest non-ML bar for Path 1 Stages
+  2–4 (Jev-JEPA).
+
 ## 9. One-sentence handoff
 
-> **Jev-JEPA is a policy + world model with the exact solver as executor. The
-> config portfolio gives +11.4% over plain GA (`itc4`, deployable). All
-> action/checkpoint-level gates are frozen negative (config oracle +0.37%;
-> portfolio +1.4 pp and 316-checkpoint fork oracles +1.7 pp are winner's curse —
-> 3 model variants could not capture them). The validated learned component is
-> a run-level JEPA world model over trajectories (beats `best@t` at every
-> horizon, LOO), which powers run-level control: restart-if-bad +1.0%,
-> race-kill +2.6–3.0% on server hardware (oracle +7.6–13.7%; restarts lose on
-> 8 cores). ITC has no run-level headroom (seeded plateaus; unseeded GA is
-> infeasible at 60 s), so the ITC +5% path is same-core regime selection at
-> 300 s (M4/M5 measuring). Next: finish M4/M5, server racing A/B on AcaTime,
-> write up world model + negative gates.**
+> **Verified wins: `itc4` config portfolio (+11.12% / +66.4% paired on two
+> AcaTime instances), Step 1 causal conflict-topology repairs (+13.97% paired
+> at 60 s, `7b4487d`), Stage 1 fast non-ML heuristic baseline (`227,480` vs
+> `193,690`, +17.45%, 12/12 wins), and the zero-budget ITC `students_per_cap`
+> feasibility rule; all prior macro runtime rankers, run-level `WorldModel`
+> ranking claims, and Step 2 recovery critic wiring are audited nulls/frozen,
+> and active work is Path 1 move-level local conflict-graph Jev-JEPA inside
+> `itc4` ([PATH1-MOVE-JEV-JEPA-PLAN.md](PATH1-MOVE-JEV-JEPA-PLAN.md)).**

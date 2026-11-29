@@ -21,6 +21,7 @@ public class AlgorithmParamsTests
         Assert.Equal(20000, parameters.CandidateExactMaxNodes);
         Assert.Equal(0, parameters.CandidateMinIntervalMs);
         Assert.Equal(0, parameters.StrategicActionMinIntervalMs);
+        Assert.False(parameters.EvictChainTopologyHeuristic);
     }
 
     [Fact]
@@ -45,7 +46,8 @@ public class AlgorithmParamsTests
             ["CandidateStrategySet"] = "targeted_lns,exact_sub",
             ["CandidateExactMaxNodes"] = "5000",
             ["CandidateMinIntervalMs"] = "12000",
-            ["StrategicActionMinIntervalMs"] = "15000"
+            ["StrategicActionMinIntervalMs"] = "15000",
+            ["EvictChainTopologyHeuristic"] = "true"
         });
 
         Assert.True(parameters.RuntimeControllerEnabled);
@@ -66,5 +68,6 @@ public class AlgorithmParamsTests
         Assert.Equal(5000, parameters.CandidateExactMaxNodes);
         Assert.Equal(12000, parameters.CandidateMinIntervalMs);
         Assert.Equal(15000, parameters.StrategicActionMinIntervalMs);
+        Assert.True(parameters.EvictChainTopologyHeuristic);
     }
 }

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
+using AcaTime.Algorithm.Genetic.Diagnostics;
 using AcaTime.Algorithm.Genetic.Services.Calc;
 using AcaTime.Algorithm.Genetic.Utils;
 using AcaTime.ScheduleCommon.Models.Calc;
@@ -94,22 +95,46 @@ public class Individual
         {
             if (!t.IsAssigned) continue;
             var slot = t.ScheduleSlot;
-            var teacherId = slot.GroupSubject.Teacher.Id;
-            if (!_assignedSlotsByTeacherDate.TryGetValue(teacherId, out var teacherDates))
-                _assignedSlotsByTeacherDate[teacherId] = teacherDates = new Dictionary<DateTime, HashSet<SlotTracker>>();
-            if (!teacherDates.TryGetValue(slot.Date, out var teacherSet))
-                teacherDates[slot.Date] = teacherSet = new HashSet<SlotTracker>();
-            teacherSet.Add(t);
-            foreach (var g in slot.GroupSubject.Groups)
+            var date = slot.Date.Date;
+            if (slot.GroupSubject.Teacher != null)
             {
-                if (!_assignedSlotsByGroupDate.TryGetValue(g.Id, out var groupDates))
-                    _assignedSlotsByGroupDate[g.Id] = groupDates = new Dictionary<DateTime, HashSet<SlotTracker>>();
-                if (!groupDates.TryGetValue(slot.Date, out var groupSet))
-                    groupDates[slot.Date] = groupSet = new HashSet<SlotTracker>();
-                groupSet.Add(t);
+                var teacherId = slot.GroupSubject.Teacher.Id;
+                if (!_assignedSlotsByTeacherDate.TryGetValue(teacherId, out var teacherDates))
+                    _assignedSlotsByTeacherDate[teacherId] = teacherDates = new Dictionary<DateTime, HashSet<SlotTracker>>();
+                if (!teacherDates.TryGetValue(date, out var teacherSet))
+                    teacherDates[date] = teacherSet = new HashSet<SlotTracker>();
+                teacherSet.Add(t);
+            }
+            if (slot.GroupSubject.Groups != null)
+            {
+                foreach (var g in slot.GroupSubject.Groups)
+                {
+                    if (!_assignedSlotsByGroupDate.TryGetValue(g.Id, out var groupDates))
+                        _assignedSlotsByGroupDate[g.Id] = groupDates = new Dictionary<DateTime, HashSet<SlotTracker>>();
+                    if (!groupDates.TryGetValue(date, out var groupSet))
+                        groupDates[date] = groupSet = new HashSet<SlotTracker>();
+                    groupSet.Add(t);
+                }
             }
         }
         TicksIdxRebuild += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+    }
+
+    internal void EnsureConflictIndexes()
+    {
+        if (_indexesLazy)
+        {
+            EnsureIndexesBuilt();
+            return;
+        }
+        if (_assignedSlotsByTeacherDate.Count == 0 &&
+            _assignedSlotsByGroupDate.Count == 0 &&
+            Slots != null &&
+            Slots.Values.Any(t => t.IsAssigned))
+        {
+            _indexesLazy = true;
+            EnsureIndexesBuilt();
+        }
     }
     
     public AlgorithmResultDTO initialResult = null; // todo можливо переназвати на просто Result...
@@ -631,6 +656,9 @@ public class Individual
         if (!isInit)
             PreparePrivateGeneticCache();
 
+        if (Parameters?.EvictChainTopologyHeuristic == true)
+            return TryEvictChainMoveHeuristic(maxEvict, targetSeriesId, null);
+
         var classTrackers = FirstTrackers.Where(t => t.IsAssigned && t.SeriesId.HasValue).ToList();
         if (classTrackers.Count == 0)
             return null;
@@ -843,6 +871,28 @@ public class Individual
     /// </summary>
     internal Individual? TryRoomAwareEvictChainMove(int maxEvict = 8, int attempts = 4)
     {
+        if (Parameters?.EvictChainTopologyHeuristic == true)
+        {
+            if (!isInit)
+                PreparePrivateGeneticCache();
+            Individual? bestHeuristic = null;
+            var bestHeuristicScore = int.MinValue;
+            var excludedSeries = new HashSet<int>();
+            for (var i = 0; i < Math.Max(1, attempts); i++)
+            {
+                var candidate = TryEvictChainMoveHeuristic(maxEvict, null, excludedSeries);
+                if (candidate == null)
+                    continue;
+                var score = candidate.currentEstimation;
+                if (score > bestHeuristicScore)
+                {
+                    bestHeuristic = candidate;
+                    bestHeuristicScore = score;
+                }
+            }
+            return bestHeuristic;
+        }
+
         Individual? best = null;
         var bestScore = int.MinValue;
         for (var i = 0; i < Math.Max(1, attempts); i++)
@@ -858,6 +908,314 @@ public class Individual
             }
         }
         return best;
+    }
+
+    internal Individual? TryEvictChainMoveHeuristic(
+        int maxEvict = 8,
+        int? targetSeriesId = null,
+        HashSet<int>? excludedSeriesIds = null)
+    {
+        var first = SelectEvictChainHeuristicTarget(targetSeriesId, excludedSeriesIds);
+        if (first == null || first.AvailableDomains.Count <= 1)
+            return null;
+
+        if (excludedSeriesIds != null && first.SeriesId.HasValue)
+            excludedSeriesIds.Add(first.SeriesId.Value);
+
+        var curDate = first.ScheduleSlot.Date.Date;
+        var curPair = first.ScheduleSlot.PairNumber;
+        var candidateDomains = new List<DomainValue>(first.AvailableDomains.Count);
+        foreach (var d in first.AvailableDomains)
+        {
+            if (d.Date.Date != curDate || d.PairNumber != curPair)
+                candidateDomains.Add(d);
+        }
+        if (candidateDomains.Count == 0)
+            return null;
+        Shuffle(_random, candidateDomains);
+
+        var ranked = new List<(int Tier, DomainValue Domain, List<SlotTracker> Blockers)>(candidateDomains.Count);
+        foreach (var d in candidateDomains)
+        {
+            var blockers = new List<SlotTracker>();
+            LocalConflictQueries.FindBlockersForDomain(this, first, d, maxEvict, blockers);
+            if (blockers.Count > maxEvict)
+                continue;
+
+            int tier;
+            if (blockers.Count == 1)
+                tier = LocalConflictQueries.HasTwoHopEscape(this, first, d, blockers[0]) ? 0 : 2;
+            else if (blockers.Count == 0)
+                tier = 1;
+            else
+                tier = 3 + blockers.Count;
+
+            ranked.Add((tier, d, blockers));
+        }
+        if (ranked.Count == 0)
+            return null;
+
+        var topDomains = ranked.OrderBy(x => x.Tier).Take(3).ToList();
+        var before = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
+
+        List<SlotTracker> SeriesOf(SlotTracker f)
+        {
+            var gsSlots = f.ScheduleSlot.GroupSubject.ScheduleSlots;
+            var list = new List<SlotTracker>();
+            if (gsSlots != null)
+            {
+                foreach (var s in gsSlots)
+                {
+                    if (Slots.TryGetValue(s, out var tr) && tr.SeriesId == f.SeriesId)
+                        list.Add(tr);
+                }
+                list.Sort((a, b) => a.ScheduleSlot.LessonNumber.CompareTo(b.ScheduleSlot.LessonNumber));
+            }
+            if (list.Count == 0)
+                list.Add(f);
+            return list;
+        }
+
+        void UnassignSeries(SlotTracker f)
+        {
+            foreach (var tr in SeriesOf(f))
+            {
+                if (tr.IsAssigned)
+                    SetSlotUnAssigned(tr);
+            }
+        }
+
+        bool TryPlace(SlotTracker f, DomainValue dom)
+        {
+            var series = SeriesOf(f);
+            for (var i = 0; i < series.Count; i++)
+            {
+                var t = series[i];
+                if (!t.IsFirstTrackerInSeries && !ReferenceEquals(t, f) && t.IsAssigned)
+                    SetSlotUnAssigned(t);
+            }
+            if (!ValidateAssignment(f, dom, GetAssignedSlots()))
+                return false;
+            SetSlotAssignedGenetic(f, dom);
+            return ApplySynchronizedDomainPatternGenetic(f, GetAssignedSlots());
+        }
+
+        static List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)> CaptureTouchedSnapshot(
+            List<SlotTracker> trackers)
+        {
+            var snap = new List<(SlotTracker, DomainValue, ClassroomDTO?)>(trackers.Count);
+            foreach (var t in trackers)
+            {
+                if (t.IsAssigned)
+                {
+                    snap.Add((
+                        t,
+                        new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber },
+                        t.ScheduleSlot.Classroom));
+                }
+            }
+            return snap;
+        }
+
+        void RestoreTouchedSnapshot(
+            List<SlotTracker> trackers,
+            List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)> snap)
+        {
+            foreach (var t in trackers)
+            {
+                if (t.IsAssigned)
+                    SetSlotUnAssigned(t);
+            }
+            foreach (var (t, d, c) in snap)
+            {
+                t.ScheduleSlot.Classroom = c;
+                SetSlotAssignedGenetic(t, d);
+            }
+        }
+
+        var bestAfter = int.MinValue;
+        List<SlotTracker>? bestTouched = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestOrig = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestApplied = null;
+        var nodeCap = Math.Max(10, Parameters?.EvictChainNodeCap ?? 400);
+
+        // ScanVerifyGuard MUST be disposed before cloning the winning move.
+        {
+            using var scanGuard = _cheapEngine is null ? null : new ScanVerifyGuard(_cheapEngine);
+            var firstSeries = SeriesOf(first);
+
+            foreach (var (_, target, blockers) in topDomains)
+            {
+                var touchedSet = new HashSet<SlotTracker>(firstSeries);
+                var touched = new List<SlotTracker>(firstSeries);
+                foreach (var b in blockers)
+                {
+                    foreach (var bt in SeriesOf(b))
+                    {
+                        if (touchedSet.Add(bt))
+                            touched.Add(bt);
+                    }
+                }
+
+                var trialOrig = CaptureTouchedSnapshot(touched);
+                try
+                {
+                    if (blockers.Count == 0)
+                    {
+                        UnassignSeries(first);
+                        if (TryPlace(first, target))
+                        {
+                            var after = Estimate();
+                            if (after >= before && after > bestAfter)
+                            {
+                                bestAfter = after;
+                                bestTouched = touched;
+                                bestOrig = trialOrig;
+                                bestApplied = CaptureTouchedSnapshot(touched);
+                            }
+                        }
+                        continue;
+                    }
+
+                    foreach (var bt in blockers)
+                        UnassignSeries(bt);
+                    UnassignSeries(first);
+
+                    if (!TryPlace(first, target))
+                        continue;
+
+                    var order = blockers
+                        .OrderBy(bt => bt.AvailableDomains.Count)
+                        .ThenBy(_ => _random.Next())
+                        .ToList();
+                    var nodes = 0;
+
+                    bool Reinsert(int idx)
+                    {
+                        if (idx >= order.Count)
+                            return true;
+                        if (++nodes > nodeCap)
+                            return false;
+                        var bt = order[idx];
+                        var freeDoms = new List<DomainValue>(bt.AvailableDomains.Count);
+                        var otherDoms = new List<DomainValue>(bt.AvailableDomains.Count);
+                        foreach (var dom in bt.AvailableDomains)
+                        {
+                            if (LocalConflictQueries.HasZeroBlockers(this, bt, dom))
+                                freeDoms.Add(dom);
+                            else
+                                otherDoms.Add(dom);
+                        }
+                        Shuffle(_random, freeDoms);
+                        Shuffle(_random, otherDoms);
+
+                        for (var pass = 0; pass < 2; pass++)
+                        {
+                            var list = pass == 0 ? freeDoms : otherDoms;
+                            foreach (var dom in list)
+                            {
+                                if (TryPlace(bt, dom))
+                                {
+                                    if (Reinsert(idx + 1))
+                                        return true;
+                                }
+                                UnassignSeries(bt);
+                            }
+                        }
+                        return false;
+                    }
+
+                    if (!Reinsert(0))
+                        continue;
+
+                    var chainAfter = Estimate();
+                    if (chainAfter >= before && chainAfter > bestAfter)
+                    {
+                        bestAfter = chainAfter;
+                        bestTouched = touched;
+                        bestOrig = trialOrig;
+                        bestApplied = CaptureTouchedSnapshot(touched);
+                    }
+                }
+                finally
+                {
+                    RestoreTouchedSnapshot(touched, trialOrig);
+                    currentEstimation = before;
+                }
+            }
+        }
+
+        if (bestApplied == null || bestOrig == null || bestTouched == null)
+            return null;
+
+        try
+        {
+            RestoreTouchedSnapshot(bestTouched, bestApplied);
+            var finalEst = Estimate();
+            var result = CloneHelper.clone(this);
+            result.currentEstimation = finalEst;
+            return result;
+        }
+        finally
+        {
+            RestoreTouchedSnapshot(bestTouched, bestOrig);
+            currentEstimation = before;
+        }
+    }
+
+    private SlotTracker? SelectEvictChainHeuristicTarget(int? targetSeriesId, HashSet<int>? excludedSeriesIds)
+    {
+        if (targetSeriesId.HasValue)
+        {
+            return FirstTrackers.FirstOrDefault(t =>
+                t.IsAssigned && t.SeriesId == targetSeriesId.Value && t.AvailableDomains.Count > 1);
+        }
+
+        if (_cheapEngine != null && _random.NextDouble() < 0.75)
+        {
+            var hotspotPool = new List<SlotTracker>();
+            var seen = new HashSet<SlotTracker>();
+            foreach (var (_, slots) in GetHotspotDetails(16))
+            {
+                foreach (var slot in slots)
+                {
+                    if (!Slots.TryGetValue(slot, out var tr) || !tr.IsAssigned)
+                        continue;
+                    var ft = LocalConflictQueries.FirstTrackerOfSeries(this, tr);
+                    if (!ft.IsAssigned || !ft.SeriesId.HasValue || ft.AvailableDomains.Count <= 1)
+                        continue;
+                    if (excludedSeriesIds != null && excludedSeriesIds.Contains(ft.SeriesId.Value))
+                        continue;
+                    if (seen.Add(ft))
+                        hotspotPool.Add(ft);
+                }
+            }
+            if (hotspotPool.Count > 0)
+                return hotspotPool[_random.Next(hotspotPool.Count)];
+        }
+
+        var generalPool = new List<SlotTracker>();
+        foreach (var t in FirstTrackers)
+        {
+            if (!t.IsAssigned || !t.SeriesId.HasValue || t.AvailableDomains.Count <= 1)
+                continue;
+            if (excludedSeriesIds != null && excludedSeriesIds.Contains(t.SeriesId.Value))
+                continue;
+            generalPool.Add(t);
+        }
+
+        if (generalPool.Count == 0 && excludedSeriesIds != null && excludedSeriesIds.Count > 0)
+        {
+            foreach (var t in FirstTrackers)
+            {
+                if (t.IsAssigned && t.SeriesId.HasValue && t.AvailableDomains.Count > 1)
+                    generalPool.Add(t);
+            }
+        }
+
+        return generalPool.Count > 0
+            ? generalPool[_random.Next(generalPool.Count)]
+            : null;
     }
 
     /// <summary>

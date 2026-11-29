@@ -298,17 +298,17 @@ internal static class ConflictTopologyAnalyzer
         return result;
     }
 
-    private static bool IsSyntheticOwnGroup(StudentLessonGroupDTO group) =>
+    internal static bool IsSyntheticOwnGroup(StudentLessonGroupDTO group) =>
         (group.Id >= 2_000_000 && group.Id < 3_000_000) ||
         (group.Name != null && group.Name.StartsWith("own#", StringComparison.Ordinal));
 
-    private static bool IsItcHardClusterGroup(StudentLessonGroupDTO group) =>
+    internal static bool IsItcHardClusterGroup(StudentLessonGroupDTO group) =>
         group.Id >= 3_000_000 ||
         (group.Name != null &&
          (group.Name.StartsWith("cluSA#", StringComparison.Ordinal) ||
           group.Name.StartsWith("cluNO#", StringComparison.Ordinal)));
 
-    private static bool GroupsConflict(StudentLessonGroupDTO a, StudentLessonGroupDTO b)
+    internal static bool GroupsConflict(StudentLessonGroupDTO a, StudentLessonGroupDTO b)
     {
         if (a.Id != b.Id)
             return false;

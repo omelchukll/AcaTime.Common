@@ -2,6 +2,7 @@ using AcaTime.Algorithm.Genetic.Diagnostics;
 using AcaTime.Algorithm.Genetic.Models;
 using AcaTime.Algorithm.Genetic.Models.Genetic;
 using AcaTime.ScheduleCommon.Models.Calc;
+using AcaTime.ScheduleCommon.Models.Constraints;
 using AcaTime.ScriptModels;
 using Xunit;
 
@@ -129,6 +130,159 @@ public class ConflictTopologyTests
         Assert.Equal(0, states["101:1"].FreeDomainCount);
         Assert.Equal(1, states["101:1"].SingleBlockerDomainCount);
         Assert.Equal(1, states["101:1"].EjectableDomainCount); // 2-cycle swap Mon <-> Tue
+    }
+
+    [Fact]
+    public void LocalConflictQueries_MatchesConflictTopologyAnalyzer_OpenTwoHopClosedSwapAndItcCluster()
+    {
+        // 1) Open 2-hop fixture (same topology as BuildSeriesStates_ComputesD0D1D2AndOpenAugmentingPaths)
+        var s1 = MakeTracker(gsId: 1, seriesId: 1, teacherId: 1, groupIds: [10],
+            curDate: Mon, curPair: 1,
+            domains: [(Mon, 1), (Mon, 2), (Mon, 3), (Tue, 1)]);
+        var s2 = MakeTracker(gsId: 2, seriesId: 2, teacherId: 1, groupIds: [20],
+            curDate: Mon, curPair: 2,
+            domains: [(Mon, 2), (Tue, 3)]);
+        var s3 = MakeTracker(gsId: 3, seriesId: 3, teacherId: 1, groupIds: [30],
+            curDate: Mon, curPair: 3,
+            domains: [(Mon, 3)]);
+        var s4 = MakeTracker(gsId: 4, seriesId: 4, teacherId: 2, groupIds: [10],
+            curDate: Mon, curPair: 3,
+            domains: [(Mon, 3)]);
+        var openInd = BuildFullIndividual([s1, s2, s3, s4], heuristic: true);
+
+        var blockers = new List<SlotTracker>();
+        LocalConflictQueries.FindBlockersForDomain(openInd, s1, new DomainValue { Date = Tue, PairNumber = 1 }, 8, blockers);
+        Assert.Empty(blockers);
+        Assert.True(LocalConflictQueries.HasZeroBlockers(openInd, s1, new DomainValue { Date = Tue, PairNumber = 1 }));
+
+        LocalConflictQueries.FindBlockersForDomain(openInd, s1, new DomainValue { Date = Mon, PairNumber = 2 }, 8, blockers);
+        Assert.Single(blockers);
+        Assert.Same(s2, blockers[0]);
+        Assert.True(LocalConflictQueries.HasTwoHopEscape(openInd, s1, new DomainValue { Date = Mon, PairNumber = 2 }, s2));
+
+        LocalConflictQueries.FindBlockersForDomain(openInd, s1, new DomainValue { Date = Mon, PairNumber = 3 }, 8, blockers);
+        Assert.Equal(2, blockers.Count);
+
+        // 2) Closed 2-cycle swap fixture
+        var c1 = MakeTracker(gsId: 10, seriesId: 1, teacherId: 5, groupIds: [100],
+            curDate: Mon, curPair: 1, domains: [(Mon, 1), (Mon, 2)]);
+        var c2 = MakeTracker(gsId: 20, seriesId: 2, teacherId: 5, groupIds: [200],
+            curDate: Mon, curPair: 2, domains: [(Mon, 2), (Mon, 1)]);
+        var swapInd = BuildFullIndividual([c1, c2], heuristic: true);
+
+        LocalConflictQueries.FindBlockersForDomain(swapInd, c1, new DomainValue { Date = Mon, PairNumber = 2 }, 8, blockers);
+        Assert.Single(blockers);
+        Assert.Same(c2, blockers[0]);
+        Assert.True(LocalConflictQueries.HasTwoHopEscape(swapInd, c1, new DomainValue { Date = Mon, PairNumber = 2 }, c2));
+
+        // 3) ITC hard cluster fixture across different PairNumbers on the same date
+        var i1 = MakeTracker(gsId: 101, seriesId: 1, teacherId: 900101,
+            groupIds: [2_000_101, 3_000_005], curDate: Mon, curPair: 2, domains: [(Mon, 2), (Tue, 4)]);
+        var i2 = MakeTracker(gsId: 102, seriesId: 2, teacherId: 900102,
+            groupIds: [2_000_102, 3_000_005], curDate: Tue, curPair: 7, domains: [(Tue, 7), (Mon, 9)]);
+        var itcInd = BuildFullIndividual([i1, i2], heuristic: true);
+
+        LocalConflictQueries.FindBlockersForDomain(itcInd, i1, new DomainValue { Date = Tue, PairNumber = 4 }, 8, blockers);
+        Assert.Single(blockers);
+        Assert.Same(i2, blockers[0]);
+        Assert.True(LocalConflictQueries.HasTwoHopEscape(itcInd, i1, new DomainValue { Date = Tue, PairNumber = 4 }, i2));
+    }
+
+    [Fact]
+    public void TryEvictChainMoveHeuristic_LeavesParentUnmodifiedOnMissAndOnSuccess()
+    {
+        // Miss case: s1 has only 1 domain (no alternative moves) -> returns null without mutating parent
+        var miss1 = MakeTracker(gsId: 1, seriesId: 1, teacherId: 1, groupIds: [10],
+            curDate: Mon, curPair: 1, domains: [(Mon, 1)]);
+        var missInd = BuildFullIndividual([miss1], heuristic: true);
+        missInd.currentEstimation = 123;
+
+        var missResult = missInd.TryEvictChainMove(maxEvict: 8, targetSeriesId: 1);
+        Assert.Null(missResult);
+        Assert.Equal(123, missInd.currentEstimation);
+        Assert.True(miss1.IsAssigned);
+        Assert.Equal(Mon, miss1.ScheduleSlot.Date);
+        Assert.Equal(1, miss1.ScheduleSlot.PairNumber);
+
+        // Success case: closed 2-cycle swap -> returns valid clone with swap applied, parent untouched
+        var c1 = MakeTracker(gsId: 10, seriesId: 1, teacherId: 5, groupIds: [100],
+            curDate: Mon, curPair: 1, domains: [(Mon, 1), (Mon, 2)]);
+        var c2 = MakeTracker(gsId: 20, seriesId: 2, teacherId: 5, groupIds: [200],
+            curDate: Mon, curPair: 2, domains: [(Mon, 2), (Mon, 1)]);
+        var ind = BuildFullIndividual([c1, c2], heuristic: true);
+        ind.currentEstimation = 0;
+
+        var res = ind.TryEvictChainMove(maxEvict: 8, targetSeriesId: 1);
+        Assert.NotNull(res);
+        Assert.NotSame(ind, res);
+
+        // Parent must be completely untouched
+        Assert.Equal(0, ind.currentEstimation);
+        Assert.True(c1.IsAssigned);
+        Assert.True(c2.IsAssigned);
+        Assert.Equal(Mon, c1.ScheduleSlot.Date);
+        Assert.Equal(1, c1.ScheduleSlot.PairNumber);
+        Assert.Equal(Mon, c2.ScheduleSlot.Date);
+        Assert.Equal(2, c2.ScheduleSlot.PairNumber);
+
+        // Clone must reflect the 2-cycle swap
+        var r1 = res!.Slots.Values.Single(t => t.SeriesId == 1);
+        var r2 = res.Slots.Values.Single(t => t.SeriesId == 2);
+        Assert.True(r1.IsAssigned);
+        Assert.True(r2.IsAssigned);
+        Assert.Equal(2, r1.ScheduleSlot.PairNumber);
+        Assert.Equal(1, r2.ScheduleSlot.PairNumber);
+    }
+
+    private static Individual BuildFullIndividual(SlotTracker[] trackers, bool heuristic)
+    {
+        var root = new FacultySeasonDTO
+        {
+            Id = 1,
+            Name = "test",
+            BeginSeason = Mon,
+            EndSeason = Tue.AddDays(7),
+            MaxLessonsPerDay = 6,
+            GroupSubjects = trackers.Select(t => t.ScheduleSlot.GroupSubject).ToList(),
+            Classrooms = new List<ClassroomDTO>()
+        };
+        var slots = trackers.ToDictionary(t => (IScheduleSlot)t.ScheduleSlot, t => t);
+        var teacherSlots = new Dictionary<long, List<SlotTracker>>();
+        var groupSlots = new Dictionary<long, List<SlotTracker>>();
+        foreach (var t in trackers)
+        {
+            var tid = t.ScheduleSlot.GroupSubject.Teacher?.Id ?? 0;
+            if (tid != 0)
+            {
+                if (!teacherSlots.TryGetValue(tid, out var tl))
+                    teacherSlots[tid] = tl = new List<SlotTracker>();
+                tl.Add(t);
+            }
+            foreach (var g in t.ScheduleSlot.GroupSubject.Groups)
+            {
+                if (!groupSlots.TryGetValue(g.Id, out var gl))
+                    groupSlots[g.Id] = gl = new List<SlotTracker>();
+                gl.Add(t);
+            }
+        }
+        var parameters = new AlgorithmParams(new Dictionary<string, string>
+        {
+            ["EvictChainTopologyHeuristic"] = heuristic ? "true" : "false"
+        });
+        var ind = new Individual
+        {
+            Slots = slots,
+            FirstTrackers = trackers.ToList(),
+            teacherSlots = teacherSlots,
+            groupsSlots = groupSlots,
+        };
+        var uf = new UserFunctions
+        {
+            SlotValidators = new(),
+            ScheduleEstimations = new(),
+        };
+        ind.Setup(root, null!, uf, parameters);
+        return ind;
     }
 
     private static SlotTracker MakeTracker(

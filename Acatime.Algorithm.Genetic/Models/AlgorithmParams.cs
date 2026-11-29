@@ -77,6 +77,13 @@ namespace AcaTime.Algorithm.Genetic.Models
         public int EvictChainAttempts { get; set; }
 
         /// <summary>
+        /// Stage 1 non-ML heuristic for TryEvictChainMove: hotspot+exploration targeting,
+        /// O(20) indexed blocker/2-hop pre-screening, in-place touched-only trials (0 clones on miss),
+        /// and D0-first blocker reinsertion. Off by default.
+        /// </summary>
+        public bool EvictChainTopologyHeuristic { get; set; }
+
+        /// <summary>
         /// Кількість ітерацій алгоритму
         /// </summary>
         public int GeneticIterations { get; set; }
@@ -468,6 +475,7 @@ namespace AcaTime.Algorithm.Genetic.Models
             Adapter = parameters.ContainsKey("Adapter") ? parameters["Adapter"] : "series";
             EvictChainNodeCap = parameters.ContainsKey("EvictChainNodeCap") ? int.Parse(parameters["EvictChainNodeCap"]) : 400;
             EvictChainAttempts = parameters.ContainsKey("EvictChainAttempts") ? int.Parse(parameters["EvictChainAttempts"]) : 4;
+            EvictChainTopologyHeuristic = parameters.ContainsKey("EvictChainTopologyHeuristic") && bool.Parse(parameters["EvictChainTopologyHeuristic"]);
 
             GeneticIterations = parameters.ContainsKey("GeneticIterations") ? int.Parse(parameters["GeneticIterations"]) : 100;
             InitialPopulationSize = parameters.ContainsKey("InitialPopulationSize")
