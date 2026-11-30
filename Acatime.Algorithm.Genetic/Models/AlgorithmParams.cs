@@ -83,6 +83,26 @@ namespace AcaTime.Algorithm.Genetic.Models
         /// </summary>
         public bool EvictChainTopologyHeuristic { get; set; }
 
+        // ── Stage 2 dense local move-transition collection (Path 1 Jev-JEPA) ──
+
+        /// <summary>Увімкнути логування локальних переходів підграфа для навчання Move-Jev-JEPA (типово false).</summary>
+        public bool MoveLogEnabled { get; set; }
+
+        /// <summary>Шлях до JSONL-файлу переходів для MoveLogEnabled.</summary>
+        public string? MoveLogFile { get; set; }
+
+        /// <summary>Раз на скільки ітерацій GA робити один зонд переходів.</summary>
+        public int MoveLogEveryNIterations { get; set; }
+
+        /// <summary>Максимум decision-груп за один запуск.</summary>
+        public int MoveLogMaxGroups { get; set; }
+
+        /// <summary>Максимум кандидат-доменів у кожній групі (1..32).</summary>
+        public int MoveLogMaxCandidates { get; set; }
+
+        /// <summary>Чи зондувати відкладений 2-кроковий виграш delta_2 (типово true).</summary>
+        public bool MoveLogComputeDelta2 { get; set; }
+
         /// <summary>
         /// Кількість ітерацій алгоритму
         /// </summary>
@@ -476,6 +496,19 @@ namespace AcaTime.Algorithm.Genetic.Models
             EvictChainNodeCap = parameters.ContainsKey("EvictChainNodeCap") ? int.Parse(parameters["EvictChainNodeCap"]) : 400;
             EvictChainAttempts = parameters.ContainsKey("EvictChainAttempts") ? int.Parse(parameters["EvictChainAttempts"]) : 4;
             EvictChainTopologyHeuristic = parameters.ContainsKey("EvictChainTopologyHeuristic") && bool.Parse(parameters["EvictChainTopologyHeuristic"]);
+            MoveLogEnabled = parameters.ContainsKey("MoveLogEnabled") && bool.Parse(parameters["MoveLogEnabled"]);
+            MoveLogFile = parameters.ContainsKey("MoveLogFile") ? parameters["MoveLogFile"] : null;
+            MoveLogEveryNIterations = parameters.ContainsKey("MoveLogEveryNIterations")
+                ? Math.Max(1, int.Parse(parameters["MoveLogEveryNIterations"]))
+                : 5;
+            MoveLogMaxGroups = parameters.ContainsKey("MoveLogMaxGroups")
+                ? Math.Max(1, int.Parse(parameters["MoveLogMaxGroups"]))
+                : 500;
+            MoveLogMaxCandidates = parameters.ContainsKey("MoveLogMaxCandidates")
+                ? Math.Clamp(int.Parse(parameters["MoveLogMaxCandidates"]), 1, 32)
+                : 8;
+            MoveLogComputeDelta2 = !parameters.ContainsKey("MoveLogComputeDelta2")
+                || bool.Parse(parameters["MoveLogComputeDelta2"]);
 
             GeneticIterations = parameters.ContainsKey("GeneticIterations") ? int.Parse(parameters["GeneticIterations"]) : 100;
             InitialPopulationSize = parameters.ContainsKey("InitialPopulationSize")

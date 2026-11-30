@@ -512,6 +512,44 @@ public class CheapEvaluationEngine
         return result;
     }
 
+    internal (double TeacherSigned, double TeacherNeg, double GroupSigned, double GroupNeg, double OtherSigned, double OtherNeg)
+        GetSeriesDateCellSummary(long gsId, DateTime date)
+    {
+        var d = date.Date;
+        double tSigned = 0, tNeg = 0, gSigned = 0, gNeg = 0, oSigned = 0, oNeg = 0;
+        foreach (var rule in _rules)
+        {
+            if (!rule.Enabled || rule.Family == null)
+                continue;
+            if (!rule.Family.GsUnits.TryGetValue(gsId, out var units))
+                continue;
+
+            var name = rule.Family.Name;
+            foreach (var unit in units)
+            {
+                rule.Baselines.TryGetValue(unit, out var baseline);
+                var val = rule.Cells.TryGetValue((unit, d), out var existing) ? existing : baseline;
+                var delta = (double)val - baseline;
+                if (name == "teacher")
+                {
+                    tSigned += delta;
+                    if (delta < 0) tNeg += -delta;
+                }
+                else if (name is "studentGroup" or "subgroup" or "subgroupVariant" or "courseYear")
+                {
+                    gSigned += delta;
+                    if (delta < 0) gNeg += -delta;
+                }
+                else
+                {
+                    oSigned += delta;
+                    if (delta < 0) oNeg += -delta;
+                }
+            }
+        }
+        return (tSigned, tNeg, gSigned, gNeg, oSigned, oNeg);
+    }
+
     private int TotalScore()
     {
         int total = 0;

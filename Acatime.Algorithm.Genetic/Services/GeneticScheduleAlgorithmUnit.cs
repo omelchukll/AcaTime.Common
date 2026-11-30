@@ -286,6 +286,8 @@ public class GeneticScheduleAlgorithmUnit
         private WorldModel? _worldModel;
         private bool _restartProbed;
         private int _restarts;
+        private StreamWriter? _moveTransitionWriter;
+        private int _moveLogGroupCount;
 
         // ── Strategic (meta-controller) collection ──────────────────────────
         private List<StrategicActionSpec> _strategicActions = new();
@@ -548,6 +550,24 @@ public class GeneticScheduleAlgorithmUnit
                     _trajectoryWriter = null;
                 }
             }
+            _moveTransitionWriter = null;
+            _moveLogGroupCount = 0;
+            if (Parameters.MoveLogEnabled && !string.IsNullOrWhiteSpace(Parameters.MoveLogFile))
+            {
+                try
+                {
+                    var movePath = Parameters.MoveLogFile!;
+                    var moveDir = Path.GetDirectoryName(Path.GetFullPath(movePath));
+                    if (!string.IsNullOrEmpty(moveDir))
+                        Directory.CreateDirectory(moveDir);
+                    _moveTransitionWriter = new StreamWriter(movePath, append: false) { AutoFlush = true };
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "MoveLog writer failed to open {Path}", Parameters.MoveLogFile);
+                    _moveTransitionWriter = null;
+                }
+            }
             _snapshotCount = 0;
             _counterfactualElapsedMs = 0;
             _strategicCount = 0;
@@ -797,6 +817,42 @@ public class GeneticScheduleAlgorithmUnit
                 if (Parameters.TrajectoryEnabled || Parameters.RestartEnabled)
                     _trajectoryPoints.Add((_runStopwatch.ElapsedMilliseconds, currEstimate, bestEstimate, stagnation));
 
+                if (_moveTransitionWriter != null &&
+                    !cancelToken.IsCancellationRequested &&
+                    population.Count > 0 &&
+                    _moveLogGroupCount < Parameters.MoveLogMaxGroups &&
+                    (i % Math.Max(1, Parameters.MoveLogEveryNIterations) == 0))
+                {
+                    try
+                    {
+                        var moveRunId = !string.IsNullOrWhiteSpace(Parameters.SnapshotRunId)
+                            ? Parameters.SnapshotRunId
+                            : Path.GetFileNameWithoutExtension(Parameters.MoveLogFile ?? $"seed{Parameters.RandomSeed}");
+                        var rec = population[0].ProbeMoveTransitionGroup(
+                            Parameters.EvictChainMaxClasses,
+                            Parameters.MoveLogMaxCandidates,
+                            Parameters.MoveLogComputeDelta2,
+                            moveRunId,
+                            Root.Id.ToString(),
+                            Parameters.RandomSeed,
+                            i,
+                            _runStopwatch.ElapsedMilliseconds,
+                            Parameters.TimeoutInSeconds > 0 ? Parameters.TimeoutInSeconds * 1000L : 60000L,
+                            stagnation,
+                            baseEstimate);
+                        if (rec != null)
+                        {
+                            _moveTransitionWriter.WriteLine(MoveTransitionCollector.Serialize(rec));
+                            _moveLogGroupCount++;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogWarning(ex, "MoveLog probe/write failed at iteration {Iteration}", i);
+                        _moveTransitionWriter = null;
+                    }
+                }
+
                 // Restart-if-bad (run-level Jev policy on the JEPA world model):
                 // at the probe time, predict the final score from the trajectory
                 // prefix; if below the threshold, abandon the live lineage and
@@ -989,6 +1045,18 @@ public class GeneticScheduleAlgorithmUnit
                     logger.LogWarning(ex, "Trajectory final write failed");
                 }
                 _trajectoryWriter = null;
+            }
+            if (_moveTransitionWriter != null)
+            {
+                try
+                {
+                    _moveTransitionWriter.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "MoveLog writer dispose failed");
+                }
+                _moveTransitionWriter = null;
             }
 
             // ДІАГНОСТИКА Stage 2: чому результат не повертається

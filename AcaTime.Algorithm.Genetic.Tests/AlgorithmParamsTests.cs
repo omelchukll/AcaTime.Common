@@ -22,6 +22,12 @@ public class AlgorithmParamsTests
         Assert.Equal(0, parameters.CandidateMinIntervalMs);
         Assert.Equal(0, parameters.StrategicActionMinIntervalMs);
         Assert.False(parameters.EvictChainTopologyHeuristic);
+        Assert.False(parameters.MoveLogEnabled);
+        Assert.Null(parameters.MoveLogFile);
+        Assert.Equal(5, parameters.MoveLogEveryNIterations);
+        Assert.Equal(500, parameters.MoveLogMaxGroups);
+        Assert.Equal(8, parameters.MoveLogMaxCandidates);
+        Assert.True(parameters.MoveLogComputeDelta2);
     }
 
     [Fact]
@@ -47,7 +53,13 @@ public class AlgorithmParamsTests
             ["CandidateExactMaxNodes"] = "5000",
             ["CandidateMinIntervalMs"] = "12000",
             ["StrategicActionMinIntervalMs"] = "15000",
-            ["EvictChainTopologyHeuristic"] = "true"
+            ["EvictChainTopologyHeuristic"] = "true",
+            ["MoveLogEnabled"] = "true",
+            ["MoveLogFile"] = "/tmp/moves.jsonl",
+            ["MoveLogEveryNIterations"] = "4",
+            ["MoveLogMaxGroups"] = "250",
+            ["MoveLogMaxCandidates"] = "12",
+            ["MoveLogComputeDelta2"] = "false"
         });
 
         Assert.True(parameters.RuntimeControllerEnabled);
@@ -69,5 +81,11 @@ public class AlgorithmParamsTests
         Assert.Equal(12000, parameters.CandidateMinIntervalMs);
         Assert.Equal(15000, parameters.StrategicActionMinIntervalMs);
         Assert.True(parameters.EvictChainTopologyHeuristic);
+        Assert.True(parameters.MoveLogEnabled);
+        Assert.Equal("/tmp/moves.jsonl", parameters.MoveLogFile);
+        Assert.Equal(4, parameters.MoveLogEveryNIterations);
+        Assert.Equal(250, parameters.MoveLogMaxGroups);
+        Assert.Equal(12, parameters.MoveLogMaxCandidates);
+        Assert.False(parameters.MoveLogComputeDelta2);
     }
 }
