@@ -150,6 +150,20 @@ arm_params() {
       fi
       echo "ExtraItcOperators=6 EvictChainTopologyHeuristic=true EvictChainSingleClone=true ItcMetaFile=$ITC_META ItcJointRoomEnabled=true"
       ;;
+    ga_lns_skip70)
+      if [ -z "${ITC_META:-}" ] || [ ! -f "$ITC_META" ]; then
+        echo "ga_lns_skip70 requires ITC_META for dataset=$ds" >&2
+        exit 1
+      fi
+      echo "ExtraItcOperators=6 EvictChainTopologyHeuristic=true EvictChainSingleClone=true ItcMetaFile=$ITC_META ItcJointRoomEnabled=true ItcMacroLnsMaxProgressFrac=0.70"
+      ;;
+    ga_lns_backoff)
+      if [ -z "${ITC_META:-}" ] || [ ! -f "$ITC_META" ]; then
+        echo "ga_lns_backoff requires ITC_META for dataset=$ds" >&2
+        exit 1
+      fi
+      echo "ExtraItcOperators=6 EvictChainTopologyHeuristic=true EvictChainSingleClone=true ItcMetaFile=$ITC_META ItcJointRoomEnabled=true ItcMacroLnsAdaptiveBackoff=true"
+      ;;
     *)
       echo "Unknown arm=$arm" >&2
       return 1

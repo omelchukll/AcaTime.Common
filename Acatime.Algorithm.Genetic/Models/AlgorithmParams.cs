@@ -325,6 +325,20 @@ namespace AcaTime.Algorithm.Genetic.Models
         public string ItcMacroLnsTraceFile { get; set; } = string.Empty;
 
         /// <summary>
+        /// Крок 2: skip OP:14 після elapsed_frac > tau (0 = вимкнено, дефолт).
+        /// Обґрунтування: на held-out tg-spr18 skip 30% пізніх викликів зберігає
+        /// 97.6% gain і 98% win-calls, економлячи 29.5% call_ms.
+        /// </summary>
+        public double ItcMacroLnsMaxProgressFrac { get; set; }
+
+        /// <summary>
+        /// Крок 2: адаптивний backoff періоду OP:14 (36→72→144→…→240) після серії
+        /// порожніх викликів, скидання при перемозі + cooldown нещодавно
+        /// провалених таргетів. Дефолт false — ga_lns_itcinc не змінюється.
+        /// </summary>
+        public bool ItcMacroLnsAdaptiveBackoff { get; set; }
+
+        /// <summary>
         /// FLAT-дзеркало генома: бітсети (teacher/group × day,pair), фаза 1a —
         /// телеметрія (диференціал з словниками, нуль змін поведінки).
         /// </summary>
@@ -869,6 +883,11 @@ namespace AcaTime.Algorithm.Genetic.Models
             ItcMacroLnsTraceFile = parameters.TryGetValue("ItcMacroLnsTraceFile", out var lnsTrace)
                 ? lnsTrace.Trim()
                 : string.Empty;
+            ItcMacroLnsMaxProgressFrac = parameters.TryGetValue("ItcMacroLnsMaxProgressFrac", out var lnsMaxPf)
+                ? Math.Clamp(double.Parse(lnsMaxPf, System.Globalization.CultureInfo.InvariantCulture), 0.0, 1.0)
+                : 0.0;
+            ItcMacroLnsAdaptiveBackoff = parameters.ContainsKey("ItcMacroLnsAdaptiveBackoff")
+                && bool.Parse(parameters["ItcMacroLnsAdaptiveBackoff"]);
             FlatIndex = parameters.ContainsKey("FlatIndex") ? bool.Parse(parameters["FlatIndex"]) : false;
             FlatIndexPrecheck = parameters.ContainsKey("FlatIndexPrecheck") ? bool.Parse(parameters["FlatIndexPrecheck"]) : false;
 

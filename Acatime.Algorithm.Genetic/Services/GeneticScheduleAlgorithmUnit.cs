@@ -294,6 +294,18 @@ public class GeneticScheduleAlgorithmUnit
         private int _macroTraceBase;
         private int _traceIteration;
         private int _traceStagnation;
+        // Крок 2: адаптивний backoff OP:14 (адаптивний період + cooldown таргетів).
+        private int _op14EmptyStreak;
+        private int _op14Period; // 0 = базовий Parameters.ItcMacroLnsPeriod
+        private readonly Dictionary<long, int> _op14RecentFail = new();
+        private const int Op14TargetCooldownIters = 50;
+
+        private int CurrentOp14Period()
+        {
+            if (!Parameters.ItcMacroLnsAdaptiveBackoff || _op14Period <= 0)
+                return Math.Max(1, Parameters.ItcMacroLnsPeriod);
+            return _op14Period;
+        }
         private int _snapshotSequence;
         private int _snapshotCount;
         private long _counterfactualElapsedMs;
@@ -557,8 +569,16 @@ public class GeneticScheduleAlgorithmUnit
             {
                 if (Parameters.ExtraItcOperators >= 6)
                 {
-                    if (iteration % Math.Max(1, Parameters.ItcMacroLnsPeriod) == 0)
+                    if (iteration % CurrentOp14Period() == 0)
+                    {
+                        // Крок 2a: skip OP:14 у пізній фазі прогону (де win-rate ~0).
+                        if (Parameters.ItcMacroLnsMaxProgressFrac > 0 &&
+                            Parameters.TimeoutInSeconds > 0 &&
+                            _runStopwatch.ElapsedMilliseconds >
+                            Parameters.ItcMacroLnsMaxProgressFrac * Parameters.TimeoutInSeconds * 1000.0)
+                            return 9 + (iteration % 4);
                         return 14;
+                    }
                     return 9 + (iteration % 4);
                 }
                 var nItc = Math.Clamp(3 + Math.Max(0, Parameters.ExtraItcOperators - 3), 3, 5);
@@ -1954,12 +1974,43 @@ public class GeneticScheduleAlgorithmUnit
                 tracer.TimeoutMs = Parameters.TimeoutInSeconds * 1000.0;
             }
             var acceptFloor = CurrentAcceptFloor(individual);
+            // Крок 2b: cooldown нещодавно провалених таргетів (лише при backoff).
+            Func<long, bool>? skipTarget = null;
+            List<long>? triedTargets = null;
+            if (Parameters.ItcMacroLnsAdaptiveBackoff)
+            {
+                skipTarget = key => _op14RecentFail.TryGetValue(key, out var since) &&
+                                    _traceIteration - since < Op14TargetCooldownIters;
+                triedTargets = new List<long>();
+            }
             var res = individual.TryItcMacroLns(
                 Math.Max(12, Parameters.EvictChainMaxClasses + 4),
                 acceptFloor,
                 _conflictMemory,
                 mutateInPlace: _canMutateInPlace,
-                tracer: tracer);
+                tracer: tracer,
+                skipTarget: skipTarget,
+                triedTargets: triedTargets);
+            if (Parameters.ItcMacroLnsAdaptiveBackoff)
+            {
+                int basePeriod = Math.Max(1, Parameters.ItcMacroLnsPeriod);
+                if (res != null)
+                {
+                    // Перемога: скидаємо backoff.
+                    _op14EmptyStreak = 0;
+                    _op14Period = 0;
+                }
+                else
+                {
+                    _op14EmptyStreak++;
+                    _op14Period = Math.Min(
+                        Math.Max(240, basePeriod),
+                        basePeriod << Math.Min(_op14EmptyStreak, 4)); // 36→72→144→288→240cap
+                    if (triedTargets != null)
+                        foreach (var key in triedTargets)
+                            _op14RecentFail[key] = _traceIteration;
+                }
+            }
             if (res == null)
                 return;
             if (res.currentEstimation >= acceptFloor)

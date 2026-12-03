@@ -40,7 +40,9 @@ public partial class Individual
         int acceptFloor = int.MinValue,
         ConflictMemory? cbs = null,
         bool mutateInPlace = false,
-        ItcMacroLnsTracer? tracer = null)
+        ItcMacroLnsTracer? tracer = null,
+        Func<long, bool>? skipTarget = null,
+        List<long>? triedTargets = null)
     {
         var eval = _itcEvaluator;
         if (eval == null)
@@ -155,6 +157,9 @@ public partial class Individual
                     foreach (int ci in targets)
                     {
                         if (sw.ElapsedMilliseconds >= CallBudgetMs) break;
+                        if (skipTarget != null && skipTarget(ci))
+                            continue; // Крок 2: cooldown нещодавно проваленого таргета
+                        triedTargets?.Add(ci);
                         int unitKey = model.HardSyncGroup[ci] >= 0 ? -(model.HardSyncGroup[ci] + 1) : ci;
                         if (!pickedUnits.Add(unitKey)) continue;
 
@@ -212,6 +217,12 @@ public partial class Individual
                     int cliqueIdx = SelectWeightedClique(topCliques);
                     if (cliqueIdx >= 0)
                     {
+                        if (skipTarget != null && skipTarget(-(cliqueIdx + 1L)))
+                            cliqueIdx = -1;
+                    }
+                    if (cliqueIdx >= 0)
+                    {
+                        triedTargets?.Add(-(cliqueIdx + 1L));
                         var pt = model.SoftCliqueType[cliqueIdx];
                         if (pt == ItcPairType.SameRoom)
                         {
@@ -240,8 +251,11 @@ public partial class Individual
                     (bestAfter <= before || _random.NextDouble() < 0.25))
                 {
                     int anchor = SelectWeightedSingleClass(topClasses, topLimit: 16);
+                    if (anchor >= 0 && skipTarget != null && skipTarget(anchor))
+                        anchor = -1;
                     if (anchor >= 0)
                     {
+                        triedTargets?.Add(anchor);
                         if (tracer != null)
                             _lnsTraceTarget = ItcMacroLnsTracer.MacroTargetFeatures.Anchor(
                                 eval, model, anchor, topClasses, before);

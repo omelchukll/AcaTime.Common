@@ -244,3 +244,25 @@ infeasible at 60 s). Жодна модель не обганяє навіть pr
 
 **Рішення:** офлайн нейро-ранкер (2.3–2.5) **не робимо**; далі — адаптивний backoff/skip
 OP:14 (Крок 2) і Трек B (B1 room polish, B2 validate/clone).
+
+## Крок 2 — РЕЗУЛЬТАТ (60s парний A/B, AC Power, lowpowermode=0, 3 сіди, data/ab-op14-skip-backoff-60s)
+
+Нові опціональні параметри (дефолт = вимкнено, ga_lns_itcinc не змінюється):
+`ItcMacroLnsMaxProgressFrac` (skip OP:14 при elapsed_frac > τ) і
+`ItcMacroLnsAdaptiveBackoff` (період OP:14 36→72→144→240 після порожніх викликів,
+скидається при перемозі; cooldown 50 ітерацій на провалені таргети).
+
+| датасет | метрика | ga_lns_itcinc | ga_lns_skip70 | ga_lns_backoff |
+|---|---|---|---|---|
+| tg-fal17 | direct mean (3 сіди) | 6432.7 | 6559.3 (+1.97%) | 6598.0 (+2.57%) |
+| tg-fal17 | +roomopt mean | 6432.7 | 6516.0 (+1.29%) | 6575.0 (+2.21%) |
+| tg-spr18 | direct mean | 20774.0 | 20564.7 (−1.01%) | 20827.3 (+0.26%) |
+| tg-spr18 | +roomopt mean | 20854.0 | 20918.0 (+0.31%) | 21387.3 (+2.56%) |
+
+Аудит: 18/18 feasible=True, hard=0, roomConf=0, verifyDrifts=0, exact=True.
+
+**Рішення:** жоден arm не покращує/не тримає обидва датасети без регресії на
+tg-fal17 → **skip70 і backoff НЕ приймаємо**, лишаємо ga_lns_itcinc як є.
+Пізні OP:14-виклики на fal17 дають реальні перемоги (skip їх вбиває), тому
+прогресивний skip-gate з offline-аналізу (2.2) не переноситься в live-режим.
+Параметри лишаються в коді з дефолтом off. Далі — Трек B (B1 room polish, B2 validate/clone).
