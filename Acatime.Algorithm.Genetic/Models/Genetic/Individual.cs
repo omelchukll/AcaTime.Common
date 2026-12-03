@@ -2944,17 +2944,25 @@ public partial class Individual
 
     private bool TryPlaceSeriesForEvictChain(SlotTracker f, DomainValue dom)
     {
-        var series = SeriesOf(f);
-        for (var i = 0; i < series.Count; i++)
+        try
         {
-            var t = series[i];
-            if (!t.IsFirstTrackerInSeries && !ReferenceEquals(t, f) && t.IsAssigned)
-                SetSlotUnAssigned(t);
+            var series = SeriesOf(f);
+            for (var i = 0; i < series.Count; i++)
+            {
+                var t = series[i];
+                if (!t.IsFirstTrackerInSeries && !ReferenceEquals(t, f) && t.IsAssigned)
+                    SetSlotUnAssigned(t);
+            }
+            if (!ValidateAssignment(f, dom, GetAssignedSlots()))
+                return false;
+            SetSlotAssignedGenetic(f, dom);
+            return ApplySynchronizedDomainPatternGenetic(f, GetAssignedSlots());
         }
-        if (!ValidateAssignment(f, dom, GetAssignedSlots()))
+        catch
+        {
+            // room-конфлікт у DTO-індексі — відхиляємо хід
             return false;
-        SetSlotAssignedGenetic(f, dom);
-        return ApplySynchronizedDomainPatternGenetic(f, GetAssignedSlots());
+        }
     }
 
     private static List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)> CaptureTouchedSnapshot(
@@ -3314,17 +3322,26 @@ public partial class Individual
         out int score)
     {
         score = int.MinValue;
-        if (!ValidateAssignment(firstTracker, domain, aSlots))
+        try
+        {
+            if (!ValidateAssignment(firstTracker, domain, aSlots))
+                return false;
+
+            freeTrackers.ForEach(SetSlotUnAssigned);
+            SetSlotAssignedGenetic(firstTracker, domain);
+
+            if (!ApplySynchronizedDomainPatternGenetic(firstTracker, aSlots))
+                return false;
+
+            score = Estimate();
+            return true;
+        }
+        catch
+        {
+            // room-конфлікт у DTO-індексі (evaluator said ok, slots disagree) —
+            // відхиляємо хід, клієнт відкотить серію.
             return false;
-
-        freeTrackers.ForEach(SetSlotUnAssigned);
-        SetSlotAssignedGenetic(firstTracker, domain);
-
-        if (!ApplySynchronizedDomainPatternGenetic(firstTracker, aSlots))
-            return false;
-
-        score = Estimate();
-        return true;
+        }
     }
 
     private void RestoreSeriesPlacement(List<SlotTracker> seriesTrackers, List<DomainValue> cacheDomains)
@@ -6148,6 +6165,34 @@ public partial class Individual
     }
 
     /// <summary>
+    /// Повний ребілд індексу assignedClassrooms з поточного стану слотів
+    /// (overwrite замість throw). Гарантує консистентність DTO після пакетних
+    /// змін кімнат (Room Polish / cluster escape).
+    /// </summary>
+    internal void RebuildClassroomIndex()
+    {
+        _assignedClassrooms.Clear();
+        foreach (var t in Slots.Values)
+        {
+            if (!t.IsAssigned || t.ScheduleSlot.Classroom == null)
+                continue;
+            var date = t.ScheduleSlot.Date;
+            var pair = t.ScheduleSlot.PairNumber;
+            if (!_assignedClassrooms.TryGetValue(date, out var byPair))
+            {
+                byPair = new Dictionary<int, Dictionary<ClassroomDTO, ScheduleSlotDTO>>();
+                _assignedClassrooms[date] = byPair;
+            }
+            if (!byPair.TryGetValue(pair, out var byRoom))
+            {
+                byRoom = new Dictionary<ClassroomDTO, ScheduleSlotDTO>();
+                byPair[pair] = byRoom;
+            }
+            byRoom[t.ScheduleSlot.Classroom] = t.ScheduleSlot;
+        }
+    }
+
+    /// <summary>
     /// Stage 3: безпечний кластерний escape — для кожного класу кластера (до maxMove)
     /// переставляє серію в інший валідний домен з нульовими hard-блокерами (кращий за
     /// локальним soft score), з точним відкатом, якщо після ходу є hard violations або
@@ -6242,6 +6287,8 @@ public partial class Individual
                 RestoreTouchedSnapshotAndEval(trackers, snap, origEval);
             }
         }
+        if (moved > 0)
+            RebuildClassroomIndex();
         currentEstimation = Estimate();
         return moved;
     }

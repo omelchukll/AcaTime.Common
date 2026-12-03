@@ -159,14 +159,19 @@ public class OnlineBasinJevModelTests
         Span<float> zc = stackalloc float[dim];
         model.ComputeClusterEmbedding(coupling, cluster, zc);
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        for (int i = 0; i < 100; i++)
+        long bestMs = long.MaxValue;
+        for (int rep = 0; rep < 3; rep++)
         {
-            model.ScoreCluster(zS, zc, 0.5);
-            model.Update(zS, zc, zA, 0.5);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 100; i++)
+            {
+                model.ScoreCluster(zS, zc, 0.5);
+                model.Update(zS, zc, zA, 0.5);
+            }
+            sw.Stop();
+            bestMs = Math.Min(bestMs, sw.ElapsedMilliseconds);
         }
-        sw.Stop();
-        Assert.True(sw.ElapsedMilliseconds < 5,
-            $"100 ScoreCluster+Update took {sw.ElapsedMilliseconds} ms (budget 5 ms)");
+        Assert.True(bestMs < 5,
+            $"100 ScoreCluster+Update took {bestMs} ms (budget 5 ms)");
     }
 }

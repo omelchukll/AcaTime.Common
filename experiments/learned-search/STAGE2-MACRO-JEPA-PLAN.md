@@ -362,3 +362,29 @@ escapes≈375–517, escapeWins=0, avgNov≈0.003 (архів швидко по�
 майже неактивний; виграш дає сам механізм кластерного escape + JEV-ранжування кластерів).
 Рішення: jev_jepa — кращий arm на tg-spr18 (−2.2% direct / −5.1% roomopt на 3 сідах),
 нейтральний на tg-fal17 (−0.3…−0.7%). Приймаємо як новий чемпіон поверх roompolish.
+
+### Крок 3 — ФІНАЛЬНА 5-сідна таблиця (ab-stage3-final-v2-60s, AC, lpm=0, 5 сідів, lower=better)
+Аудит base: профілі v2 base == B1 (validate ~15s, clone ~5-6s, ILS ~3.1-3.3k епізодів,
+best у тому ж діапазоні) — двофазний фікс TryRoomPolish не змінив швидкість/логіку;
+розкид fal17 direct 6316-6724 по всіх прогонах — це variance сідів, не регресія.
+
+| датасет | метрика | base | rand_escape | jev_jepa |
+|---|---|---|---|---|
+| tg-fal17 | direct mean (s1..s5) | 6469.6 | 6479.6 (+0.15%, 2/5) | 6479.2 (+0.15%, 2/5) |
+| tg-fal17 | roomopt mean | 6515.8 | 6509.8 (−0.09%, 2/5) | 6517.2 (+0.02%, 2/5) |
+| tg-spr18 | direct mean | 20227.2 | 20747.2 (+2.57%, 1/5) | 20354.8 (+0.63%, 2/5) |
+| tg-spr18 | roomopt mean | 20623.2 | 21119.2 (+2.41%, 2/5) | 20984.8 (+1.75%, 1/5) |
+
+30/30 прогонів: 0 exceptions (після фікса room-conflict reject у TryPlaceSeries/
+TryPlaceSeriesForEvictChain + RebuildClassroomIndex), drifts=0, всі feasible, hard=0,
+roomConf=0, exact=True. 91/91 тестів.
+Телеметрія JEV-JEPA (60s): pairs≈103-134k, escapes≈370-530, escapeRec≈99%,
+escapeWins=0, avgNov≈0.003-0.004 (top-16 Z) — novelty-терм неінформативний на плато.
+
+**Чесний висновок Stage 3:** онлайн basin-escape реалізований і безпечний, але на
+60s A/B він НЕ дає стабільного виграшу над base (ранішній −3.9%/−5.1% на 3 сідах був
+driven by seed 2; на 5 сідах — нейтрально/в мінус у межах шуму). escapeWins=0:
+кластерні escape майже ніколи не дають новий best за бюджет епізоду.
+Фінальний чемпіон для статті: **ga_lns_roompolish** (B1, −2.5…−4.2% vs ga_lns_itcinc,
+рекорд tg-spr18 18752 direct / 18882 roomopt за 60s vs 20400 avg UniTime 2h).
+Stage 3 — задокументований negative result з повним артефактом (код, тести, телеметрія).

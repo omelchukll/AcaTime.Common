@@ -1319,11 +1319,17 @@ public class GeneticScheduleAlgorithmUnit
                                     escEval.CurrentRoomConflicts == 0)
                                     damaged = population[0];
                                 else if (movedEsc > 0)
-                                    population[0]._itcEvaluator?.SyncAllFromOwner();
+                                {
+                                    population[0] = best.clone();
+                                    population[0].currentEstimation = bestEstimate;
+                                }
                             }
                             catch
                             {
-                                damaged = null; // fallback на звичайний perturb нижче
+                                // повний відкат до best замість riesgo inconsistent DTO
+                                damaged = null;
+                                population[0] = best.clone();
+                                population[0].currentEstimation = bestEstimate;
                             }
                         }
                     }

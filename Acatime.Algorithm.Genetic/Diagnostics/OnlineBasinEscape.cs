@@ -31,7 +31,7 @@ internal static class OnlineBasinEscape
     private static int _ringHead;
 
     // телеметрія
-    private static long _pairs, _batches, _basinUpd, _archiveAdds, _escapes, _escapeWins, _episodes;
+    private static long _pairs, _batches, _basinUpd, _archiveAdds, _escapes, _escapeWins, _escapeRec, _episodes;
     private static double _novSum;
     private static long _elapsedMs;
 
@@ -59,7 +59,7 @@ internal static class OnlineBasinEscape
             _basin = null;
             _ringCount = 0;
             _ringHead = 0;
-            _pairs = _batches = _basinUpd = _archiveAdds = _escapes = _escapeWins = _episodes = 0;
+            _pairs = _batches = _basinUpd = _archiveAdds = _escapes = _escapeWins = _escapeRec = _episodes = 0;
             _novSum = 0;
             _lastCluster = Array.Empty<int>();
             _escapeUsedThisEpisode = false;
@@ -154,6 +154,8 @@ internal static class OnlineBasinEscape
             EnsureInit(eval.Model);
             if (_coupling == null || _basin == null) return Array.Empty<int>();
             eval.CollectLiveHotspots(topClasses, topCliques);
+            if (topClasses.Count > 16)
+                topClasses.RemoveRange(16, topClasses.Count - 16); // Z(S) по топ-16 гарячих
             _basin.ComputeConflictState(_coupling, topClasses, _zBefore);
             _episodeStartScore = startScore;
             _escapeUsedThisEpisode = false;
@@ -298,6 +300,8 @@ internal static class OnlineBasinEscape
         {
             if (_coupling == null || _basin == null) return;
             eval.CollectLiveHotspots(topClasses, topCliques);
+            if (topClasses.Count > 16)
+                topClasses.RemoveRange(16, topClasses.Count - 16); // Z(S) по топ-16 гарячих
             Span<float> zAfter = stackalloc float[Dim];
             _basin.ComputeConflictState(_coupling, topClasses, zAfter);
             double delta = OnlineBasinJevModel.NormalizeDeltaEst(endScore, _episodeStartScore);
@@ -308,6 +312,8 @@ internal static class OnlineBasinEscape
             _novSum += _basin.ComputeNovelty(zAfter);
             if (_escapeUsedThisEpisode && endScore > bestEstimate)
                 _escapeWins++;
+            if (_escapeUsedThisEpisode && endScore >= bestEstimate)
+                _escapeRec++;
         }
     }
 
@@ -323,7 +329,7 @@ internal static class OnlineBasinEscape
                 System.Diagnostics.Stopwatch.Frequency;
             long basinUpd = _basinUpd;
             return $"JEV-JEPA: pairs={_pairs} batches={_batches} basinUpd={basinUpd} " +
-                   $"archive={_archiveAdds} escapes={_escapes} escapeWins={_escapeWins} " +
+                   $"archive={_archiveAdds} escapes={_escapes} escapeWins={_escapeWins} escapeRec={_escapeRec} " +
                    $"avgNov={(basinUpd > 0 ? _novSum / basinUpd : 0):F4} ms={ms:F0}";
         }
     }

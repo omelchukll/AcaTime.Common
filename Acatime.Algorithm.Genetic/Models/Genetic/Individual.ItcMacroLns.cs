@@ -2071,6 +2071,7 @@ public partial class Individual
             currentEstimation = restored;
             return false;
         }
+        RebuildClassroomIndex();
         int after = eval.Estimate();
         currentEstimation = after;
         return after > before;
