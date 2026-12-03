@@ -2016,4 +2016,44 @@ public partial class Individual
         });
         return units;
     }
+
+    /// <summary>
+    /// Трек B1: внутрішньопошуковий Room Polish поверх точного інкрементального
+    /// evaluator-а (1-move re-opt + 2-opt swap, лише conf==0, roomConf=0 і
+    /// hard SameRoom не порушуються). In-place: після успіху синхронізує кімнати
+    /// в слоти owner-а і оновлює currentEstimation. Повертає true, якщо скор виріс.
+    /// </summary>
+    internal bool TryRoomPolish(int maxClasses, long budgetMs)
+    {
+        var eval = _itcEvaluator;
+        if (eval == null || !eval.JointRooms)
+            return false;
+        int before = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
+        var changed = new List<int>();
+        int moves = eval.RunRoomPolish(maxClasses, budgetMs, changed);
+        if (moves <= 0)
+            return false;
+        // Застосовуємо зміни кімнат через DTO-рівень (assignedClassrooms),
+        // інакше наступні SetSlotAssignedGenetic кинуть "room вже зайнята".
+        var seen = new HashSet<int>();
+        foreach (int ci in changed)
+        {
+            if (!seen.Add(ci))
+                continue;
+            int r = eval.GetChosenRoom(ci);
+            var dto = eval.GetRoomDto(r);
+            foreach (var t in eval.GetClassTrackers(ci))
+            {
+                if (!t.IsAssigned)
+                    continue;
+                var dom = new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber };
+                SetSlotUnAssigned(t);
+                t.ScheduleSlot.Classroom = dto;
+                SetSlotAssignedGenetic(t, dom);
+            }
+        }
+        int after = eval.Estimate();
+        currentEstimation = after;
+        return after > before;
+    }
 }

@@ -266,3 +266,28 @@ tg-fal17 → **skip70 і backoff НЕ приймаємо**, лишаємо ga_ln
 Пізні OP:14-виклики на fal17 дають реальні перемоги (skip їх вбиває), тому
 прогресивний skip-gate з offline-аналізу (2.2) не переноситься в live-режим.
 Параметри лишаються в коді з дефолтом off. Далі — Трек B (B1 room polish, B2 validate/clone).
+
+## Крок 3 / Трек B1 — РЕЗУЛЬТАТ (Room Polish) ✅ ПРийнЯТО
+
+Реалізація: `ItcIncrementalEvaluator.RunRoomPolish(maxClasses, budgetMs, changedOut)`
+(1-move re-opt кімнати + 2-opt swap, лише conf==0, hard SameRoom-групи не чіпає)
++ `Individual.TryRoomPolish` — застосування змін через DTO-рівень
+(SetSlotUnAssigned/SetSlotAssignedGenetic, бо ApplyRoomsToOwner не синхронізує
+assignedClassrooms і призводить до "room вже зайнята" mid-search).
+Параметри (дефолт off): ItcRoomPolishPeriod=12, ItcRoomPolishMaxClasses=96, ItcRoomPolishBudgetMs=5.
+Юніт-тест RoomPolish_MovesClassToFreeCheaperRoom_KeepsRoomConfZeroAndHardSameRoomIntact; 85/85.
+
+60s парний A/B (3 сіди, AC Power, lpm=0, data/ab-roompolish-60s), нижче = краще:
+
+| датасет | метрика | ga_lns_itcinc | ga_lns_roompolish | дельта |
+|---|---|---|---|---|
+| tg-fal17 | direct mean | 6558.7 | 6357.7 | −201 (−3.07%), 3/3 wins |
+| tg-fal17 | +roomopt mean | 6582.0 | 6421.0 | −161 (−2.45%), 3/3 wins |
+| tg-spr18 | direct mean | 20534.0 | 19945.3 | −589 (−2.87%), 3/3 wins |
+| tg-spr18 | +roomopt mean | 20867.3 | 19995.3 | −872 (−4.18%), 3/3 wins |
+
+Аудит: 12/12 feasible=True, hard=0, roomConf=0, verifyDrifts=0, exact=True.
+Новий рекорд 60s: tg-spr18 direct 18752 (seed 2), roomopt 18882.
+
+**Рішення:** ga_lns_roompolish ПРИЙМАЄМО як новий базовий LNS- Tuk (B1 done).
+Далі — B2 (прискорення validate/clone при _itcEvaluator != null).

@@ -339,6 +339,22 @@ namespace AcaTime.Algorithm.Genetic.Models
         public bool ItcMacroLnsAdaptiveBackoff { get; set; }
 
         /// <summary>
+        /// Трек B1: період внутрішньопошукового Room Polish (кожну N-ту ітерацію,
+        /// лише коли є ItcIncrementalEvaluator і in-place дозволено). 0 = вимкнено (дефолт).
+        /// </summary>
+        public int ItcRoomPolishPeriod { get; set; }
+
+        /// <summary>
+        /// Трек B1: максимум класів-кандидатів за один прохід Room Polish.
+        /// </summary>
+        public int ItcRoomPolishMaxClasses { get; set; } = 96;
+
+        /// <summary>
+        /// Трек B1: бюджет часу на один прохід Room Polish, мс (0 = без ліміту).
+        /// </summary>
+        public long ItcRoomPolishBudgetMs { get; set; } = 5;
+
+        /// <summary>
         /// FLAT-дзеркало генома: бітсети (teacher/group × day,pair), фаза 1a —
         /// телеметрія (диференціал з словниками, нуль змін поведінки).
         /// </summary>
@@ -888,6 +904,15 @@ namespace AcaTime.Algorithm.Genetic.Models
                 : 0.0;
             ItcMacroLnsAdaptiveBackoff = parameters.ContainsKey("ItcMacroLnsAdaptiveBackoff")
                 && bool.Parse(parameters["ItcMacroLnsAdaptiveBackoff"]);
+            ItcRoomPolishPeriod = parameters.TryGetValue("ItcRoomPolishPeriod", out var rpPer)
+                ? Math.Clamp(int.Parse(rpPer), 0, 100000)
+                : 0;
+            ItcRoomPolishMaxClasses = parameters.TryGetValue("ItcRoomPolishMaxClasses", out var rpMax)
+                ? Math.Clamp(int.Parse(rpMax), 1, 4096)
+                : 96;
+            ItcRoomPolishBudgetMs = parameters.TryGetValue("ItcRoomPolishBudgetMs", out var rpMs)
+                ? Math.Clamp(long.Parse(rpMs), 0, 60000)
+                : 5;
             FlatIndex = parameters.ContainsKey("FlatIndex") ? bool.Parse(parameters["FlatIndex"]) : false;
             FlatIndexPrecheck = parameters.ContainsKey("FlatIndexPrecheck") ? bool.Parse(parameters["FlatIndexPrecheck"]) : false;
 

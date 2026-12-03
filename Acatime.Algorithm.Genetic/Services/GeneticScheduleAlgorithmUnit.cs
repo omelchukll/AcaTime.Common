@@ -428,6 +428,15 @@ public class GeneticScheduleAlgorithmUnit
             var scoreBeforeOperation = individual.currentEstimation;
             var opStopwatch = System.Diagnostics.Stopwatch.StartNew();
 
+            // Трек B1: внутрішньопошуковий Room Polish (працює лише з точним
+            // інкрементальним evaluator-ом і лише коли in-place дозволено).
+            if (!_collectingStrategicAction && _canMutateInPlace &&
+                Parameters.ItcRoomPolishPeriod > 0 &&
+                iteration % Parameters.ItcRoomPolishPeriod == 0)
+            {
+                individual.TryRoomPolish(Parameters.ItcRoomPolishMaxClasses, Parameters.ItcRoomPolishBudgetMs);
+            }
+
             int operation;
             var metaArmIdx = -1;
             double[]? metaContext = null;

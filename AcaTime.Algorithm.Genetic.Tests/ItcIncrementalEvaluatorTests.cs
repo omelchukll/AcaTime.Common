@@ -1884,4 +1884,132 @@ public class ItcIncrementalEvaluatorTests
         }
         return null;
     }
+
+    [Fact]
+    public void RoomPolish_MovesClassToFreeCheaperRoom_KeepsRoomConfZeroAndHardSameRoomIntact()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-roompolish-{Guid.NewGuid():N}.json");
+        try
+        {
+            // pair 1 = start 100. k1 = Mon, k2 = Tue, k3 = Wed, k4 = Thu (всі start 100).
+            // A(1): Mon<->Tue, rooms {1:0, 2:3}. B(2): Mon, rooms {1:0, 2:5}.
+            // C(3): Wed, D(4): Thu, hard SameRoom, rooms {1:4, 2:0}; room 2 недоступна Wed+Thu
+            // -> C,D сидять у room 1 з pen=4, і polish НЕ має їх розвести (hard-група).
+            var metaObj = new
+            {
+                instance = "roompolish-test",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100, 120, 140 },
+                weights = new { time = 2, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new
+                    {
+                        id = 2,
+                        capacity = 30,
+                        unavailable = new[] { new { days = "0011000", start = 100, length = 15, weeks = "1" } },
+                        travel = new Dictionary<string, int>()
+                    },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 3 } },
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 5 } },
+                        times = new[] { new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 } }
+                    },
+                    new
+                    {
+                        classId = 3, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 1, penalty = 4 }, new { id = 2, penalty = 0 } },
+                        times = new[] { new { days = "0010000", start = 100, length = 15, weeks = "1", penalty = 0 } }
+                    },
+                    new
+                    {
+                        classId = 4, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 1, penalty = 4 }, new { id = 2, penalty = 0 } },
+                        times = new[] { new { days = "0001000", start = 100, length = 15, weeks = "1", penalty = 0 } }
+                    },
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameRoom", param = 0, required = true, penalty = 0, classes = new[] { 3, 4 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon, 1) }),
+                (3L, new[] { (BaseMon.AddDays(2), 1) }),
+                (4L, new[] { (BaseMon.AddDays(3), 1) }),
+            });
+
+            int s0 = ind.Estimate(); // перший Estimate ліниво створює _itcEvaluator
+            var eval = ind._itcEvaluator;
+            Assert.NotNull(eval);
+            Assert.True(eval!.JointRooms);
+            Assert.True(eval.VerifyAgainstFull(out var err0), err0);
+            var model = eval.Model;
+            Assert.True(model.TryGetClassIdx(1L, out int ciA));
+            Assert.True(model.TryGetClassIdx(2L, out int ciB));
+            Assert.True(model.TryGetClassIdx(3L, out int ciC));
+            Assert.True(model.TryGetClassIdx(4L, out int ciD));
+            // Початково: A у room idx 0, B у room idx 1 (pen 5), C,D у room idx 0 (pen 4 кожен).
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            Assert.Equal(0, eval.GetChosenRoom(ciA));
+            Assert.Equal(1, eval.GetChosenRoom(ciB));
+            Assert.Equal(0, eval.GetChosenRoom(ciC));
+            Assert.Equal(0, eval.GetChosenRoom(ciD));
+
+            // Рухаємо A з Mon на Tue -> room idx 0 на Mon стає вільним, B лишається у room 1 (pen 5).
+            byClass[1L][0].SetDomainRaw(BaseMon.AddDays(1), 1);
+            int s1 = ind.Estimate();
+            Assert.Equal(1, eval.GetChosenRoom(ciB));
+
+            // B1 polish через Individual: B має переїхати у room 0 (pen 0), C/D не чіпає (hard SameRoom).
+            bool improved = ind.TryRoomPolish(16, 1000);
+            Assert.True(improved);
+            Assert.Equal(0, eval.GetChosenRoom(ciB));
+            Assert.Equal(eval.GetChosenRoom(ciC), eval.GetChosenRoom(ciD)); // hard-група ціла
+            Assert.Equal(0, eval.GetChosenRoom(ciC)); // room 2 у Wed/Thu недоступна — лишились у room 1
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            int s2 = ind.Estimate();
+            Assert.Equal(s1 + (int)model.WeightRoom * 5, s2); // рівно pen B: 5 * WeightRoom(1)
+            Assert.Equal(s2, ind.currentEstimation); // TryRoomPolish оновив currentEstimation
+            Assert.True(eval.VerifyAgainstFull(out var err1), err1);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+            // owner синхронізовано: кімната B у слоті = room id 1
+            Assert.Equal(1L, byClass[2L][0].ScheduleSlot.Classroom!.Id);
+
+            // Ідемпотентність: другий прохід не дає ходів і не змінює скор.
+            Assert.False(ind.TryRoomPolish(16, 1000));
+            Assert.Equal(s2, ind.Estimate());
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            Assert.True(eval.VerifyAgainstFull(out var err2), err2);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
 }

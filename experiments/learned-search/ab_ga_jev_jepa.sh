@@ -164,6 +164,13 @@ arm_params() {
       fi
       echo "ExtraItcOperators=6 EvictChainTopologyHeuristic=true EvictChainSingleClone=true ItcMetaFile=$ITC_META ItcJointRoomEnabled=true ItcMacroLnsAdaptiveBackoff=true"
       ;;
+    ga_lns_roompolish)
+      if [ -z "${ITC_META:-}" ] || [ ! -f "$ITC_META" ]; then
+        echo "ga_lns_roompolish requires ITC_META for dataset=$ds" >&2
+        exit 1
+      fi
+      echo "ExtraItcOperators=6 EvictChainTopologyHeuristic=true EvictChainSingleClone=true ItcMetaFile=$ITC_META ItcJointRoomEnabled=true ItcRoomPolishPeriod=${ITC_ROOM_POLISH_PERIOD:-12} ItcRoomPolishMaxClasses=${ITC_ROOM_POLISH_MAX_CLASSES:-96} ItcRoomPolishBudgetMs=${ITC_ROOM_POLISH_BUDGET_MS:-5}"
+      ;;
     *)
       echo "Unknown arm=$arm" >&2
       return 1
