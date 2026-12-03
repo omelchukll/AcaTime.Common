@@ -1204,6 +1204,7 @@ public sealed class ItcIncrementalEvaluator
     internal long CurrentHardViolations => _nMixed + _hardDistVio + _hardSameRoomVio + _mdlHardVio;
     internal int GetChosenTime(int ci) => _chosenTime[ci];
     internal int GetChosenRoom(int ci) => _chosenRoom[ci];
+    internal ClassroomDTO? GetRoomDto(int r) => (r >= 0 && r < _roomDtos.Length) ? _roomDtos[r] : null;
     internal SlotTracker? GetClassFirstTracker(int ci) => _classFirstTracker[ci];
     internal SlotTracker[] GetClassTrackers(int ci) => _classTrackers[ci];
     internal bool IsPairViolatedTime(int pIdx, int ka, int kb) => IsHardPairTimeConflict(pIdx, ka, kb);
@@ -2600,6 +2601,141 @@ public sealed class ItcIncrementalEvaluator
         }
 
         PolishSoftSameRoomGroups();
+    }
+
+    /// <summary>
+    /// Трек B1: внутрішньопошуковий Room Polish. 1-move re-opt кімнати для
+    /// класів, що платять room-penalty (чи сидять у конфліктній кімнаті), плюс
+    /// 2-opt обмін кімнатами між класами-кандидатами. Приймає лише ходи з
+    /// conf == 0 (інваріант roomConf = 0) і не чіпає класи hard SameRoom-груп
+    /// (ими рухає лише груповий polish). Повертає кількість прийнятих ходів.
+    /// </summary>
+    internal int RunRoomPolish(int maxClasses, long budgetMs, List<int>? changedOut = null)
+    {
+        if (!_jointRooms || maxClasses <= 0)
+            return 0;
+        if (_dirtyCount > 0)
+            ProcessDirty();
+        var model = _model;
+        long deadline = budgetMs > 0
+            ? Stopwatch.GetTimestamp() + budgetMs * Stopwatch.Frequency / 1000
+            : 0L;
+
+        var cands = new List<int>(Math.Min(maxClasses * 2, 64));
+        for (int ci = 0; ci < model.ClassCount; ci++)
+        {
+            int k = _chosenTime[ci];
+            int r = _chosenRoom[ci];
+            if (k < 0 || r < 0) continue;
+            if (model.HardSameRoomGroup[ci] >= 0) continue;
+            long pen = model.GetClassRoomPen(ci, r);
+            int conf = CountRoomOverlaps(ci, k, r, out _);
+            if (pen > 0 || conf > 0)
+                cands.Add(ci);
+        }
+        if (cands.Count == 0)
+            return 0;
+        cands.Sort((a, b) =>
+            model.GetClassRoomPen(b, _chosenRoom[b]).CompareTo(model.GetClassRoomPen(a, _chosenRoom[a])));
+        if (cands.Count > maxClasses)
+            cands.RemoveRange(maxClasses, cands.Count - maxClasses);
+
+        int moves = 0;
+
+        // 1-move room re-opt (greedy, до 2 проходів як у initial polish).
+        for (int pass = 0; pass < 2 && cands.Count > 0; pass++)
+        {
+            bool changed = false;
+            foreach (int ci in cands)
+            {
+                if (deadline != 0 && Stopwatch.GetTimestamp() > deadline)
+                    return moves;
+                int k = _chosenTime[ci];
+                int curR = _chosenRoom[ci];
+                if (k < 0 || curR < 0) continue;
+                int curConf = CountRoomOverlaps(ci, k, curR, out _);
+                long curScore = curConf * 1_000_000L
+                    + model.WeightRoom * model.GetClassRoomPen(ci, curR)
+                    + EvalRoomChoiceCost(ci, k, curR);
+                int bestR = curR;
+                long bestScore = curScore;
+                var candRooms = model.CandAllowedRooms[k];
+                for (int ri = 0; ri < candRooms.Length; ri++)
+                {
+                    int r = candRooms[ri];
+                    if (r == curR) continue;
+                    int conf = CountRoomOverlaps(ci, k, r, out _)
+                        + (model.CandAllRoomsBlocked[k] ? 1 : 0);
+                    if (conf > 0) continue; // інваріант roomConf = 0
+                    long sc = conf * 1_000_000L
+                        + model.WeightRoom * model.GetClassRoomPen(ci, r)
+                        + EvalRoomChoiceCost(ci, k, r);
+                    if (sc < bestScore)
+                    {
+                        bestScore = sc;
+                        bestR = r;
+                    }
+                }
+                if (bestR != curR)
+                {
+                    TransitionRoomOnly(ci, bestR);
+                    moves++;
+                    changed = true;
+                    changedOut?.Add(ci);
+                }
+            }
+            if (!changed) break;
+        }
+
+        // 2-opt обмін кімнатами: застосовуємо обидва TransitionRoomOnly і
+        // відкочуємо через точний снепшот, якщо scalar-скор не виріс.
+        var ignore = new HashSet<int>(2);
+        for (int i = 0; i < cands.Count; i++)
+        {
+            if (deadline != 0 && Stopwatch.GetTimestamp() > deadline)
+                break;
+            int ca = cands[i];
+            int ka = _chosenTime[ca];
+            int ra = _chosenRoom[ca];
+            if (ka < 0 || ra < 0) continue;
+            for (int j = i + 1; j < cands.Count; j++)
+            {
+                if (deadline != 0 && (j & 7) == 0 && Stopwatch.GetTimestamp() > deadline)
+                    return moves;
+                int cb = cands[j];
+                int kb = _chosenTime[cb];
+                int rb = _chosenRoom[cb];
+                if (kb < 0 || rb < 0 || ra == rb) continue;
+                if (!ContainsInt(model.CandAllowedRooms[ka], rb)) continue;
+                if (!ContainsInt(model.CandAllowedRooms[kb], ra)) continue;
+                ignore.Clear();
+                ignore.Add(cb);
+                int confA = CountRoomOverlapsExcluding(ca, ka, rb, ignore, out _)
+                    + (model.CandAllRoomsBlocked[ka] ? 1 : 0);
+                ignore.Clear();
+                ignore.Add(ca);
+                int confB = CountRoomOverlapsExcluding(cb, kb, ra, ignore, out _)
+                    + (model.CandAllRoomsBlocked[kb] ? 1 : 0);
+                if (confA > 0 || confB > 0) continue;
+
+                int before = ComputeScalarScore();
+                var saved = CaptureClassStates(new[] { ca, cb });
+                TransitionRoomOnly(ca, rb);
+                TransitionRoomOnly(cb, ra);
+                int after = ComputeScalarScore();
+                if (after > before && _roomConf == 0)
+                {
+                    moves++;
+                    changedOut?.Add(ca);
+                    changedOut?.Add(cb);
+                }
+                else
+                {
+                    RestoreClassStatesExact(saved);
+                }
+            }
+        }
+        return moves;
     }
 
     private void RunMinConflictsInitialRoomRepair(int maxSteps)

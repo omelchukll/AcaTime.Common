@@ -300,6 +300,42 @@ public class GeneticScheduleAlgorithmUnit
         private readonly Dictionary<long, int> _op14RecentFail = new();
         private const int Op14TargetCooldownIters = 50;
 
+        /// <summary>
+        /// Stage 3 Крок 0: Hamming-відстань по призначеннях класів між двома
+        /// індивідуумами (час + кімната на кожен клас через evaluator, fallback — слоти).
+        /// </summary>
+        private static int HammingAssignments(Individual a, Individual b)
+        {
+            var ea = a._itcEvaluator;
+            var eb = b._itcEvaluator;
+            if (ea != null && eb != null)
+            {
+                int n = Math.Min(ea.Model.ClassCount, eb.Model.ClassCount);
+                int h = 0;
+                for (int ci = 0; ci < n; ci++)
+                {
+                    if (ea.GetChosenTime(ci) != eb.GetChosenTime(ci) ||
+                        ea.GetChosenRoom(ci) != eb.GetChosenRoom(ci))
+                        h++;
+                }
+                return h;
+            }
+            var mapB = b.Slots.Values
+                .Where(t => t.IsAssigned)
+                .ToDictionary(t => t.ScheduleSlot.GroupSubject.Id,
+                    t => (t.ScheduleSlot.Date, t.ScheduleSlot.PairNumber, t.ScheduleSlot.Classroom?.Id ?? -1L));
+            int hh = 0;
+            foreach (var t in a.Slots.Values)
+            {
+                if (!t.IsAssigned) continue;
+                if (!mapB.TryGetValue(t.ScheduleSlot.GroupSubject.Id, out var v) ||
+                    v.Item1 != t.ScheduleSlot.Date || v.Item2 != t.ScheduleSlot.PairNumber ||
+                    v.Item3 != (t.ScheduleSlot.Classroom?.Id ?? -1L))
+                    hh++;
+            }
+            return hh;
+        }
+
         private int CurrentOp14Period()
         {
             if (!Parameters.ItcMacroLnsAdaptiveBackoff || _op14Period <= 0)
@@ -650,6 +686,7 @@ public class GeneticScheduleAlgorithmUnit
             cancelToken = token;
             PreparePrivateGeneticCache();
             _snapshotWriter = SnapshotWriter.TryCreate(Parameters, Root, logger);
+            Diagnostics.BasinDiag.Init(Parameters.BasinDiagFile);
             _runStopwatch.Restart();
             _trajectoryLastMs = 0;
             _trajectoryWriter = null;
@@ -1021,6 +1058,7 @@ public class GeneticScheduleAlgorithmUnit
                     if (ilsActive)
                     {
                         ilsActive = false;
+                        Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
                         logger.LogInformation($"ILS: базис відновився вище best: {ilsStartScore} -> {currEstimate}");
                     }
                 }
@@ -1029,6 +1067,7 @@ public class GeneticScheduleAlgorithmUnit
                     ilsActive = false;
                     stagnation = 0;
                     bestStagnation++;
+                    Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
                     logger.LogInformation($"ILS: базис досяг рівня best ({currEstimate}) — продовжуємо звичайний пошук");
                 }
                 else
@@ -1268,6 +1307,7 @@ public class GeneticScheduleAlgorithmUnit
                         ilsStartScore = damaged.currentEstimation;
                         ilsIterationsLeft = Math.Max(1, Parameters.IlsRepairIterations);
                         ilsActive = true;
+                        Diagnostics.BasinDiag.IlsStart(ilsEpisodes, bestEstimate, ilsStartScore);
                         population = new List<Individual> { damaged };
                         stagnation = 0;
                         var kickDesc = usedLatentKick
@@ -1283,6 +1323,7 @@ public class GeneticScheduleAlgorithmUnit
                 else if (ilsActive && --ilsIterationsLeft <= 0)
                 {
                     ilsActive = false;
+                    Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
                     var restored = best.clone();
                     restored.currentEstimation = bestEstimate;
                     population = new List<Individual> { restored };

@@ -298,3 +298,30 @@ assignedClassrooms і призводить до "room вже зайнята" mid
 - lums-fal17: cost≈1496–1627 (сходиться рано, ~22s), але score.py feasible=false через roomConf>0 (n_violations=112) — те саме БЕЗ room polish → це властивість сіду/даних, не регресія B1.
 - lums-spr18: cost≈748–759, roomConf=4 у evaluator і n_violations=62 (NotOverlap) — ідентично з і без polish; OP:14: 22 виклики, 0 wins (сигналу макро-LNS там обмаль, як і раніше).
 - drifts=0 всюди. Висновок: для multi-instance навчання JEPA наступного тижня чисті feasible 60s-трейси дають лише tg-fal17 і tg-spr18; lums треба room-aware api-scheduledata або довший бюджет, iku-fal17 — >60s.
+
+## Stage 3 — Online Self-Supervised JEV-JEPA (над ga_lns_roompolish, коміт 1af1b1b)
+
+### Крок 0 — діагностика басейнів (60s, seed=1, ga_lns_roompolish, data/basin-diag-60s)
+Лог-only `BasinDiag` (BasinDiagFile, NDJSON; off за замовчуванням, drifts=0, логіка пошуку не змінена):
+
+| метрика | tg-fal17 | tg-spr18 |
+|---|---|---|
+| ILS-епізодів за 60s | 3227 | 2007 |
+| епізодів, що завершились на score == best | 3227 (100%) | 2007 (100%) |
+| з них той самий локальний мінімум (hamming ≤ 2 vs best) | 1 (0.0%) | 8 (0.4%) |
+| пар витіснень (moved→evicted), перші 10s | 23 180 (uniq 3068) | 17 776 (uniq 2010) |
+| пар витіснень за 60s | 158 705 (uniq 4716) | 116 414 (uniq 3360) |
+
+Висновок: майже кожен ILS-епізод повертається до best за score, але майже завжди в ІНШУ
+конфігурацію (рівний cost, hamming великий) — і є щільний онлайн-потік тисяч реальних
+пар витіснень на поточному інстансі (ідеально для online JEPA без transfer gap).
+
+### Крок 1 — OnlineJepaCouplingModel.cs (чистий C#, d=16, zero-alloc) ✅
+`Acatime.Algorithm.Genetic/Diagnostics/OnlineJepaCouplingModel.cs`: E[c] ∈ R^16 (float[N*16]),
+детермінована ініціалізація з нормованих статичних ознак через seeded ортонормовану
+проєкцію + L2; RecordCouplingBatch — InfoNCE (tau=0.2, K=4 негативи) з явним аналітичним
+SGD (lr=0.05, double-накопичення) + негайною L2-нормалізацією; GetLatentKnnCluster —
+топ-k за dot без алокацій. Не вмикається в бойовий пошук за замовчуванням.
+Тести (OnlineJepaCouplingModelTests): FD-перевірка градієнта InfoNCE |analytic−numeric|<1e-4,
+функціональний (3 приховані кластери, 200 оновлень → recall@5 ≥ 0.90, норми == 1±1e-5),
+швидкість (1000 батчів + 100 knn < 10ms). 88/88 тестів.

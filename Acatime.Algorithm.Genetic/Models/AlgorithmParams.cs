@@ -325,6 +325,12 @@ namespace AcaTime.Algorithm.Genetic.Models
         public string ItcMacroLnsTraceFile { get; set; } = string.Empty;
 
         /// <summary>
+        /// Stage 3 Крок 0: NDJSON-діагностика басейнів (ILS-епізоди + пари витіснень).
+        /// Порожній = вимкнено (дефолт), нульовий вплив на бойовий пошук.
+        /// </summary>
+        public string BasinDiagFile { get; set; } = string.Empty;
+
+        /// <summary>
         /// Крок 2: skip OP:14 після elapsed_frac > tau (0 = вимкнено, дефолт).
         /// Обґрунтування: на held-out tg-spr18 skip 30% пізніх викликів зберігає
         /// 97.6% gain і 98% win-calls, економлячи 29.5% call_ms.
@@ -898,6 +904,9 @@ namespace AcaTime.Algorithm.Genetic.Models
                 : 36;
             ItcMacroLnsTraceFile = parameters.TryGetValue("ItcMacroLnsTraceFile", out var lnsTrace)
                 ? lnsTrace.Trim()
+                : string.Empty;
+            BasinDiagFile = parameters.TryGetValue("BasinDiagFile", out var basinDiag)
+                ? basinDiag.Trim()
                 : string.Empty;
             ItcMacroLnsMaxProgressFrac = parameters.TryGetValue("ItcMacroLnsMaxProgressFrac", out var lnsMaxPf)
                 ? Math.Clamp(double.Parse(lnsMaxPf, System.Globalization.CultureInfo.InvariantCulture), 0.0, 1.0)

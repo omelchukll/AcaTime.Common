@@ -3084,6 +3084,12 @@ public partial class Individual
 
         var ok = Reinsert(0);
         backtrackNodes = nodes;
+        if (ok && Diagnostics.BasinDiag.Enabled)
+        {
+            long moved = first.ScheduleSlot.GroupSubject.Id;
+            foreach (var bt in blockers)
+                Diagnostics.BasinDiag.EvictPair(moved, bt.ScheduleSlot.GroupSubject.Id);
+        }
         return ok;
     }
 
