@@ -291,3 +291,10 @@ assignedClassrooms і призводить до "room вже зайнята" mid
 
 **Рішення:** ga_lns_roompolish ПРИЙМАЄМО як новий базовий LNS- Tuk (B1 done).
 Далі — B2 (прискорення validate/clone при _itcEvaluator != null).
+
+## Проба нових сідів (iku/lums) на ga_lns_roompolish, 60s seed=1 (data/probe-roompolish-60s, probe-nopolish-60s)
+
+- iku-fal17: досі infeasible за 60s (hard=3, cost≈118k) навіть з новим сідом — для 60s на цьому маку замalo.
+- lums-fal17: cost≈1496–1627 (сходиться рано, ~22s), але score.py feasible=false через roomConf>0 (n_violations=112) — те саме БЕЗ room polish → це властивість сіду/даних, не регресія B1.
+- lums-spr18: cost≈748–759, roomConf=4 у evaluator і n_violations=62 (NotOverlap) — ідентично з і без polish; OP:14: 22 виклики, 0 wins (сигналу макро-LNS там обмаль, як і раніше).
+- drifts=0 всюди. Висновок: для multi-instance навчання JEPA наступного тижня чисті feasible 60s-трейси дають лише tg-fal17 і tg-spr18; lums треба room-aware api-scheduledata або довший бюджет, iku-fal17 — >60s.
