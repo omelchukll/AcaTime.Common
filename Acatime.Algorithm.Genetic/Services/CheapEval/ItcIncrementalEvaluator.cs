@@ -1777,6 +1777,67 @@ public sealed class ItcIncrementalEvaluator
         topCliques.Sort((a, b) => b.WCost.CompareTo(a.WCost));
     }
 
+    // ── Stage 2.1 trace support: read-only post-attempt views (no state changes).
+
+    /// <summary>Current regret of one class (same formula as CollectLiveHotspots, single class).</summary>
+    internal long ClassRegretNow(int ci)
+    {
+        if (_dirtyCount > 0)
+            ProcessDirty();
+        int k = _chosenTime[ci];
+        if (k < 0)
+            return 0;
+
+        long timeGap = _model.WeightTime * Math.Max(0, _model.CandPenalty[k] - _model.MinTimePen[ci]);
+        int r = _chosenRoom[ci];
+        long roomGap = (_jointRooms && _model.HasRoom[ci] && r >= 0)
+            ? _model.WeightRoom * Math.Max(0, _model.GetClassRoomPen(ci, r) - _model.MinRoomPen[ci])
+            : 0L;
+
+        long distPen = 0;
+        int start = _model.AdjOff[ci];
+        int end = _model.AdjOff[ci + 1];
+        for (int idx = start; idx < end; idx++)
+        {
+            int pIdx = _model.AdjPairs[idx];
+            if (_model.PairHard[pIdx]) continue;
+            int a = _model.PairA[pIdx];
+            int b = _model.PairB[pIdx];
+            if (IsPairViolated(pIdx, _chosenTime[a], _chosenTime[b], _chosenRoom[a], _chosenRoom[b]))
+                distPen += _model.WeightDist * _model.PairPenalty[pIdx];
+        }
+        return timeGap + roomGap + distPen;
+    }
+
+    /// <summary>Current violation count of one soft clique (same formula as CollectLiveHotspots).</summary>
+    internal int CliqueViosNow(int g)
+    {
+        if (_dirtyCount > 0)
+            ProcessDirty();
+        var pt = _model.SoftCliqueType[g];
+        if (pt == ItcPairType.SameRoom && !_jointRooms)
+            return 0;
+        var cs = _model.SoftCliqueClasses[g];
+        int vios = 0;
+        for (int i = 0; i < cs.Length; i++)
+        {
+            int ca = cs[i];
+            int ka = _chosenTime[ca];
+            if (ka < 0) continue;
+            int ra = _chosenRoom[ca];
+            for (int j = i + 1; j < cs.Length; j++)
+            {
+                int cb = cs[j];
+                int kb = _chosenTime[cb];
+                if (kb < 0) continue;
+                int rb = _chosenRoom[cb];
+                if (IsCliquePairViolated(pt, ka, kb, ra, rb))
+                    vios++;
+            }
+        }
+        return vios;
+    }
+
     private bool IsCliquePairViolated(ItcPairType pt, int ka, int kb, int ra, int rb)
     {
         switch (pt)

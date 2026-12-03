@@ -288,6 +288,12 @@ public class GeneticScheduleAlgorithmUnit
         // ── Dataset collection (learned decision/world models) ────────────
         private SnapshotWriter? _snapshotWriter;
         private readonly System.Diagnostics.Stopwatch _runStopwatch = new();
+        // Stage 2.1 macro-trace collector (null unless ItcMacroLnsTraceFile set).
+        private ItcMacroLnsTracer? _macroLnsTracer;
+        private bool _macroLnsTracerInit;
+        private int _macroTraceBase;
+        private int _traceIteration;
+        private int _traceStagnation;
         private int _snapshotSequence;
         private int _snapshotCount;
         private long _counterfactualElapsedMs;
@@ -746,6 +752,7 @@ public class GeneticScheduleAlgorithmUnit
             // A kick branch is intentionally allowed to start below the original
             // Default score; its result is compared with Default by the caller.
             int baseEstimate = initialPopulation.currentEstimation;
+            _macroTraceBase = baseEstimate;
             _liveBaseEstimate = baseEstimate;
             int bestEstimate = baseEstimate;
             _liveBestEstimate = bestEstimate;
@@ -1000,6 +1007,8 @@ public class GeneticScheduleAlgorithmUnit
                     stagnation++;
                     bestStagnation++;
                 }
+                _traceIteration = i;
+                _traceStagnation = stagnation;
 
                 if (_barrierAcceptance != null)
                 {
@@ -1322,6 +1331,18 @@ public class GeneticScheduleAlgorithmUnit
                     logger.LogWarning(ex, "MoveLog writer dispose failed");
                 }
                 _moveTransitionWriter = null;
+            }
+            if (_macroLnsTracer != null)
+            {
+                try
+                {
+                    _macroLnsTracer.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "ITC-MACRO-TRACE writer dispose failed");
+                }
+                _macroLnsTracer = null;
             }
 
             // ДІАГНОСТИКА Stage 2: чому результат не повертається
@@ -1923,16 +1944,49 @@ public class GeneticScheduleAlgorithmUnit
 
         internal void PopulationItcMacroLns(Individual individual, List<Individual> output)
         {
+            var tracer = MacroLnsTracer();
+            if (tracer != null)
+            {
+                tracer.Iteration = _traceIteration;
+                tracer.Stagnation = _traceStagnation;
+                tracer.ElapsedMs = _runStopwatch.ElapsedMilliseconds;
+                tracer.NormBase = _macroTraceBase > 0 ? _macroTraceBase : individual.currentEstimation;
+                tracer.TimeoutMs = Parameters.TimeoutInSeconds * 1000.0;
+            }
             var acceptFloor = CurrentAcceptFloor(individual);
             var res = individual.TryItcMacroLns(
                 Math.Max(12, Parameters.EvictChainMaxClasses + 4),
                 acceptFloor,
                 _conflictMemory,
-                mutateInPlace: _canMutateInPlace);
+                mutateInPlace: _canMutateInPlace,
+                tracer: tracer);
             if (res == null)
                 return;
             if (res.currentEstimation >= acceptFloor)
                 output.Add(res);
+        }
+
+        private ItcMacroLnsTracer? MacroLnsTracer()
+        {
+            if (_macroLnsTracerInit)
+                return _macroLnsTracer;
+            _macroLnsTracerInit = true;
+            var path = Parameters.ItcMacroLnsTraceFile;
+            if (string.IsNullOrWhiteSpace(path))
+                return null;
+            try
+            {
+                _macroLnsTracer = new ItcMacroLnsTracer(
+                    path, Root.Id.ToString(), Parameters.RandomSeed);
+                logger.LogInformation(
+                    "ITC-MACRO-TRACE: writing OP:14 trace to {Path}", path);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "ITC-MACRO-TRACE: failed to open {Path}", path);
+                _macroLnsTracer = null;
+            }
+            return _macroLnsTracer;
         }
 
         internal void PopulationClusterRuinRepair(

@@ -16,7 +16,6 @@ namespace AcaTime.Algorithm.Genetic.Tests;
 
 public class ItcIncrementalEvaluatorTests
 {
-    private static readonly DateTime BaseMon = new(2026, 9, 7);
 
     [Fact]
     public void AlgorithmParams_ParsesItcIncrementalFlags()
@@ -969,7 +968,9 @@ public class ItcIncrementalEvaluatorTests
         }
     }
 
-    private static (Individual Ind, Dictionary<long, SlotTracker[]> ByClass) BuildSyntheticIndividual(
+    internal static readonly DateTime BaseMon = new(2026, 9, 7);
+
+    internal static (Individual Ind, Dictionary<long, SlotTracker[]> ByClass) BuildSyntheticIndividual(
         string metaPath,
         (long ClassId, (DateTime Date, int Pair)[] Meetings)[] assignments)
     {

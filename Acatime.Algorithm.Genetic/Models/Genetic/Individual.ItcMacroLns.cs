@@ -31,11 +31,16 @@ public partial class Individual
         return $"calls={calls} wins(u={Interlocked.Read(ref LnsUnitWins)} c={Interlocked.Read(ref LnsCliqueWins)} r={Interlocked.Read(ref LnsRuinWins)}) gain={Interlocked.Read(ref LnsTotalGain)} vRej={Interlocked.Read(ref LnsVirtualRejects)} ms={ms:F1} ({perCall:F2}ms/call)";
     }
 
+    // Stage 2.1 trace target for the currently running macro attempt
+    // (set at the mode call sites only when a tracer is active).
+    private ItcMacroLnsTracer.MacroTarget _lnsTraceTarget;
+
     internal Individual? TryItcMacroLns(
         int maxEvict = 12,
         int acceptFloor = int.MinValue,
         ConflictMemory? cbs = null,
-        bool mutateInPlace = false)
+        bool mutateInPlace = false,
+        ItcMacroLnsTracer? tracer = null)
     {
         var eval = _itcEvaluator;
         if (eval == null)
@@ -63,6 +68,15 @@ public partial class Individual
             if (topClasses.Count == 0 && topCliques.Count == 0)
                 return null;
 
+            // Stage 2.1: trace this OP:14 call (no-op when tracer is null).
+            long traceCallSeq = tracer?.BeginCall(
+                before, topClasses.Count, topCliques.Count,
+                model.ClassCount, model.SoftCliqueCount,
+                Interlocked.Read(ref LnsCalls),
+                Interlocked.Read(ref LnsUnitWins) + Interlocked.Read(ref LnsCliqueWins) +
+                Interlocked.Read(ref LnsRuinWins)) ?? -1L;
+            int traceAttempts = 0;
+
             var cache = new LocalQueryCache();
             cache.Reset(this);
 
@@ -85,6 +99,25 @@ public partial class Individual
                 List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)> trialOrig,
                 (int ClassIdx, int TimeK, int RoomR)[] trialOrigEvalStates)
             {
+                // Stage 2.1: log every macro attempt (including the ~99% that
+                // return reward=0). Read-only; the trial state is applied at
+                // this point, so delta reflects the actual landing state.
+                if (tracer != null)
+                {
+                    var t = _lnsTraceTarget;
+                    t.Mode = mode;
+                    t.Delta = after - before;
+                    t.IsWin = after > before;
+                    // Post-attempt target view: the trial is applied at this
+                    // point, so these reflect the actual landing state.
+                    if (t.Mode == 2 && t.CliqueIdx >= 0)
+                        t.PostCliqueVios = eval.CliqueViosNow(t.CliqueIdx);
+                    else if (t.AnchorCi >= 0)
+                        t.PostRegret = eval.ClassRegretNow(t.AnchorCi);
+                    tracer.WriteAttempt(traceCallSeq, t);
+                    traceAttempts++;
+                }
+
                 if (!HasClusterTrackerMoved(touched, trialOrig))
                     return;
 
@@ -132,6 +165,9 @@ public partial class Individual
 
                         int[] unit = GetHardSyncUnit(model, ci);
                         var unitSet = new HashSet<int>(unit);
+                        if (tracer != null)
+                            _lnsTraceTarget = ItcMacroLnsTracer.MacroTargetFeatures.Unit(
+                                eval, model, ci, unit, topClasses, before);
 
                         if (unit.Length == 1)
                         {
@@ -179,6 +215,9 @@ public partial class Individual
                         var pt = model.SoftCliqueType[cliqueIdx];
                         if (pt == ItcPairType.SameRoom)
                         {
+                            if (tracer != null)
+                                _lnsTraceTarget = ItcMacroLnsTracer.MacroTargetFeatures.Clique(
+                                    eval, model, cliqueIdx, -1, topCliques, before);
                             RunSameRoomCliqueAlignment(
                                 eval, model, cliqueIdx, cache, maxEvict, ReinsertNodeCap, sw, CallBudgetMs,
                                 before, ConsiderCandidate);
@@ -186,6 +225,9 @@ public partial class Individual
                         else if (pt is ItcPairType.SameDays or ItcPairType.SameTime or ItcPairType.SameStart or ItcPairType.SameWeeks)
                         {
                             int siblingIdx = FindSiblingTimeClique(model, topCliques, cliqueIdx, pt);
+                            if (tracer != null)
+                                _lnsTraceTarget = ItcMacroLnsTracer.MacroTargetFeatures.Clique(
+                                    eval, model, cliqueIdx, siblingIdx, topCliques, before);
                             RunTimeCliqueConsensusAlignment(
                                 eval, model, cliqueIdx, siblingIdx, cache, maxEvict, ReinsertNodeCap, sw, CallBudgetMs,
                                 before, ConsiderCandidate);
@@ -200,6 +242,9 @@ public partial class Individual
                     int anchor = SelectWeightedSingleClass(topClasses, topLimit: 16);
                     if (anchor >= 0)
                     {
+                        if (tracer != null)
+                            _lnsTraceTarget = ItcMacroLnsTracer.MacroTargetFeatures.Anchor(
+                                eval, model, anchor, topClasses, before);
                         RunCoupledSubproblemRuin(
                             eval, model, anchor, cache, maxEvict, sw, CallBudgetMs, before, ConsiderCandidate);
                     }
@@ -233,6 +278,7 @@ public partial class Individual
             }
             else
             {
+                tracer?.EndCall(traceCallSeq, traceAttempts, sw.ElapsedMilliseconds, 0, 0, false);
                 return null;
             }
 
@@ -246,6 +292,8 @@ public partial class Individual
             {
                 if (isWin)
                     Interlocked.Increment(ref LnsVirtualRejects);
+                tracer?.EndCall(traceCallSeq, traceAttempts, sw.ElapsedMilliseconds,
+                    finalEst - before, winMode, isWin);
                 RestoreTouchedSnapshot(winTouched, winOrig);
                 eval.RestoreClassStatesExact(winOrigEvalStates);
                 eval.TryRevertRoomShift(shiftBlocker, shiftPrevRoom);
@@ -271,6 +319,9 @@ public partial class Individual
                     }
                 }
             }
+
+            tracer?.EndCall(traceCallSeq, traceAttempts, sw.ElapsedMilliseconds,
+                finalEst - before, finalEst > before ? winMode : 0, false);
 
             if (mutateInPlace && finalEst >= before)
             {

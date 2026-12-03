@@ -319,6 +319,12 @@ namespace AcaTime.Algorithm.Genetic.Models
         public int ItcMacroLnsPeriod { get; set; } = 36;
 
         /// <summary>
+        /// Stage 2.1: шлях до NDJSON-трейсу макро-спроб OP:14 (ItcMacroLnsTracer).
+        /// Порожній = колектор вимкнено, нульовий вплив на бойові таймінги.
+        /// </summary>
+        public string ItcMacroLnsTraceFile { get; set; } = string.Empty;
+
+        /// <summary>
         /// FLAT-дзеркало генома: бітсети (teacher/group × day,pair), фаза 1a —
         /// телеметрія (диференціал з словниками, нуль змін поведінки).
         /// </summary>
@@ -860,6 +866,9 @@ namespace AcaTime.Algorithm.Genetic.Models
             ItcMacroLnsPeriod = parameters.TryGetValue("ItcMacroLnsPeriod", out var lnsPer)
                 ? Math.Clamp(int.Parse(lnsPer), 1, 1000)
                 : 36;
+            ItcMacroLnsTraceFile = parameters.TryGetValue("ItcMacroLnsTraceFile", out var lnsTrace)
+                ? lnsTrace.Trim()
+                : string.Empty;
             FlatIndex = parameters.ContainsKey("FlatIndex") ? bool.Parse(parameters["FlatIndex"]) : false;
             FlatIndexPrecheck = parameters.ContainsKey("FlatIndexPrecheck") ? bool.Parse(parameters["FlatIndexPrecheck"]) : false;
 

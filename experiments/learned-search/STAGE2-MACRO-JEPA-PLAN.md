@@ -208,3 +208,39 @@ OUT_ROOT=/Users/daniilmiroshnykov/code/dotnet/AcaTime.Common/experiments/learned
   - У профілі за 60 с `validate=15–22s` і `clone=4.9–7.3s`. Якщо скоротити їх у швидкому ITC-інкрементальному режимі без втрати безпеки, і `ГА`, і `OP:14` отримають більше ітерацій на 10–25%.
 - **B3 — Розширення бенчмарку на інші ITC-2019 інстанси:**
   - Перевірити `ga_lns_itcinc` та `ga_macro_jepa_itcinc` на інших датасетах (якщо підготовлені `meta.json` і `seed-*-run.json`, наприклад `iku-fal17`, `lums-fal17`, `lums-spr18`).
+
+---
+
+## 6. Stage 2.1–2.2 офіційний результат (2026-12-03): колектор працює, офлайн-gate 2.2 = **NO-GO**
+
+**Етап 2.1 (виконано):** `ItcMacroLnsTracer` (NDJSON, прапорець `ItcMacroLnsTraceFile`,
+нульовий вплив коли вимкнено; post-фічі target-а рахуються лише в tracer-гілці через
+`ClassRegretNow`/`CliqueViosNow`). 84/84 unit-тести, smoke-gate за §3 зелений
+(`drifts=0, roomConf=0`, feasible/hard=0 обидва датасети). Датасет
+`data/macro-traces-v2`: 30 прогонів (tg-fal17, tg-fal17-cold, lums-fal17, lums-spr18
+× 6 seed), 239,708 attempt-ів, 1,071 win (0.45%), усі 3 режими, split-manifest без
+витоку (held-out = tg-spr18).
+
+**Етап 2.2 (NO-GO, Етапи 2.3–2.5 заморожені):** Macro-JEPA (d=64, JEPA-loss + focal
+p_win + gain/ms) навчена на train/val, gate на held-out tg-spr18 (84,675 attempt /
+19,332 унікальних таргетів, 79/52 wins, win-rate 0.09%):
+
+| варіант | AUROC (gate ≥0.72) | top-3 lift (gate ≥2.5×) | top-1 lift (унікальні таргети) |
+|---|---|---|---|
+| база 4еп | 0.686 | 1.78× | — |
+| A: 8еп, lr 5e-4, +val | 0.852 | 1.71× | — |
+| B: MLP без JEPA-loss | 0.876 | 1.57× | 0.95× |
+| C: 12еп, lr 3e-4 | 0.842 | 1.57× | — |
+| +within-call фічі (v2, витік прибрано) | 0.525 | 1.78× | — |
+| +lums-дані, fixed-JEPA | 0.513–0.582 | 1.64× | 0.20× |
+| бейзлайн progress_frac-only | **0.798** | — | 0.25× |
+
+**Діагноз:** на heldout перемоги сидять у 51 з 5351 call (концентрація), transfer gap
+(train = фактично одна інстанція; lums дають 4–10 OP:14-спроб на прогон і 0 wins, iku
+infeasible at 60 s). Жодна модель не обганяє навіть progress_frac-бейзлайн на heldout.
+Єдиний позитивний сигнал — тривіальний skip-gate по progress_frac: skip 30% пізніх
+викликів зберігає 97.6% gain / 98% win-calls і економить 29.5% call_ms → перевіряється
+не C#-портом моделі, а параметром (див. Крок 2 нижче / наступний коміт).
+
+**Рішення:** офлайн нейро-ранкер (2.3–2.5) **не робимо**; далі — адаптивний backoff/skip
+OP:14 (Крок 2) і Трек B (B1 room polish, B2 validate/clone).
