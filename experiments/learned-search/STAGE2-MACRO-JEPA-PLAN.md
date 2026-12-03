@@ -1,0 +1,210 @@
+# Stage 2 Handoff Plan: `Macro-JEPA` поверх `OP:14` Coupled-Cluster Macro-LNS
+
+Останнє оновлення: `2026-12-03`  
+Гілка: `learned-decision-models`
+
+Цей документ фіксує **верифікований стан Етапу 1** (`ItcIncrementalEvaluator` + `OP:14` Coupled-Cluster Macro-LNS + точний інкрементальний відкат у `OP:9..14`) і задає **чіткий план переходу до Етапу 2 (`Macro-JEPA`)** для продовження роботи (зокрема в новій сесії або з іншою моделлю на кшталт DeepSeek) без втрати контексту.
+
+---
+
+## 1. Верифікований бейзлайн Етапу 1 (2026-12-03)
+
+Умови прогону:
+- Скрипт: `experiments/learned-search/ab_ga_jev_jepa.sh`
+- Папка результатів: `experiments/learned-search/data/ab-itcinc-lns-60s/`
+- Конфігурація: `TIMEOUT=60`, `SEEDS="1 2 3"`, `ARMS="ga_base_itcinc ga_lns_itcinc"`, `DATASETS="tg-fal17 tg-spr18"`
+- Живлення: `AC Power`, `lowpowermode=0` (`EXPECTED_LPM=0`), без фонового CPU-навантаження.
+- Білд і тести перед прогоном: `dotnet test AcaTime.Algorithm.Genetic.Tests/AcaTime.Algorithm.Genetic.Tests.csproj -c Release --verbosity minimal` (`82/82` passed), `dotnet build itc2019-benchmark/runner/AcaTime.ItcRunner.csproj -c Release -v minimal` (`0 Warning(s), 0 Error(s)`).
+
+### Результати A/B (`ga_base_itcinc` vs `ga_lns_itcinc`, 60 с × 3 сіди)
+
+| Датасет | Arm | Direct `score.py` (s1 / s2 / s3) | Direct Mean | `+roomopt` (s1 / s2 / s3) | `+roomopt` Mean | UniTime 2h (avg / best) |
+|---|---|---|---:|---|---:|---|
+| **`tg-fal17`** | `ga_base_itcinc` | `6,964` / `6,974` / `6,980` | `6,972.67` | `6,935` / `6,924` / `7,040` | `6,966.33` | `6,600` / `5,800` |
+| **`tg-fal17`** | **`ga_lns_itcinc`** | **`6,433` / `6,396` / `6,329`** | **`6,386.00`** (`-586.67` / `-8.41%`) | **`6,443` / `6,346` / `6,329`** | **`6,372.67`** (`-593.67` / `-8.52%`) | `-214.00` direct / `-227.33` `+roomopt` vs avg |
+| **`tg-spr18`** | `ga_base_itcinc` | `21,098` / `20,892` / `20,972` | `20,987.33` | `21,918` / `21,932` / `21,852` | `21,900.67` | `20,400` / `16,100` |
+| **`tg-spr18`** | **`ga_lns_itcinc`** | **`20,488` / `20,178` / `19,826`** | **`20,164.00`** (`-823.33` / `-3.92%`) | **`20,328` / `20,968` / `19,166`** | **`20,154.00`** (`-1,746.67` / `-7.98%`) | `-236.00` direct / `-246.00` `+roomopt` vs avg |
+
+### Аудит коректності та телеметрії (всі 12/12 прогонів)
+
+- **Валідація `itc2019-benchmark/tools/score.py`**: `12/12` прогонів мають `feasible=True`, `hard_violations=0`, `n_violations=0`, `mixed=(0,0)`, `exact=True` (`1_000_000 - bestEst == score.py cost.total`).
+- **`ITC-INC` і `ILS`**: `drifts=0`, `roomConf=0`, `ILS failed=0` на всіх `12/12` прогонах.
+  - `tg-fal17`: `ILS ok = 4850 / 4628 / 4617` (`ga_base_itcinc`) і `3415 / 3480 / 3428` (`ga_lns_itcinc`); швидкість оцінки `15.26–16.94 us/est`.
+  - `tg-spr18`: `ILS ok = 2998 / 3231 / 3092` (`ga_base_itcinc`) і `2638 / 2618 / 2190` (`ga_lns_itcinc`); швидкість оцінки `10.17–13.39 us/est`.
+- **Телеметрія `OP:14` (`ITC-LNS`) у `ga_lns_itcinc`**:
+  - `tg-fal17`:
+    - `s1`: `calls=1240 wins(u=6 c=2 r=0) gain=888 vRej=1 ms=13891.2 (11.20ms/call)`
+    - `s2`: `calls=1266 wins(u=11 c=1 r=0) gain=1142 vRej=5 ms=13402.9 (10.59ms/call)`
+    - `s3`: `calls=1246 wins(u=8 c=4 r=1) gain=1034 vRej=0 ms=13559.6 (10.88ms/call)`
+  - `tg-spr18`:
+    - `s1`: `calls=965 wins(u=5 c=4 r=0) gain=1318 vRej=0 ms=9564.6 (9.91ms/call)`
+    - `s2`: `calls=959 wins(u=6 c=4 r=0) gain=1340 vRej=0 ms=9965.0 (10.39ms/call)`
+    - `s3`: `calls=803 wins(u=2 c=5 r=0) gain=2282 vRej=2 ms=9947.3 (12.39ms/call)`
+- **Профіль решти ГА (`PROFILING ms:` за 60 с)**:
+  - `validate=15155–22370 ms`, `clone=4852–7348 ms`, `unassign=2638–3806 ms`, `estimate=1555–4075 ms`.
+
+### Ключове спостереження з телеметрії (чому далі потрібен `Macro-JEPA`)
+
+1. **Економіка інференсу нарешті на боці нейромережі:** один виклик `OP:14` триває **`9.91–12.39 мс`** (~`16–23%` усього 60-секундного бюджету), тоді як компактна C# JEPA може оцінити `48–64` макро-кандидати за **`< 0.3 мс`** (~`30x` дешевше за саму спробу LNS). Для порівняння: на мікро-ходах (`10–17 мкс`) мережа була дорожчою за сам хід.
+2. **Дуже низький hit-rate випадкового/регретного вибору:** лише **`7–13` перемог із `803–1,266` спроб (~`0.7–1.0%`)**; понад `99%` викликів `OP:14` повертають `reward=0`, витрачаючи `~10–14 с`.
+3. **Mode 3 майже не спрацьовує без наведення:** `r` (Coupled-Hotspot Subproblem Ruin) дав лише `1` перемогу за `6` прогонів, тоді як вдалі запуски Mode 1 (`u`) і Mode 2 (`c`) дають стрибки по `+140 .. +760` за один макро-хід.
+4. **Додатковий потенціал кімнат на `tg-spr18`:** на `tg-spr18 s3` `ga_lns_itcinc` дав `19,826` напряму з C#, але постоптимізатор `+roomopt` знизив це до **`19,166`** (`-660` за рахунок кімнат і `dist`), тоді як на `s2` `+roomopt` погіршив з `20,178` до `20,968`. Отже, краща внутрішньопошукова оптимізація `SameRoom`/кімнат у C# здатна давати додатковий виграш без втрат на інших сідах.
+
+---
+
+## 2. Мапа архітектури та ключових файлів
+
+### Основні C# файли
+
+- `Acatime.Algorithm.Genetic/Services/CheapEval/ItcIncrementalEvaluator.cs`
+  - Модель ITC і швидка інкрементальна оцінка (`ItcProblemModel`, `ProcessDirty`, `PlaceClassState`, `RemoveClassState`, `IsPairViolated`, `AssignInitialRooms`).
+  - Жорсткі обмеження: `HardNonRoomPairsOfClass` (включаючи `SameAttendees`), `GetMinTravelBetween`, `IsHardPairTimeConflict`, `IsPairViolatedTime`, `AreHardPairCompatibleTwo`, `AreHardTimePairsSatisfied`, `CountHardTimeBlockers`.
+  - Точний стан/відкат для LNS і мутацій: `CurrentRoomConflicts`, `CurrentHardViolations`, `CaptureClassStates`, `RestoreClassStatesExact`, `PlaceClassStateExact`, `TryRevertRoomShift`, `CountRoomOverlapsExcluding`, `ComputeCandidateLocalSoftScore`, `CollectLiveHotspots`.
+- `Acatime.Algorithm.Genetic/Models/Genetic/Individual.ItcMacroLns.cs`
+  - Оператор `OP:14`: `TryItcMacroLns` (`CallBudgetMs = 25`, `ReinsertNodeCap = 200`).
+  - Телеметрія: `LnsCalls`, `LnsUnitWins`, `LnsCliqueWins`, `LnsRuinWins`, `LnsTotalGain`, `LnsVirtualRejects`, `LnsTicks`, `ItcLnsTelemetrySummary`.
+  - Mode 1 (coupled units): `SelectWeightedClasses`, `GetHardSyncUnit`, `RankClassDomainsByLocalScore`, `FindCompatibleUnitAssignments`, `TryMoveCoupledUnitsWithEviction`, `TryCollectMoveEvictionSet`, `TryPlaceTargetsAndReinsertEvicts`.
+  - Mode 2 (soft cliques): `SelectWeightedClique`, `FindSiblingTimeClique`, `RunTimeCliqueConsensusAlignment`, `RunSequentialCliqueFlip`, `TryApplyFlipStepInPlace`, `RunSameRoomCliqueAlignment`.
+  - Mode 3 (coupled ruin): `SelectWeightedSingleClass`, `RunCoupledSubproblemRuin`.
+  - Точні перевірки конфліктів по `PairNumber`: `FindExactCellBlockers`, `HasZeroExactCellBlockers`, `CollectOrCheckExactCellBlockers`.
+- `Acatime.Algorithm.Genetic/Models/Genetic/Individual.cs`
+  - Інкрементальна синхронізація `_itcEvaluator` для `OP:9..13`: `CaptureEvalStatesForTrackers`, `RestoreTouchedSnapshotAndEval`, `UndoSeriesPlacementExact`, `LastAppliedOrigEval`.
+  - Виклики: `TryBestDomainMutation` (`OP:9`), `TryApplySeriesDomainInPlace` (`OP:10`), `CommitBestTouchedSnapshot`, `TryEvictChainSingleClone` (`OP:11`), `TryRoomAwareEvictChainSingleClone` (`OP:12`), `TryClusterRuinRepair` (`OP:13`).
+- `Acatime.Algorithm.Genetic/Services/GeneticScheduleAlgorithmUnit.cs`
+  - `PopulationDoubleClassMutationItc`, `TryMutationTournament` (теж використовують `LastAppliedOrigEval` + `UndoSeriesPlacementExact`).
+- `Acatime.Algorithm.Genetic/Models/AlgorithmParams.cs`
+  - `ExtraItcOperators` (`4` = `ga_base_itcinc`, `6` = увімкнений `OP:14`), `ItcMacroLnsPeriod` (дефолт `36`), `ItcMetaFile`, `ItcJointRoomEnabled`.
+- `Acatime.Algorithm.Genetic/Diagnostics/MoveJevJepaModel.cs` + `experiments/learned-search/export_move_jepa.py`
+  - Референсний шаблон zero-alloc чистого C# інференсу з JSON-експортом із PyTorch (перевірено паритет `< 1e-5f`).
+- `AcaTime.Algorithm.Genetic.Tests/ItcIncrementalEvaluatorTests.cs`
+  - `82` unit-тести (включно з 7 регресійними тестами на `RestoreClassStatesExact`, `SameAttendees` з `min_travel`, тай-брейкінг у компараторах, joint enumeration для coupled units, sequential clique flip, cluster group pair check, і `OP:9` + `Commit` із `SameRoom`).
+
+### Скрипти бенчмарків
+
+- `experiments/learned-search/ab_ga_jev_jepa.sh` — парний A/B запуск (`ga_base_itcinc`, `ga_lns_itcinc` тощо), перевірка живлення `check_power_mode` (`EXPECTED_LPM=0`), експорт результатів через `score_itc_roomopt.py`.
+- `experiments/learned-search/score_itc_roomopt.py` — постоптимізація кімнат (`roomsearch -> [roomfeedback] -> roomopt`) + `score.py`.
+- `itc2019-benchmark/tools/score.py` і `itc2019-benchmark/tools/post.py` — офіційна спека підрахунку штрафу та перетворення слотів у кандидати.
+
+---
+
+## 3. Жорсткі правила та типові пастки (обов'язково прочитати перед змінами)
+
+1. **Заборонено змінювати:**
+   - `itc2019-benchmark/tools/`
+   - `itc2019-benchmark/out/` (існуючі вхідні `meta.json` і `seed-*-run.json`)
+   - `docs/` (якщо окремо не просили)
+   - `AcaTime.ScheduleGenerator/appsettings.json`
+2. **Увага до регістру шляху в git на macOS (APFS, `core.ignorecase=true`):**
+   - На диску папка називається `AcaTime.Algorithm.Genetic/`, але в git вона затрекана як **`Acatime.Algorithm.Genetic/`** (маленька `t`).
+   - Вже затрекані модифіковані файли додаються через `git add Acatime.Algorithm.Genetic/...`, а **нові** невідстежувані файли з диска (`AcaTime.Algorithm.Genetic/<rel>`) потрібно індексувати під канонічним префіксом:
+     `sha=$(git hash-object -w "AcaTime.Algorithm.Genetic/<rel>") && git update-index --add --cacheinfo "100644,$sha,Acatime.Algorithm.Genetic/<rel>"`
+   - Завжди перевіряй `git diff --cached --name-only`, щоб git не створив дублікат `AcaTime.Algorithm.Genetic/` поруч із `Acatime.Algorithm.Genetic/`.
+3. **Інваріант точного відкату (`0` дрейфів і `0` провалених ILS):**
+   - Будь-яка пробна дія або `LnsVirtualRejects` в `OP:14` чи іншому операторі **зобов'язана** відновлювати одночасно трекери (`RestoreTouchedSnapshot`) **і** інкрементальний стан `_itcEvaluator` (`RestoreClassStatesExact` + `TryRevertRoomShift`) разом із `currentEstimation`.
+   - Після кожної зміни перевіряй: `drifts=0`, `roomConf=0`, `ILS failed=0`, `exact=True` (`1_000_000 - bestEst == direct score.py total`).
+4. **Дві метрики оцінки:**
+   - Завжди перевіряй **обидві**:
+     1. **Direct C# `score.py`** (конвертація сирого `run-genetic-*.json` за exact slot-to-candidate збігом + C# `room` без перепризначення кімнат).
+     2. **`+roomopt`** (`scores-roomopt.jsonl`).
+5. **Чисті умови заміру:**
+   - Таймінгові A/B прогони (`TIMEOUT=60`) робити ТІЛЬКИ від мережі (`AC Power`), при `lowpowermode=0`, без паралельних збірок/браузера/зайвого CPU, і завжди в нову папку `OUT_ROOT`.
+6. **Не міняй умови парного тесту:** `ga_base_itcinc`, `ga_lns_itcinc` і майбутня `ga_macro_jepa_itcinc` повинні збиратися з одного й того ж коду ядра (щоб ізолювати реальний приріст саме архітектури Stage 2).
+
+### Готові базові команди перевірки
+
+```bash
+# 1. Unit-тести та Release-збірка
+dotnet test AcaTime.Algorithm.Genetic.Tests/AcaTime.Algorithm.Genetic.Tests.csproj -c Release --verbosity minimal
+dotnet build itc2019-benchmark/runner/AcaTime.ItcRunner.csproj -c Release -v minimal
+
+# 2. Перевірка живлення перед бенчмарком
+pmset -g batt && pmset -g | grep lowpowermode
+
+# 3. Швидкий 15s smoke gate
+OUT_ROOT=/Users/daniilmiroshnykov/code/dotnet/AcaTime.Common/experiments/learned-search/data/ab-smoke-check \
+  DATASETS="tg-fal17 tg-spr18" ARMS="ga_lns_itcinc" SEEDS="1" TIMEOUT=15 \
+  bash /Users/daniilmiroshnykov/code/dotnet/AcaTime.Common/experiments/learned-search/ab_ga_jev_jepa.sh
+
+# 4. Повний 60s парний A/B (онови OUT_ROOT на нову назву)
+OUT_ROOT=/Users/daniilmiroshnykov/code/dotnet/AcaTime.Common/experiments/learned-search/data/ab-stage2-60s \
+  DATASETS="tg-fal17 tg-spr18" ARMS="ga_base_itcinc ga_lns_itcinc ga_macro_jepa_itcinc" SEEDS="1 2 3" TIMEOUT=60 \
+  bash /Users/daniilmiroshnykov/code/dotnet/AcaTime.Common/experiments/learned-search/ab_ga_jev_jepa.sh
+```
+
+---
+
+## 4. План робіт для Stage 2 (`Macro-JEPA` поверх `OP:14`)
+
+Мета Stage 2: навчити легку action-conditioned **Macro-JEPA** (`d=64`, `<0.3 мс` на 48–64 макро-цілей у C#) вибирати, **який саме макро-хід (Mode 1/2/3 і який саме coupled-unit / time-clique / ruin-anchor)** вартий ~`10 мс` пошуку, а коли `OP:14` краще пропустити або заглибити.
+
+### Етап 2.1 — Колектор макро-траєкторій (`ItcMacroLnsTraceFile`)
+- **Задача:** логувати кожну реальну макро-дію (або кандидата перед запуском) усередині `TryItcMacroLns` у компактний NDJSON/CSV-трейс (під окремим прапорцем `AlgorithmParams.ItcMacroLnsTraceFile`, щоб не впливати на бойові таймінги, коли вимкнено).
+- **Що логувати (усе масштабно-інваріантно, без абсолютних ID класів/дат):**
+  - **Pre-state (глобальний контекст, ~8–10 ознак):** `norm_cost`, `progress_frac`, `stagnation_iters`, `num_hot_classes_frac`, `num_hot_cliques_frac`, `same_days_ratio`, `same_room_ratio`, `time_pen_ratio`, `recent_op14_win_rate`.
+  - **Macro-Action / Target features (~18–22 ознак):**
+    - `mode` one-hot (`unit` / `time_clique` / `same_room_clique` / `ruin_anchor`);
+    - `norm_regret` або `norm_wcost`, `regret_rank_pct`;
+    - `unit_size`, `clique_size`, `degree_hard`, `degree_soft`, `has_same_attendees`;
+    - `domain_count_log`, `tightest_room_slack`, `min_hard_blockers_top4`, `avg_blocker_degree`;
+    - для Mode 2 кліки: `majority_ratio`, `minority_size`, `dispersion`, `has_sibling_clique`, `sibling_overlap`;
+    - онлайн-пам'ять таргету: `recent_fail_count`, `iters_since_last_try`, `last_delta`.
+  - **Post-state (~12–16 структурних ознак цільового кластера/кліки після відпрацювання спроби):** зміна `regret`/`wcost`, зміна `min_hard_blockers`, зміна `majority_ratio`, `evicted_count`, `reinsert_ok`, чи спрацював каскад.
+  - **Outcome (для value/ranker + cost model):** `realized_delta`, `is_win = (realized_delta > 0)`, `elapsed_ms`, `virtual_reject`.
+- **Збір датасету (суворий split без витоку даних!):**
+  - Зібрати траєкторії з різних станів (холодні/теплі/пізні) по `tg-fal17`, `tg-fal17-cold` та інших наявних ITC-інстансах у `itc2019-benchmark/out/` (якщо для них є `meta.json` і `seed-*-run.json`, наприклад `iku-fal17`, `lums-fal17`, `lums-spr18`), а **`tg-spr18` залишити як held-out тест** (або провести leave-one-instance-out крос-валідацію).
+  - Переконатися, що в трейсі достатньо позитивних перемог (`win`) і негативів (`delta <= 0`) по всіх 3 режимах (при зборі можна тимчасово знімати ранній ліміт, щоб зафіксувати і приклади Mode 3).
+
+### Етап 2.2 — Офлайн-тренування `Macro-JEPA` + жорсткий Go/No-Go Gate (`train_macro_jepa.py`)
+- **Архітектура (`d_latent = 64`, ~30K–80K параметрів, zero-overhead для C#):**
+  - Context encoder `E_ctx(s_global, target_feats) -> z` (2-шаровий MLP + LayerNorm/SiLU або легкий gated block).
+  - EMA target encoder `E_tgt(s'_cluster) -> z'` (оновлюється як EMA від `E_ctx`, без колапсу).
+  - Action-conditioned predictor `P(z, a_mode_feats) -> z_hat'`.
+  - Втрата JEPA: cosine + smooth-L1 по `(z_hat', stopgrad(z'))` + VICReg variance/covariance регуляризація.
+  - Readout голови з `[z, z_hat', z_hat' - z]`:
+    - `p_win` (BCE + focal/class weighting, бо перемог ~1%),
+    - `pred_log_gain` (`log1p(max(0, delta))`),
+    - `pred_ms` (передбачення часу спроби `elapsed_ms`),
+    - рейтинг цілі: `score = p_win * expm1_clamped(pred_log_gain) / max(1.0, pred_ms)` (очікуваний `gain / ms`).
+- **Жорсткий Go/No-Go Gate перед портом у C#:**
+  - На **held-out інстансі (`tg-spr18`)** офлайн-оцінка повинна показати:
+    1. **AUROC >= 0.72** на класифікації `win` vs `fail` (без overfit на тренувальному наборі).
+    2. **Top-3 Lift >= 2.5x** за реалізованим `win-rate` або `gain / ms` порівняно з поточним регрет-семплінгом (`SelectWeightedClasses` / `SelectWeightedClique`).
+    3. Стабільність без latent-колапсу (немає виродження ембедінгів в одну точку).
+  - **Правило:** якщо офлайн-гейт не пройдено — не витрачати час на C#-порт, а доопрацювати ознаки конфліктної топології (чому саме Mode 1/2/3 ламається або виграє) чи баланс вибірки.
+
+### Етап 2.3 — Чистий C# Zero-Alloc інференс (`MacroJepaModel.cs` + `export_macro_jepa.py`)
+- За зразком `Acatime.Algorithm.Genetic/Diagnostics/MoveJevJepaModel.cs` та `experiments/learned-search/export_move_jepa.py`:
+  - Реалізувати pre-allocated scratch buffers (нуль алокацій у гарячому циклі `OP:14`).
+  - Експортувати навчені ваги в компактний JSON (`experiments/learned-search/data/macro-jepa-model.json` або інший явний шлях у параметрах `AlgorithmParams.MacroJepaModelFile`).
+  - Написати unit-тест (`MacroJepaModelTests.cs`), що перевіряє:
+    1. числовий паритет Python vs C# (`max diff < 1e-5f`);
+    2. латентність батчу з `48–64` кандидатів у Release `< 0.35 мс`.
+
+### Етап 2.4 — Бойова інтеграція в `TryItcMacroLns` + Online TTA + Latent Tabu
+1. **Єдиний батч-оцінювач пулу кандидатів:** на старті `TryItcMacroLns` формуємо пул `~32` Mode 1 юнітів + `~16` Mode 2 клік + `~16` Mode 3 якорів, за `< 0.3 мс` проганяємо через `MacroJepaModel`.
+2. **Вибір із дослідженням (Exploration):** не брати жадібно 100% часу — комбінувати top-ranking за `score` + невеликий `epsilon-greedy / UCB` бонус і **онлайн-штраф повторів / Latent Tabu** (коли пара `(z_hat', target)` щойно дала `delta == 0`, її ранг тимчасово згасає).
+3. **Адаптивний бюджет і скіп (`< 1 мс`):**
+   - Якщо `max p_win < tau_skip`, достроково виходити з `OP:14`, віддаючи CPU швидкому ГА (`ILS`), і збільшувати період виклику.
+   - Якщо `max p_win > tau_deep`, тимчасово розширювати бюджет `CallBudgetMs` (наприклад, до `40–45 мс`, `maxEvict = 16`), даючи шанс глибшим каскадам Mode 2 та Mode 3 ruin.
+4. **Легка онлайн-адаптація (TTA):** оновлювати останній лінійний шар readout-голови за реальними виходами `(delta, ms)` під час поточного 60-секундного прогону (з жорстким кліпінгом і fallback при деградації).
+5. Додати конфігурацію `ga_macro_jepa_itcinc` в `experiments/learned-search/ab_ga_jev_jepa.sh`.
+
+### Етап 2.5 — 3-arm A/B верифікація (60 с, за бажанням 300 с)
+- Запустити парний A/B:
+  `ARMS="ga_base_itcinc ga_lns_itcinc ga_macro_jepa_itcinc"` на `tg-fal17` і `tg-spr18` (мінімум 3 сіди, `TIMEOUT=60`).
+- **Критерій успіху Етапу 2:**
+  - `ga_macro_jepa_itcinc` статистично впевнено перемагає **і `ga_base_itcinc`, і `ga_lns_itcinc`** за середнім значенням Direct `score.py` і `+roomopt` на held-out `tg-spr18` (і тримає або покращує `tg-fal17`);
+  - підвищення hit-rate `OP:14` (більше виграшів на секунду витраченого LNS-часу);
+  - `drifts=0`, `roomConf=0`, `hard_violations=0`, `ILS failed=0`, `exact=True`.
+
+---
+
+## 5. Паралельний інженерний трек B (окремі ізольовані коміти та A/B)
+
+Ці покращення не варто змішувати в один коміт із `Macro-JEPA`, щоб кожен A/B-тест чесно показував свій ефект:
+- **B1 — Внутрішньопошуковий Room Polish (потенціал до `-660` на `tg-spr18`):**
+  - +`roomopt` знайшов `-660` поверх прямого C# на `tg-spr18 s3` (`19,826 -> 19,166`), бо в пошуку бракує легкого перерозподілу кімнат (Kuhn/bipartite або цільового `SameRoom` + `dist` обміну кімнатами між перетинаючимися класами).
+- **B2 — Зниження вартості `validate` і `clone`:**
+  - У профілі за 60 с `validate=15–22s` і `clone=4.9–7.3s`. Якщо скоротити їх у швидкому ITC-інкрементальному режимі без втрати безпеки, і `ГА`, і `OP:14` отримають більше ітерацій на 10–25%.
+- **B3 — Розширення бенчмарку на інші ITC-2019 інстанси:**
+  - Перевірити `ga_lns_itcinc` та `ga_macro_jepa_itcinc` на інших датасетах (якщо підготовлені `meta.json` і `seed-*-run.json`, наприклад `iku-fal17`, `lums-fal17`, `lums-spr18`).
