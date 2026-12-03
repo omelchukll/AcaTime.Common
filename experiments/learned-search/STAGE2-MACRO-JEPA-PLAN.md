@@ -325,3 +325,13 @@ SGD (lr=0.05, double-накопичення) + негайною L2-нормал�
 Тести (OnlineJepaCouplingModelTests): FD-перевірка градієнта InfoNCE |analytic−numeric|<1e-4,
 функціональний (3 приховані кластери, 200 оновлень → recall@5 ≥ 0.90, норми == 1±1e-5),
 швидкість (1000 батчів + 100 knn < 10ms). 88/88 тестів.
+
+### Крок 2 — OnlineBasinJevModel.cs ✅ (коміт stage3 step2)
+`Acatime.Algorithm.Genetic/Diagnostics/OnlineBasinJevModel.cs` (d=16, чистий C#, zero-alloc):
+ComputeConflictState (зважена log1p(regret) сума E[c] + L2), ComputeClusterEmbedding,
+архів басейнів 64×16 з новизною (1−dot) і дедупом >0.01, residual JEPA-предиктор
+Z_hat=(Z_before+Wp·u)/||·|| (u=[Z;z_c]∈R^32, Wp старт 0), голова dE_hat=w_e·[Z_hat;z_c]+b_e,
+Update — аналітичний SGD (double, lr=0.05, wd=1e-3, clip 1.0), ScoreCluster=JEV=dE+β·novelty.
+Тести: FD градієнтів Wp/w_e/b_e <1e-4 (в процесі знайдено й виправлено баг: норма raw
+бралась після нормалізації), функціональний (100 оновлень → cosine loss падає, архів
+dedup, JEV вище ранжує новий басейн), швидкість 100 Score+Update <5ms. 91/91 тестів.

@@ -331,6 +331,20 @@ namespace AcaTime.Algorithm.Genetic.Models
         public string BasinDiagFile { get; set; } = string.Empty;
 
         /// <summary>
+        /// Stage 3: режим basin-escape поверх ILS — "none" (дефолт) | "random" | "jev_jepa".
+        /// </summary>
+        public string ItcBasinEscapeMode { get; set; } = "none";
+
+        /// <summary>Stage 3: кожен N-й стагнаційний епізод ILS робить кластерний escape (дефолт 6).</summary>
+        public int ItcBasinEscapePeriod { get; set; } = 6;
+
+        /// <summary>Stage 3: розмір кластера класів для escape (дефолт 6, рухаємо до 4–6 класів).</summary>
+        public int ItcBasinEscapeClusterSize { get; set; } = 6;
+
+        /// <summary>Stage 3: вага новизни басейну в JEV-скоре (дефолт 0.5).</summary>
+        public double ItcBasinEscapeBeta { get; set; } = 0.5;
+
+        /// <summary>
         /// Крок 2: skip OP:14 після elapsed_frac > tau (0 = вимкнено, дефолт).
         /// Обґрунтування: на held-out tg-spr18 skip 30% пізніх викликів зберігає
         /// 97.6% gain і 98% win-calls, економлячи 29.5% call_ms.
@@ -908,6 +922,18 @@ namespace AcaTime.Algorithm.Genetic.Models
             BasinDiagFile = parameters.TryGetValue("BasinDiagFile", out var basinDiag)
                 ? basinDiag.Trim()
                 : string.Empty;
+            ItcBasinEscapeMode = parameters.TryGetValue("ItcBasinEscapeMode", out var escMode)
+                ? escMode.Trim().ToLowerInvariant()
+                : "none";
+            ItcBasinEscapePeriod = parameters.TryGetValue("ItcBasinEscapePeriod", out var escPer)
+                ? Math.Clamp(int.Parse(escPer), 1, 1000)
+                : 6;
+            ItcBasinEscapeClusterSize = parameters.TryGetValue("ItcBasinEscapeClusterSize", out var escK)
+                ? Math.Clamp(int.Parse(escK), 2, 12)
+                : 6;
+            ItcBasinEscapeBeta = parameters.TryGetValue("ItcBasinEscapeBeta", out var escBeta)
+                ? Math.Clamp(double.Parse(escBeta, System.Globalization.CultureInfo.InvariantCulture), 0.0, 5.0)
+                : 0.5;
             ItcMacroLnsMaxProgressFrac = parameters.TryGetValue("ItcMacroLnsMaxProgressFrac", out var lnsMaxPf)
                 ? Math.Clamp(double.Parse(lnsMaxPf, System.Globalization.CultureInfo.InvariantCulture), 0.0, 1.0)
                 : 0.0;
