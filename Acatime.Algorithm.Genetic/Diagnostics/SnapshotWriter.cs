@@ -210,6 +210,7 @@ internal sealed class SnapshotWriter
         10 => "itc_double_class_mutation",
         11 => "itc_evict_chain",
         12 => "itc_room_aware_evict_chain",
+        13 => "cluster_ruin_repair",
         _ => $"op_{operation}"
     };
 

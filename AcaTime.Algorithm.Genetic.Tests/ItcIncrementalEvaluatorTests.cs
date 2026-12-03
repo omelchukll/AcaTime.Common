@@ -1,0 +1,1886 @@
+using System.Text.Json;
+using AcaTime.Algorithm.Genetic.Models;
+using AcaTime.Algorithm.Genetic.Models.Genetic;
+using AcaTime.Algorithm.Genetic.Services.CheapEval;
+using AcaTime.Algorithm.Genetic.Utils;
+using AcaTime.ScheduleCommon.Models.Api;
+using AcaTime.ScheduleCommon.Models.Calc;
+using AcaTime.ScheduleCommon.Models.Constraints;
+using AcaTime.ScheduleCommon.Services;
+using AcaTime.ScheduleCommon.Utils;
+using AcaTime.ScriptModels;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace AcaTime.Algorithm.Genetic.Tests;
+
+public class ItcIncrementalEvaluatorTests
+{
+    private static readonly DateTime BaseMon = new(2026, 9, 7);
+
+    [Fact]
+    public void AlgorithmParams_ParsesItcIncrementalFlags()
+    {
+        var def = new AlgorithmParams(new Dictionary<string, string>());
+        Assert.Equal(string.Empty, def.ItcMetaFile);
+        Assert.True(def.ItcJointRoomEnabled);
+
+        var ovr = new AlgorithmParams(new Dictionary<string, string>
+        {
+            ["ItcMetaFile"] = "  /tmp/meta.json  ",
+            ["ItcJointRoomEnabled"] = "false",
+        });
+        Assert.Equal("/tmp/meta.json", ovr.ItcMetaFile);
+        Assert.False(ovr.ItcJointRoomEnabled);
+    }
+
+    [Fact]
+    public void SyntheticItcInstance_CoversConstraints_Rooms_OneHopShift_ScanIsolation_AndZeroDrift()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-inc-test-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "synth-test",
+                nrDays = 7,
+                nrWeeks = 2,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100, 120, 140 },
+                weights = new { time = 2, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new
+                    {
+                        id = 1,
+                        capacity = 30,
+                        unavailable = new[] { new { days = "1000000", start = 120, length = 15, weeks = "10" } },
+                        travel = new Dictionary<string, int>()
+                    },
+                    ["2"] = new
+                    {
+                        id = 2,
+                        capacity = 30,
+                        unavailable = Array.Empty<object>(),
+                        travel = new Dictionary<string, int> { ["3"] = 10 }
+                    },
+                    ["3"] = new
+                    {
+                        id = 3,
+                        capacity = 30,
+                        unavailable = Array.Empty<object>(),
+                        travel = new Dictionary<string, int>()
+                    }
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1,
+                        meetings = 2,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 5 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "11", penalty = 0 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "11", penalty = 4 },
+                            new { days = "1000000", start = 120, length = 15, weeks = "11", penalty = 2 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2,
+                        meetings = 2,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 3 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "0100000", start = 120, length = 15, weeks = "11", penalty = 1 },
+                            new { days = "1000000", start = 140, length = 15, weeks = "11", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 3,
+                        meetings = 2,
+                        rooms = new[] { new { id = 2, penalty = 0 }, new { id = 3, penalty = 4 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "11", penalty = 0 },
+                            new { days = "0010000", start = 100, length = 15, weeks = "11", penalty = 1 },
+                            new { days = "0100000", start = 140, length = 15, weeks = "11", penalty = 3 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 4,
+                        meetings = 2,
+                        rooms = new[] { new { id = 2, penalty = 0 }, new { id = 3, penalty = 2 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 120, length = 15, weeks = "11", penalty = 0 },
+                            new { days = "0100000", start = 120, length = 15, weeks = "11", penalty = 2 },
+                            new { days = "1000000", start = 140, length = 15, weeks = "11", penalty = 1 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 5,
+                        meetings = 1,
+                        rooms = Array.Empty<object>(),
+                        hasRoom = false,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "10", penalty = 0 },
+                            new { days = "0010000", start = 140, length = 15, weeks = "01", penalty = 2 },
+                        }
+                    }
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameRoom", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                    new { type = "SameRoom", param = 0, required = false, penalty = 3, classes = new[] { 3, 4 } },
+                    new { type = "SameDays", param = 0, required = false, penalty = 2, classes = new[] { 1, 3 } },
+                    new { type = "SameTime", param = 0, required = false, penalty = 1, classes = new[] { 1, 4 } },
+                    new { type = "DifferentDays", param = 0, required = false, penalty = 1, classes = new[] { 2, 5 } },
+                    new { type = "NotOverlap", param = 0, required = false, penalty = 2, classes = new[] { 1, 5 } },
+                    new { type = "Precedence", param = 0, required = false, penalty = 2, classes = new[] { 5, 3 } },
+                    new { type = "WorkDay(30)", param = 30, required = false, penalty = 1, classes = new[] { 1, 2 } },
+                    new { type = "SameAttendees", param = 0, required = false, penalty = 5, classes = new[] { 3, 4 } },
+                    new { type = "MaxDayLoad(20)", param = 20, required = false, penalty = 4, classes = new[] { 1, 2, 3, 4 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, trackersByClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1), (BaseMon.AddDays(7), 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 2), (BaseMon.AddDays(8), 2) }),
+                (3L, new[] { (BaseMon, 1), (BaseMon.AddDays(7), 1) }),
+                (4L, new[] { (BaseMon, 2), (BaseMon.AddDays(7), 2) }),
+                (5L, new[] { (BaseMon, 1) }),
+            });
+
+            int s0 = ind.Estimate();
+            Assert.NotNull(ind._itcEvaluator);
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err0), err0);
+            Assert.Equal(s0, ItcIncrementalEvaluator.EvaluateStatic(ind.Root, metaPath, true, NullLogger.Instance));
+
+            ind._itcEvaluator.ApplyRoomsToOwner();
+            Assert.NotNull(trackersByClass[1L][0].ScheduleSlot.Classroom);
+            Assert.Equal(trackersByClass[1L][0].ScheduleSlot.Classroom!.Id, trackersByClass[2L][0].ScheduleSlot.Classroom!.Id);
+            Assert.Null(trackersByClass[5L][0].ScheduleSlot.Classroom);
+
+            // Transient scan evaluation & clone isolation.
+            var clone = ind.clone();
+            Assert.NotSame(ind._itcEvaluator, clone._itcEvaluator);
+
+            // Random 50 multi-slot moves on clone verifying zero drift on every single move and undo.
+            var domainsByClass = new Dictionary<long, (DateTime Date, int Pair)[][]>
+            {
+                [1L] = new[]
+                {
+                    new[] { (BaseMon, 1), (BaseMon.AddDays(7), 1) },
+                    new[] { (BaseMon.AddDays(1), 1), (BaseMon.AddDays(8), 1) },
+                    new[] { (BaseMon, 2), (BaseMon.AddDays(7), 2) },
+                },
+                [2L] = new[]
+                {
+                    new[] { (BaseMon.AddDays(1), 2), (BaseMon.AddDays(8), 2) },
+                    new[] { (BaseMon, 3), (BaseMon.AddDays(7), 3) },
+                },
+                [3L] = new[]
+                {
+                    new[] { (BaseMon, 1), (BaseMon.AddDays(7), 1) },
+                    new[] { (BaseMon.AddDays(2), 1), (BaseMon.AddDays(9), 1) },
+                    new[] { (BaseMon.AddDays(1), 3), (BaseMon.AddDays(8), 3) },
+                },
+                [4L] = new[]
+                {
+                    new[] { (BaseMon, 2), (BaseMon.AddDays(7), 2) },
+                    new[] { (BaseMon.AddDays(1), 2), (BaseMon.AddDays(8), 2) },
+                    new[] { (BaseMon, 3), (BaseMon.AddDays(7), 3) },
+                },
+                [5L] = new[]
+                {
+                    new[] { (BaseMon, 1) },
+                    new[] { (BaseMon.AddDays(9), 3) },
+                },
+            };
+
+            var cloneTrackers = clone.Slots.Values
+                .GroupBy(t => t.ScheduleSlot.GroupSubject.Id)
+                .ToDictionary(g => g.Key, g => g.OrderBy(t => t.ScheduleSlot.LessonNumber).ToArray());
+
+            var rng = new Random(12345);
+            long[] classKeys = domainsByClass.Keys.OrderBy(x => x).ToArray();
+            for (int step = 0; step < 50; step++)
+            {
+                long cid = classKeys[rng.Next(classKeys.Length)];
+                var opts = domainsByClass[cid];
+                var pick = opts[rng.Next(opts.Length)];
+                var ts = cloneTrackers[cid];
+
+                if (step % 5 == 0)
+                {
+                    // Transient scan test: move transiently, estimate, then move back and commit end scan.
+                    var prev = ts.Select(t => (t.ScheduleSlot.Date, t.ScheduleSlot.PairNumber)).ToArray();
+                    clone._itcEvaluator!.BeginTransientScan();
+                    for (int m = 0; m < ts.Length; m++)
+                        ts[m].SetDomainRaw(pick[m].Date, pick[m].Pair);
+                    _ = clone.Estimate();
+                    for (int m = 0; m < ts.Length; m++)
+                        ts[m].SetDomainRaw(prev[m].Date, prev[m].PairNumber);
+                    clone._itcEvaluator.EndTransientScan();
+                }
+                else
+                {
+                    for (int m = 0; m < ts.Length; m++)
+                        ts[m].SetDomainRaw(pick[m].Date, pick[m].Pair);
+                }
+
+                _ = clone.Estimate();
+                Assert.True(clone._itcEvaluator!.VerifyAgainstFull(out var stepErr), $"Step {step}: {stepErr}");
+            }
+
+            Assert.Equal(s0, ind.Estimate());
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void RealItcMeta_TgFal17AndTgSpr18_LoadMatchAndZeroDrift()
+    {
+        var repoRoot = FindRepoRoot();
+        if (repoRoot == null)
+            return;
+
+        foreach (var (ds, seedName) in new[] { ("tg-fal17", "seed-7800-run.json"), ("tg-spr18", "seed-23148-run.json") })
+        {
+            var metaPath = Path.Combine(repoRoot, "itc2019-benchmark", "out", ds, "meta.json");
+            var dataPath = Path.Combine(repoRoot, "itc2019-benchmark", "out", ds, "api-scheduledata-roomaware.json");
+            var seedPath = Path.Combine(repoRoot, "itc2019-benchmark", "out", ds, seedName);
+            if (!File.Exists(metaPath) || !File.Exists(dataPath) || !File.Exists(seedPath))
+                continue;
+
+            ItcIncrementalEvaluator.ResetProfiling();
+            var json = File.ReadAllText(dataPath);
+            var dto = JsonSerializer.Deserialize<SimplifiedScheduleDataDto>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+            var data = ReverseScheduleMapper.CreateScheduleAlgorithmData(dto);
+            var root = data.FacultySeason;
+            foreach (var gs in root.GroupSubjects)
+            {
+                for (int i = 0; i < gs.Subject.NumberOfLessons; i++)
+                {
+                    gs.ScheduleSlots.Add(new ScheduleSlotDTO
+                    {
+                        Id = gs.Id * 1000 + i + 1,
+                        LessonNumber = i + 1,
+                        PairNumber = 0,
+                        Date = DateTime.MinValue,
+                        GroupSubject = gs
+                    });
+                }
+            }
+
+            using var seedDoc = JsonDocument.Parse(File.ReadAllText(seedPath));
+            var cellsByClass = new Dictionary<long, List<(DateTime Date, int Pair)>>();
+            foreach (var sEl in seedDoc.RootElement.GetProperty("results")[0].GetProperty("slots").EnumerateArray())
+            {
+                long cid = sEl.GetProperty("classId").GetInt64();
+                var dt = DateTime.Parse(sEl.GetProperty("date").GetString()!);
+                int pr = sEl.GetProperty("pair").GetInt32();
+                if (!cellsByClass.TryGetValue(cid, out var list))
+                    cellsByClass[cid] = list = new List<(DateTime, int)>();
+                list.Add((dt, pr));
+            }
+
+            var trackers = new List<SlotTracker>();
+            var slots = new Dictionary<IScheduleSlot, SlotTracker>();
+            foreach (var gs in root.GroupSubjects)
+            {
+                var cells = cellsByClass[gs.Id];
+                cells.Sort((a, b) => a.Date != b.Date ? a.Date.CompareTo(b.Date) : a.Pair.CompareTo(b.Pair));
+                for (int i = 0; i < gs.ScheduleSlots.Count; i++)
+                {
+                    var slot = gs.ScheduleSlots[i];
+                    slot.Date = cells[i].Date;
+                    slot.PairNumber = cells[i].Pair;
+                    var t = new SlotTracker
+                    {
+                        ScheduleSlot = slot,
+                        SeriesId = (int)gs.Id,
+                        IsFirstTrackerInSeries = i == 0,
+                        IsAssigned = true,
+                        AvailableDomains = new SortedSet<DomainValue> { new() { Date = slot.Date, PairNumber = slot.PairNumber } },
+                    };
+                    trackers.Add(t);
+                    slots[slot] = t;
+                }
+            }
+
+            var ind = new Individual
+            {
+                Slots = slots,
+                FirstTrackers = trackers.Where(t => t.IsFirstTrackerInSeries).ToList(),
+                teacherSlots = trackers.GroupBy(t => t.ScheduleSlot.GroupSubject.Teacher.Id).ToDictionary(g => g.Key, g => g.ToList()),
+                groupsSlots = new Dictionary<long, List<SlotTracker>>(),
+            };
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+            });
+            var uf = new UserFunctions
+        {
+            SlotValidators = new(),
+            ScheduleEstimations = new(),
+        };
+        ind.Setup(root, NullLogger.Instance, uf, parameters);
+
+            int baseScore = ind.Estimate();
+            Assert.NotNull(ind._itcEvaluator);
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var errMsg), $"{ds}: {errMsg}");
+            Assert.True(baseScore > 0, $"{ds}: expected positive feasible score, got {baseScore} ({ind._itcEvaluator.BreakdownSummary()})");
+            Assert.Equal(baseScore, ItcIncrementalEvaluator.EvaluateStatic(root, metaPath, true, NullLogger.Instance));
+
+            // Perturb 20 classes via SetDomainRaw using real candidates from meta.json and verify zero drift.
+            var model = ItcProblemModel.LoadOrGet(metaPath);
+            var byCid = trackers.GroupBy(t => t.ScheduleSlot.GroupSubject.Id).ToDictionary(g => g.Key, g => g.ToArray());
+            var rng = new Random(99);
+            for (int step = 0; step < 25; step++)
+            {
+                int ci = rng.Next(model.ClassCount);
+                int candLo = model.CandOff[ci];
+                int candHi = model.CandOff[ci + 1];
+                if (candHi - candLo <= 1) continue;
+                int k = candLo + rng.Next(candHi - candLo);
+                var ts = byCid[model.ClassIds[ci]];
+                var mDays = model.CandMeetingDays[k];
+                int pair = model.CandPair[k];
+                if (ts.Length != mDays.Length || pair < 1) continue;
+                for (int m = 0; m < ts.Length; m++)
+                    ts[m].SetDomainRaw(model.BaseDate.AddDays(mDays[m]), pair);
+
+                _ = ind.Estimate();
+                Assert.True(ind._itcEvaluator.VerifyAgainstFull(out var pErr), $"{ds} step {step}: {pErr}");
+            }
+
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+    }
+
+    [Fact]
+    public void TwoClassBatchTransientScan_DoesNotDoubleCountVirtualDeltaOrExceedCeiling()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-inc-batch-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "batch-transient-regression",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100, 120 },
+                weights = new { time = 1, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["3"] = new { id = 3, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 5 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 5 },
+                            new { days = "1000000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "1000000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 3,
+                        meetings = 1,
+                        rooms = new[] { new { id = 2, penalty = 0 }, new { id = 3, penalty = 2 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    }
+                },
+                distributions = Array.Empty<object>()
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon, 2) }),
+                (3L, new[] { (BaseMon, 2) }),
+            });
+
+            int s0 = ind.Estimate();
+            Assert.Equal(999_995, s0);
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err0), err0);
+
+            // Simulate two dirty classes queued before BeginTransientScan/Estimate (exact OP:9 batch trigger):
+            // class 1 moves into (BaseMon, 2) while class 2 simultaneously vacates (BaseMon, 2) -> (BaseMon, 1).
+            ind._itcEvaluator.BeginTransientScan();
+            byClass[1L][0].SetDomainRaw(BaseMon, 2);
+            byClass[2L][0].SetDomainRaw(BaseMon, 1);
+
+            int scanScore = ind.Estimate();
+            Assert.True(scanScore <= 1_000_000, $"Expected scanScore <= 1_000_000, got {scanScore}");
+            Assert.Equal(1_000_000, scanScore);
+
+            byClass[1L][0].SetDomainRaw(BaseMon, 1);
+            byClass[2L][0].SetDomainRaw(BaseMon, 2);
+            ind._itcEvaluator.EndTransientScan();
+
+            Assert.Equal(s0, ind.Estimate());
+            Assert.True(ind._itcEvaluator.VerifyAgainstFull(out var errEnd), errEnd);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void TryBestDomainMutation_CommitAndUndo_RestoresExactStateAndBlockerRoom()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-inc-mut-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "mut-commit-undo-regression",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100, 120 },
+                weights = new { time = 1, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 10 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 3 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    }
+                },
+                distributions = Array.Empty<object>()
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 1) }),
+            });
+            byClass[1L][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(1), PairNumber = 1 });
+
+            int s0 = ind.Estimate();
+            ind.currentEstimation = s0;
+            Assert.Equal(999_990, s0);
+            ind._itcEvaluator!.ApplyRoomsToOwner();
+            Assert.Equal(1L, byClass[2L][0].ScheduleSlot.Classroom!.Id);
+
+            var mutated = ind.TryBestDomainMutation(
+                s0,
+                -1,
+                3,
+                new HashSet<int>(),
+                out var mutation,
+                out var appliedTrackers,
+                out var appliedOriginalDomains,
+                maxDomainCandidates: 0,
+                itcMode: true);
+
+            Assert.NotNull(mutated);
+            Assert.NotNull(mutation);
+            Assert.Equal(999_997, mutated!.currentEstimation);
+            Assert.Equal(mutated.currentEstimation, mutated.Estimate());
+
+            mutated._itcEvaluator!.ApplyRoomsToOwner();
+            Assert.Equal(2L, byClass[2L][0].ScheduleSlot.Classroom!.Id);
+            Assert.True(mutated._itcEvaluator.VerifyAgainstFull(out var errMut), errMut);
+
+            mutated.UndoSeriesPlacement(appliedTrackers!, appliedOriginalDomains!);
+            mutated._itcEvaluator.FlushAfterUndo(revertLastShift: true);
+            int restoredScore = mutated.Estimate();
+            mutated._itcEvaluator.ApplyRoomsToOwner();
+
+            Assert.Equal(s0, restoredScore);
+            Assert.Equal(1L, byClass[2L][0].ScheduleSlot.Classroom!.Id);
+            Assert.True(mutated._itcEvaluator.VerifyAgainstFull(out var errRest), errRest);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void ZeroCloneInPlace_EvictAndDoubleUndo_PreservesExactStateAndZeroClones()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-inc-noclone-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "noclone-inplace-regression",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 1, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 10 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 3 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 3,
+                        meetings = 1,
+                        rooms = new[] { new { id = 2, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "0010000", start = 100, length = 15, weeks = "1", penalty = 5 },
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    }
+                },
+                distributions = Array.Empty<object>()
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            static (Individual Ind, Dictionary<long, SlotTracker[]> ByClass) MakeSetup(string path)
+            {
+                var (ind, byClass) = BuildSyntheticIndividual(path, new[]
+                {
+                    (1L, new[] { (BaseMon, 1) }),
+                    (2L, new[] { (BaseMon.AddDays(1), 1) }),
+                    (3L, new[] { (BaseMon.AddDays(2), 1) }),
+                });
+                byClass[1L][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(1), PairNumber = 1 });
+                byClass[3L][0].AvailableDomains.Add(new DomainValue { Date = BaseMon, PairNumber = 1 });
+                var parameters = new AlgorithmParams(new Dictionary<string, string>
+                {
+                    ["ItcMetaFile"] = path,
+                    ["ItcJointRoomEnabled"] = "true",
+                    ["EvictChainTopologyHeuristic"] = "true",
+                });
+                ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+                foreach (var arr in byClass.Values)
+                {
+                    foreach (var t in arr)
+                    {
+                        var dom = new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber };
+                        ind.SetSlotAssignedGenetic(t, dom);
+                    }
+                }
+                ind.currentEstimation = ind.Estimate();
+                return (ind, byClass);
+            }
+
+            var (ind, byClass) = MakeSetup(metaPath);
+            int s0 = ind.currentEstimation;
+            Assert.Equal(999_985, s0);
+
+            var outClone = ind.TryEvictChainMove(maxEvict: 8, targetSeriesId: 1, bypassJepa: true, mutateInPlace: false);
+            Assert.NotNull(outClone);
+            Assert.NotSame(ind, outClone);
+            Assert.Equal(s0, ind.currentEstimation);
+            Assert.Equal(s0, ind.Estimate());
+            Assert.Equal(999_992, outClone!.currentEstimation);
+            Assert.Equal(999_992, outClone.Estimate());
+            Assert.True(outClone._itcEvaluator!.VerifyAgainstFull(out var errClone), errClone);
+
+            long itcCloneBefore = ItcIncrementalEvaluator.TicksClone;
+            var inPlace = ind.TryEvictChainMove(maxEvict: 8, targetSeriesId: 1, bypassJepa: true, mutateInPlace: true);
+            Assert.Same(ind, inPlace);
+            Assert.Equal(itcCloneBefore, ItcIncrementalEvaluator.TicksClone);
+            Assert.Equal(999_992, ind.currentEstimation);
+            Assert.Equal(999_992, ind.Estimate());
+            ind._itcEvaluator!.ApplyRoomsToOwner();
+            Assert.Equal(2L, byClass[2L][0].ScheduleSlot.Classroom!.Id);
+            Assert.True(ind._itcEvaluator.VerifyAgainstFull(out var errInPlace), errInPlace);
+
+            // 2-step sequence + reverse undo with CaptureLastShift() + overrideBlocker/overridePrevRoom.
+            var (ind2, byClass2) = MakeSetup(metaPath);
+            Assert.Equal(s0, ind2.currentEstimation);
+            ind2._itcEvaluator!.ApplyRoomsToOwner();
+            Assert.Equal(1L, byClass2[2L][0].ScheduleSlot.Classroom!.Id);
+
+            var m1 = ind2.TryBestDomainMutation(s0, -1, 3, new HashSet<int> { 3 }, out _, out var tr1, out var orig1, 0, itcMode: true);
+            Assert.NotNull(m1);
+            Assert.Equal(999_992, ind2.currentEstimation);
+            var shift1 = ind2._itcEvaluator.CaptureLastShift();
+            Assert.True(shift1.Blocker >= 0 && shift1.PrevRoom >= 0);
+
+            var m2 = ind2.TryBestDomainMutation(ind2.currentEstimation, -1, 3, new HashSet<int> { 1 }, out _, out var tr2, out var orig2, 0, itcMode: true);
+            Assert.NotNull(m2);
+            Assert.Equal(999_997, ind2.currentEstimation);
+
+            ind2.UndoSeriesPlacement(tr2!, orig2!);
+            ind2._itcEvaluator.FlushAfterUndo(revertLastShift: true);
+            ind2.UndoSeriesPlacement(tr1!, orig1!);
+            ind2._itcEvaluator.FlushAfterUndo(revertLastShift: true, overrideBlocker: shift1.Blocker, overridePrevRoom: shift1.PrevRoom);
+
+            int restored = ind2.Estimate();
+            ind2._itcEvaluator.ApplyRoomsToOwner();
+            Assert.Equal(s0, restored);
+            Assert.Equal(1L, byClass2[2L][0].ScheduleSlot.Classroom!.Id);
+            Assert.True(ind2._itcEvaluator.VerifyAgainstFull(out var errDoubleUndo), errDoubleUndo);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void MacroLns_MovesHardCoupledPair_AndEvictsSingleRoomBlocker()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        Individual.ResetItcLnsProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-inc-lns-pair-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "lns-pair-room-evict",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 2, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 50 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2,
+                        meetings = 1,
+                        rooms = new[] { new { id = 2, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 50 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 3,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "0010000", start = 100, length = 15, weeks = "1", penalty = 5 },
+                        }
+                    }
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameDays", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                    new { type = "SameTime", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon, 1) }),
+                (3L, new[] { (BaseMon.AddDays(1), 1) }),
+            });
+            byClass[1L][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(1), PairNumber = 1 });
+            byClass[2L][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(1), PairNumber = 1 });
+            byClass[3L][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(2), PairNumber = 1 });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ExtraItcOperators"] = "6",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+            {
+                foreach (var t in arr)
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+            }
+
+            int s0 = ind.Estimate();
+            ind.currentEstimation = s0;
+            Assert.Equal(999_800, s0);
+
+            var res = ind.TryItcMacroLns(maxEvict: 12, mutateInPlace: true);
+            Assert.Same(ind, res);
+            Assert.Equal(999_990, ind.currentEstimation);
+            Assert.Equal(999_990, ind.Estimate());
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void MacroLns_AlignsSoftSameDaysCliqueWithHardCoupledMembers()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        Individual.ResetItcLnsProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-inc-lns-clique-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "lns-clique-align",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 1, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["3"] = new { id = 3, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new { classId = 1, meetings = 1, rooms = new[] { new { id = 1, penalty = 0 } }, hasRoom = true, times = new[] { new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 } } },
+                    new { classId = 2, meetings = 1, rooms = new[] { new { id = 2, penalty = 0 } }, hasRoom = true, times = new[] { new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 } } },
+                    new
+                    {
+                        classId = 3,
+                        meetings = 1,
+                        rooms = new[] { new { id = 3, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 4,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 5 }, new { id = 3, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 5,
+                        meetings = 1,
+                        rooms = new[] { new { id = 2, penalty = 5 }, new { id = 3, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 6,
+                        meetings = 1,
+                        rooms = new[] { new { id = 3, penalty = 0 }, new { id = 1, penalty = 5 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    }
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameDays", param = 0, required = false, penalty = 4, classes = new[] { 1, 2, 3, 5 } },
+                    new { type = "SameDays", param = 0, required = true, penalty = 0, classes = new[] { 3, 4 } },
+                    new { type = "SameDays", param = 0, required = true, penalty = 0, classes = new[] { 5, 6 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon.AddDays(1), 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 1) }),
+                (3L, new[] { (BaseMon, 1) }),
+                (4L, new[] { (BaseMon, 1) }),
+                (5L, new[] { (BaseMon, 1) }),
+                (6L, new[] { (BaseMon, 1) }),
+            });
+            for (long cid = 3; cid <= 6; cid++)
+                byClass[cid][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(1), PairNumber = 1 });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ExtraItcOperators"] = "6",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+            {
+                foreach (var t in arr)
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+            }
+
+            int s0 = ind.Estimate();
+            ind.currentEstimation = s0;
+            Assert.True(s0 <= 999_700, $"Expected violated soft clique penalty, got {s0}");
+
+            // At least one misaligned coupled pair aligns onto Tue via Mode 2 Pass B or Pass A.
+            var res = ind.TryItcMacroLns(maxEvict: 12, mutateInPlace: true);
+            Assert.Same(ind, res);
+            Assert.True(ind.currentEstimation > s0, $"Expected strict improvement over {s0}, got {ind.currentEstimation}");
+            Assert.Equal(ind.currentEstimation, ind.Estimate());
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    private static (Individual Ind, Dictionary<long, SlotTracker[]> ByClass) BuildSyntheticIndividual(
+        string metaPath,
+        (long ClassId, (DateTime Date, int Pair)[] Meetings)[] assignments)
+    {
+        var root = new FacultySeasonDTO
+        {
+            Id = 1,
+            Name = "synth",
+            BeginSeason = BaseMon,
+            EndSeason = BaseMon.AddDays(13),
+            MaxLessonsPerDay = 6,
+            GroupSubjects = new List<GroupSubjectDTO>(),
+            Classrooms = new List<ClassroomDTO>
+            {
+                new() { Id = 1, Name = "R1", StudentCount = 30 },
+                new() { Id = 2, Name = "R2", StudentCount = 30 },
+                new() { Id = 3, Name = "R3", StudentCount = 30 },
+            },
+        };
+
+        var byClass = new Dictionary<long, SlotTracker[]>();
+        var slots = new Dictionary<IScheduleSlot, SlotTracker>();
+        var firsts = new List<SlotTracker>();
+        var teacherSlots = new Dictionary<long, List<SlotTracker>>();
+        var groupSlots = new Dictionary<long, List<SlotTracker>>();
+
+        foreach (var (cid, mtgs) in assignments)
+        {
+            var gs = new GroupSubjectDTO
+            {
+                Id = cid,
+                Subject = new SubjectDTO { Id = cid, Name = $"C{cid}", NumberOfLessons = mtgs.Length },
+                Teacher = new TeacherDTO { Id = cid },
+                Groups = new List<StudentLessonGroupDTO> { new() { Id = cid, Name = $"G{cid}" } },
+                ScheduleSlots = new List<ScheduleSlotDTO>(),
+            };
+            root.GroupSubjects.Add(gs);
+            var arr = new SlotTracker[mtgs.Length];
+            var tList = new List<SlotTracker>();
+            for (int i = 0; i < mtgs.Length; i++)
+            {
+                var slot = new ScheduleSlotDTO
+                {
+                    Id = cid * 100 + i + 1,
+                    LessonNumber = i + 1,
+                    LessonSeriesId = (int)cid,
+                    LessonSeriesLength = mtgs.Length,
+                    Date = mtgs[i].Date,
+                    PairNumber = mtgs[i].Pair,
+                    GroupSubject = gs,
+                };
+                gs.ScheduleSlots.Add(slot);
+                var t = new SlotTracker
+                {
+                    ScheduleSlot = slot,
+                    SeriesId = (int)cid,
+                    IsFirstTrackerInSeries = i == 0,
+                    IsAssigned = true,
+                    AvailableDomains = new SortedSet<DomainValue> { new() { Date = slot.Date, PairNumber = slot.PairNumber } },
+                };
+                arr[i] = t;
+                slots[slot] = t;
+                tList.Add(t);
+                if (i == 0) firsts.Add(t);
+            }
+            byClass[cid] = arr;
+            teacherSlots[cid] = tList;
+            groupSlots[cid] = tList;
+        }
+
+        var ind = new Individual
+        {
+            Slots = slots,
+            FirstTrackers = firsts,
+            teacherSlots = teacherSlots,
+            groupsSlots = groupSlots,
+        };
+        var parameters = new AlgorithmParams(new Dictionary<string, string>
+        {
+            ["ItcMetaFile"] = metaPath,
+            ["ItcJointRoomEnabled"] = "true",
+        });
+        var uf = new UserFunctions
+        {
+            SlotValidators = new(),
+            ScheduleEstimations = new(),
+        };
+        ind.Setup(root, NullLogger.Instance, uf, parameters);
+        return (ind, byClass);
+    }
+
+    [Fact]
+    public void MacroLns_RestoreExact_PreservesTightRoomsAndZeroDriftAfterFailedTrial()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        Individual.ResetItcLnsProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-lns-restore-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "lns-restore-exact",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100, 120 },
+                weights = new { time = 1, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["3"] = new { id = 3, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 5 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 20 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 5 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "0100000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 3,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 4,
+                        meetings = 1,
+                        rooms = new[] { new { id = 2, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "0100000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                },
+                distributions = new object[]
+                {
+                    // Hard SameDays+SameRoom forces (1,2) into a coupled unit at (Mon,1)/(Mon,2) sharing R1;
+                    // SameAttendees blocks (1,3) at (Tue,1) and (2,4) at (Tue,2).
+                    // Trying to move (1,2) to Tue evicts 3 & 4 which have no alternative slots, failing after FlushDirtyInScan().
+                    new { type = "SameDays", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                    new { type = "SameRoom", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                    new { type = "SameAttendees", param = 0, required = true, penalty = 0, classes = new[] { 1, 3 } },
+                    new { type = "SameAttendees", param = 0, required = true, penalty = 0, classes = new[] { 2, 4 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon, 2) }),
+                (3L, new[] { (BaseMon.AddDays(1), 1) }),
+                (4L, new[] { (BaseMon.AddDays(1), 2) }),
+            });
+            byClass[1][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(1), PairNumber = 1 });
+            byClass[2][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(1), PairNumber = 2 });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ExtraItcOperators"] = "6",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+            {
+                foreach (var t in arr)
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+            }
+
+            int before = ind.Estimate();
+            ind.currentEstimation = before;
+            int origRoom0 = ind._itcEvaluator!.GetChosenRoom(0);
+            int origRoom1 = ind._itcEvaluator!.GetChosenRoom(1);
+            int origRoom2 = ind._itcEvaluator!.GetChosenRoom(2);
+            int origRoom3 = ind._itcEvaluator!.GetChosenRoom(3);
+            Assert.Equal(0, ind._itcEvaluator!.CurrentRoomConflicts);
+
+            var res = ind.TryItcMacroLns(maxEvict: 12, mutateInPlace: true);
+            Assert.Null(res);
+            Assert.Equal(before, ind.currentEstimation);
+            Assert.Equal(before, ind.Estimate());
+            Assert.Equal(0, ind._itcEvaluator!.CurrentRoomConflicts);
+            Assert.Equal(origRoom0, ind._itcEvaluator!.GetChosenRoom(0));
+            Assert.Equal(origRoom1, ind._itcEvaluator!.GetChosenRoom(1));
+            Assert.Equal(origRoom2, ind._itcEvaluator!.GetChosenRoom(2));
+            Assert.Equal(origRoom3, ind._itcEvaluator!.GetChosenRoom(3));
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void MacroLns_EvictsDiffStartSameAttendeesBlocker_AndFindsWinningMove()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        Individual.ResetItcLnsProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-lns-sa-diffstart-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "lns-sa-diffstart",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100, 110, 200 },
+                weights = new { time = 1, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 200, length = 30, weeks = "1", penalty = 50 },
+                            new { days = "1000000", start = 100, length = 30, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2,
+                        meetings = 1,
+                        rooms = new[] { new { id = 2, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 110, length = 30, weeks = "1", penalty = 0 },
+                            new { days = "0100000", start = 200, length = 30, weeks = "1", penalty = 0 },
+                        }
+                    },
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameAttendees", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 3) }),
+                (2L, new[] { (BaseMon, 2) }),
+            });
+            byClass[1][0].AvailableDomains.Add(new DomainValue { Date = BaseMon, PairNumber = 1 });
+            byClass[2][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(1), PairNumber = 3 });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ExtraItcOperators"] = "6",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+            {
+                foreach (var t in arr)
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+            }
+
+            int before = ind.Estimate();
+            ind.currentEstimation = before;
+            Assert.Equal(999_950, before);
+
+            var res = ind.TryItcMacroLns(maxEvict: 12, mutateInPlace: true);
+            Assert.Same(ind, res);
+            Assert.Equal(1_000_000, ind.currentEstimation);
+            Assert.Equal(1_000_000, ind.Estimate());
+            Assert.Equal(1, byClass[1][0].ScheduleSlot.PairNumber);
+            Assert.Equal(BaseMon.AddDays(1), byClass[2][0].ScheduleSlot.Date.Date);
+            Assert.Equal(3, byClass[2][0].ScheduleSlot.PairNumber);
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void MacroLns_RankAndUnitSort_HandlesManyTiedCandidatesWithoutComparerException()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        Individual.ResetItcLnsProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-lns-tiesort-{Guid.NewGuid():N}.json");
+        try
+        {
+            var starts = new[] { 100, 120, 140 };
+            var dayMasks = new[] { "1000000", "0100000", "0010000", "0001000", "0000100", "0000010" };
+            var weekMasks = new[] { "10", "01" };
+
+            var c1Times = new List<object>();
+            var c2Times = new List<object>();
+            var doms1 = new List<(DateTime Date, int Pair)>();
+            var doms2 = new List<(DateTime Date, int Pair)>();
+
+            // Initial high-penalty slot at (week 0, day 0, pair 1): pen=20
+            c1Times.Add(new { days = "1000000", start = 100, length = 15, weeks = "10", penalty = 20 });
+            c2Times.Add(new { days = "1000000", start = 100, length = 15, weeks = "10", penalty = 20 });
+
+            // 30+ tied penalty=10 slots across days/weeks/starts
+            for (int wk = 0; wk < weekMasks.Length; wk++)
+            {
+                for (int dw = 0; dw < dayMasks.Length; dw++)
+                {
+                    for (int pi = 0; pi < starts.Length; pi++)
+                    {
+                        if (wk == 0 && dw == 0 && pi == 0) continue;
+                        c1Times.Add(new { days = dayMasks[dw], start = starts[pi], length = 15, weeks = weekMasks[wk], penalty = 10 });
+                        c2Times.Add(new { days = dayMasks[dw], start = starts[pi], length = 15, weeks = weekMasks[wk], penalty = 10 });
+                        doms1.Add((BaseMon.AddDays(wk * 7 + dw), pi + 1));
+                        doms2.Add((BaseMon.AddDays(wk * 7 + dw), pi + 1));
+                    }
+                }
+            }
+
+            var metaObj = new
+            {
+                instance = "lns-tiesort",
+                nrDays = 7,
+                nrWeeks = 2,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts,
+                weights = new { time = 1, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new { classId = 1, meetings = 1, rooms = new[] { new { id = 1, penalty = 0 } }, hasRoom = true, times = c1Times },
+                    new { classId = 2, meetings = 1, rooms = new[] { new { id = 2, penalty = 0 } }, hasRoom = true, times = c2Times },
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameDays", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                    new { type = "SameTime", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon, 1) }),
+            });
+            foreach (var (d, p) in doms1)
+                byClass[1][0].AvailableDomains.Add(new DomainValue { Date = d, PairNumber = p });
+            foreach (var (d, p) in doms2)
+                byClass[2][0].AvailableDomains.Add(new DomainValue { Date = d, PairNumber = p });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ExtraItcOperators"] = "6",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+            {
+                foreach (var t in arr)
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+            }
+
+            int before = ind.Estimate();
+            ind.currentEstimation = before;
+            Assert.Equal(999_960, before);
+
+            for (int iter = 0; iter < 25; iter++)
+            {
+                var cand = ind.TryItcMacroLns(maxEvict: 12, mutateInPlace: false);
+                Assert.NotNull(cand);
+                Assert.Equal(999_980, cand!.currentEstimation);
+                Assert.Equal(before, ind.currentEstimation);
+                Assert.Equal(before, ind.Estimate());
+            }
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void MacroLns_CoupledUnitJointEnumeration_FindsWinWhenTightPartnerExcludesPrimaryCheapestSlots()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        Individual.ResetItcLnsProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-lns-jointenum-{Guid.NewGuid():N}.json");
+        try
+        {
+            var starts = new[] { 100, 120 };
+            var dayMasks = new[] { "1000000", "0100000", "0010000", "0001000", "0000100", "0000010" };
+            var c1Times = new List<object>
+            {
+                // Current slot at (wk 0 Mon, pair 1): pen=100
+                new { days = "1000000", start = 100, length = 15, weeks = "10", penalty = 100 },
+            };
+            var c1Doms = new List<(DateTime Date, int Pair)>();
+
+            // 12 cheaper slots on wk 0..1 Tue/Thu/Fri pairs 1..2 (pen=0) that conflict with partner class 2's Wed-only alt day!
+            var weekMasks = new[] { "10", "01" };
+            foreach (int wk in new[] { 0, 1 })
+            {
+                foreach (int dw in new[] { 1, 3, 4 })
+                {
+                    for (int pi = 0; pi < starts.Length; pi++)
+                    {
+                        c1Times.Add(new { days = dayMasks[dw], start = starts[pi], length = 15, weeks = weekMasks[wk], penalty = 0 });
+                        c1Doms.Add((BaseMon.AddDays(wk * 7 + dw), pi + 1));
+                    }
+                }
+            }
+            // Compatible target slot at (wk 1 Wed, pair 1): pen=40 (ranks 13th for primary alone, behind 12 pen=0 slots)
+            c1Times.Add(new { days = "0010000", start = 100, length = 15, weeks = "01", penalty = 40 });
+            c1Doms.Add((BaseMon.AddDays(7 + 2), 1));
+
+            var metaObj = new
+            {
+                instance = "lns-jointenum",
+                nrDays = 7,
+                nrWeeks = 2,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts,
+                weights = new { time = 1, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new { classId = 1, meetings = 1, rooms = new[] { new { id = 1, penalty = 0 } }, hasRoom = true, times = c1Times },
+                    new
+                    {
+                        classId = 2,
+                        meetings = 1,
+                        rooms = new[] { new { id = 2, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "10", penalty = 0 },
+                            new { days = "0010000", start = 100, length = 15, weeks = "01", penalty = 0 },
+                        }
+                    },
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameDays", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                    new { type = "SameTime", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon, 1) }),
+            });
+            foreach (var (d, p) in c1Doms)
+                byClass[1][0].AvailableDomains.Add(new DomainValue { Date = d, PairNumber = p });
+            byClass[2][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(9), PairNumber = 1 });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ExtraItcOperators"] = "6",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+            {
+                foreach (var t in arr)
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+            }
+
+            int before = ind.Estimate();
+            ind.currentEstimation = before;
+            Assert.Equal(999_900, before);
+
+            var res = ind.TryItcMacroLns(maxEvict: 12, mutateInPlace: true);
+            Assert.Same(ind, res);
+            Assert.Equal(999_960, ind.currentEstimation);
+            Assert.Equal(999_960, ind.Estimate());
+            Assert.Equal(BaseMon.AddDays(9), byClass[1][0].ScheduleSlot.Date.Date);
+            Assert.Equal(BaseMon.AddDays(9), byClass[2][0].ScheduleSlot.Date.Date);
+            Assert.True(Individual.LnsUnitWins >= 1);
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void MacroLns_SequentialCliqueFlip_CrossesNonConvexMajorityBarrier()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        Individual.ResetItcLnsProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-lns-cliqueflip-{Guid.NewGuid():N}.json");
+        try
+        {
+            var starts = new[] { 100, 115, 130, 145, 160, 175, 190, 205 };
+            var classesObj = new List<object>();
+
+            // Classes 1..3: fixed on Wed (days="0010000"), pairs 1..3
+            for (int i = 1; i <= 3; i++)
+            {
+                classesObj.Add(new
+                {
+                    classId = i,
+                    meetings = 1,
+                    rooms = new[] { new { id = 1, penalty = 0 } },
+                    hasRoom = true,
+                    times = new[]
+                    {
+                        new { days = "0010000", start = starts[i - 1], length = 10, weeks = "1", penalty = 0 },
+                    }
+                });
+            }
+
+            // Classes 4..8: currently on Fri (days="0000100"), can move to Wed (days="0010000")
+            for (int i = 4; i <= 8; i++)
+            {
+                classesObj.Add(new
+                {
+                    classId = i,
+                    meetings = 1,
+                    rooms = new[] { new { id = 1, penalty = 0 } },
+                    hasRoom = true,
+                    times = new[]
+                    {
+                        new { days = "0000100", start = starts[i - 1], length = 10, weeks = "1", penalty = 0 },
+                        new { days = "0010000", start = starts[i - 1], length = 10, weeks = "1", penalty = 0 },
+                    }
+                });
+            }
+
+            // Class 9: blocker sitting on Wed pair 4 in Room 1, can be evicted to Thu pair 4
+            classesObj.Add(new
+            {
+                classId = 9,
+                meetings = 1,
+                rooms = new[] { new { id = 1, penalty = 0 } },
+                hasRoom = true,
+                times = new[]
+                {
+                    new { days = "0010000", start = starts[3], length = 10, weeks = "1", penalty = 0 },
+                    new { days = "0001000", start = starts[3], length = 10, weeks = "1", penalty = 0 },
+                }
+            });
+
+            var metaObj = new
+            {
+                instance = "lns-cliqueflip",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts,
+                weights = new { time = 1, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = classesObj,
+                distributions = new object[]
+                {
+                    new { type = "SameDays", param = 0, required = false, penalty = 4, classes = new[] { 1, 2, 3, 4, 5, 6, 7, 8 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var initAssign = new List<(long ClassId, (DateTime Date, int Pair)[] Meetings)>();
+            for (int i = 1; i <= 3; i++)
+                initAssign.Add((i, new[] { (BaseMon.AddDays(2), i) })); // Wed
+            for (int i = 4; i <= 8; i++)
+                initAssign.Add((i, new[] { (BaseMon.AddDays(4), i) })); // Fri
+            initAssign.Add((9L, new[] { (BaseMon.AddDays(2), 4) })); // Wed pair 4 blocker
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, initAssign.ToArray());
+            for (int i = 4; i <= 8; i++)
+                byClass[i][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(2), PairNumber = i });
+            byClass[9][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(3), PairNumber = 4 });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ExtraItcOperators"] = "6",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+            {
+                foreach (var t in arr)
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+            }
+
+            int before = ind.Estimate();
+            ind.currentEstimation = before;
+            // 3 on Wed vs 5 on Fri => 15 violated pairs * penalty 4 * weightDist 20 = 1,200 dist cost
+            Assert.Equal(998_800, before);
+
+            var res = ind.TryItcMacroLns(maxEvict: 12, mutateInPlace: true);
+            Assert.Same(ind, res);
+            Assert.Equal(1_000_000, ind.currentEstimation);
+            Assert.Equal(1_000_000, ind.Estimate());
+            Assert.Equal(0, ind._itcEvaluator!.CurrentRoomConflicts);
+            Assert.True(Individual.LnsCliqueWins >= 1);
+            Assert.Equal(BaseMon.AddDays(3), byClass[9][0].ScheduleSlot.Date.Date);
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void MacroLns_DoesNotFalseBlockOnItcHardClusterGroupDifferentPair()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        Individual.ResetItcLnsProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-lns-clu-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "lns-cluster-diffpair",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100, 200 },
+                weights = new { time = 1, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 50 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2,
+                        meetings = 1,
+                        rooms = new[] { new { id = 2, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "0100000", start = 200, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameAttendees", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 2) }),
+            });
+
+            // Attach shared ITC hard-cluster group (cluSA#3000001) to both classes and refresh group index.
+            var cluGroup = new StudentLessonGroupDTO { Id = 3_000_001, Name = "cluSA#3000001" };
+            var gList = new List<SlotTracker>();
+            foreach (long cid in new[] { 1L, 2L })
+            {
+                var tr = byClass[cid][0];
+                tr.ScheduleSlot.GroupSubject.Groups.Add(cluGroup);
+                gList.Add(tr);
+            }
+            ind.groupsSlots[cluGroup.Id] = gList;
+            byClass[1][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(1), PairNumber = 1 });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ExtraItcOperators"] = "6",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+            {
+                foreach (var t in arr)
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+            }
+
+            int before = ind.Estimate();
+            ind.currentEstimation = before;
+            Assert.Equal(999_950, before);
+
+            var res = ind.TryItcMacroLns(maxEvict: 12, mutateInPlace: true);
+            Assert.Same(ind, res);
+            Assert.Equal(1_000_000, ind.currentEstimation);
+            Assert.Equal(1_000_000, ind.Estimate());
+            Assert.Equal(BaseMon.AddDays(1), byClass[1][0].ScheduleSlot.Date.Date);
+            Assert.Equal(1, byClass[1][0].ScheduleSlot.PairNumber);
+            Assert.Equal(BaseMon.AddDays(1), byClass[2][0].ScheduleSlot.Date.Date);
+            Assert.Equal(2, byClass[2][0].ScheduleSlot.PairNumber);
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void Op9AndCommit_UndoDuringScan_PreservesHardSameRoomAndZeroRoomConflicts()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-op9-rollback-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "op9-room-rollback",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100, 120 },
+                weights = new { time = 1, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 50 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 3,
+                        meetings = 1,
+                        rooms = new[] { new { id = 1, penalty = 0 } },
+                        hasRoom = true,
+                        times = new[]
+                        {
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameRoom", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon, 2) }),
+                (3L, new[] { (BaseMon.AddDays(1), 1) }),
+            });
+            byClass[1][0].AvailableDomains.Add(new DomainValue { Date = BaseMon.AddDays(1), PairNumber = 1 });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ExtraItcOperators"] = "6",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+            {
+                foreach (var t in arr)
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+            }
+
+            int before = ind.Estimate();
+            ind.currentEstimation = before;
+            Assert.Equal(1_000_000, before);
+            int origRoom0 = ind._itcEvaluator!.GetChosenRoom(0);
+            Assert.Equal(0, ind._itcEvaluator!.CurrentRoomConflicts);
+            Assert.Equal(0, ind._itcEvaluator!.CurrentHardViolations);
+
+            // Exclude series 2 and 3 so TryBestDomainMutation probes class 1 moving to (Tue, 1),
+            // where room 1 is occupied by class 3 and room 2 breaks HardSameRoom with class 2 -> rejected & rolled back.
+            var mut = ind.TryBestDomainMutation(
+                before, minSeriesLength: -1, maxSeriesLength: 3,
+                new HashSet<int> { 2, 3 }, out _, out _, out _, maxDomainCandidates: 0, itcMode: true);
+            Assert.Null(mut);
+            Assert.Equal(before, ind.Estimate());
+            Assert.Equal(origRoom0, ind._itcEvaluator!.GetChosenRoom(0));
+            Assert.Equal(0, ind._itcEvaluator!.CurrentRoomConflicts);
+            Assert.Equal(0, ind._itcEvaluator!.CurrentHardViolations);
+
+            // Also probe TryEvictChainMoveHeuristic on class 1 (should cleanly restore on failed/no-win move).
+            var ev = ind.TryEvictChainMoveHeuristic(maxEvict: 4, targetSeriesId: 1, bypassJepa: true, mutateInPlace: true);
+            Assert.Null(ev);
+            Assert.Equal(before, ind.Estimate());
+            Assert.Equal(origRoom0, ind._itcEvaluator!.GetChosenRoom(0));
+            Assert.Equal(0, ind._itcEvaluator!.CurrentRoomConflicts);
+            Assert.Equal(0, ind._itcEvaluator!.CurrentHardViolations);
+            Assert.True(ind._itcEvaluator!.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    private static string? FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            if (Directory.Exists(Path.Combine(dir.FullName, "itc2019-benchmark")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        return null;
+    }
+}

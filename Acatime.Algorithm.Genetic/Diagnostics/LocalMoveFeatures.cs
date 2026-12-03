@@ -20,12 +20,63 @@ internal static class LocalMoveFeatures
 
     private const int DomainCheckCap = 24;
 
+    internal static (float[][] PreNodes, float[][] Actions) ExtractForCandidates(
+        Individual ind,
+        SlotTracker targetU,
+        IReadOnlyList<(int Tier, DomainValue Domain, List<SlotTracker> Blockers)> ordered,
+        bool trustTierForTwoHop = false,
+        int maxNodes = MaxNodes,
+        LocalQueryCache? queryCache = null,
+        IReadOnlyDictionary<(DateTime Date, int Pair), List<SlotTracker>>? preScreenedBlockers = null)
+    {
+        var activeCache = queryCache != null && ReferenceEquals(queryCache.Ind, ind) ? queryCache : null;
+        if (activeCache == null)
+            ind.EnsureConflictIndexes();
+
+        var blockerKeys = new HashSet<(long GsId, int? SeriesId)>();
+        var blockerAltDoms = new Dictionary<(long GsId, int? SeriesId), List<DomainValue>>();
+        var nodes = CollectLocalNodesCore(ind, targetU, maxNodes, blockerKeys, blockerAltDoms, activeCache, preScreenedBlockers);
+
+        var tierCache = activeCache != null
+            ? activeCache.TierCache
+            : new Dictionary<(long GsId, int? SeriesId), (int D0, int D1, int D2)>(maxNodes + 8);
+        var preNodes = ExtractSubgraphCore(ind, targetU, nodes, blockerKeys, blockerAltDoms, tierCache, activeCache);
+
+        var actions = new float[ordered.Count][];
+        if (ordered.Count == 0)
+            return (preNodes, actions);
+
+        var batchCache = new ActionBatchCache(ind, targetU, tierCache, activeCache);
+        for (var k = 0; k < ordered.Count; k++)
+        {
+            var (tier, dom, blockers) = ordered[k];
+            bool? knownTwoHop = trustTierForTwoHop ? (tier == 0) : null;
+            actions[k] = ExtractActionCore(ind, targetU, dom, blockers, knownTwoHop, batchCache);
+        }
+
+        return (preNodes, actions);
+    }
+
     internal static List<SlotTracker> CollectLocalNodes(
         Individual ind,
         SlotTracker targetU,
         int maxNodes = MaxNodes)
     {
         ind.EnsureConflictIndexes();
+        return CollectLocalNodesCore(ind, targetU, maxNodes, blockerKeys: null, blockerAltDoms: null, queryCache: null, preScreenedBlockers: null);
+    }
+
+    private static List<SlotTracker> CollectLocalNodesCore(
+        Individual ind,
+        SlotTracker targetU,
+        int maxNodes,
+        HashSet<(long GsId, int? SeriesId)>? blockerKeys,
+        Dictionary<(long GsId, int? SeriesId), List<DomainValue>>? blockerAltDoms,
+        LocalQueryCache? queryCache,
+        IReadOnlyDictionary<(DateTime Date, int Pair), List<SlotTracker>>? preScreenedBlockers)
+    {
+        var byTeacher = queryCache?.ByTeacher ?? ind.assignedSlotsByTeacherDate;
+        var byGroup = queryCache?.ByGroup ?? ind.assignedSlotsByGroupDate;
 
         var nodes = new List<SlotTracker>(Math.Min(maxNodes, 16)) { targetU };
         var uGs = targetU.ScheduleSlot.GroupSubject;
@@ -38,12 +89,31 @@ internal static class LocalMoveFeatures
 
         foreach (var dom in targetU.AvailableDomains)
         {
-            if (targetU.IsAssigned && dom.Date.Date == curDate && dom.PairNumber == curPair)
+            var domDate = dom.Date.Date;
+            var domPair = dom.PairNumber;
+            if (targetU.IsAssigned && domDate == curDate && domPair == curPair)
                 continue;
-            LocalConflictQueries.FindBlockersForDomain(ind, targetU, dom, 8, buf);
-            foreach (var b in buf)
+            IReadOnlyList<SlotTracker> foundBlockers;
+            if (preScreenedBlockers != null && preScreenedBlockers.TryGetValue((domDate, domPair), out var cachedBlockers))
             {
+                foundBlockers = cachedBlockers;
+            }
+            else
+            {
+                LocalConflictQueries.FindBlockersForDomain(ind, targetU, dom, 8, buf, cache: queryCache);
+                foundBlockers = buf;
+            }
+            for (var bi = 0; bi < foundBlockers.Count; bi++)
+            {
+                var b = foundBlockers[bi];
                 var key = (b.ScheduleSlot.GroupSubject.Id, b.SeriesId);
+                blockerKeys?.Add(key);
+                if (blockerAltDoms != null)
+                {
+                    if (!blockerAltDoms.TryGetValue(key, out var list))
+                        blockerAltDoms[key] = list = new List<DomainValue>();
+                    list.Add(dom);
+                }
                 if (seen.Add(key))
                     blockers.Add(b);
             }
@@ -54,13 +124,13 @@ internal static class LocalMoveFeatures
         {
             var uTeacherId = uGs.Teacher?.Id ?? 0;
             if (uTeacherId != 0 &&
-                ind.assignedSlotsByTeacherDate.TryGetValue(uTeacherId, out var tDates) &&
+                byTeacher.TryGetValue(uTeacherId, out var tDates) &&
                 tDates.TryGetValue(curDate, out var tSet))
             {
                 foreach (var t in tSet)
                 {
                     if (!t.IsAssigned) continue;
-                    var ft = LocalConflictQueries.FirstTrackerOfSeries(ind, t);
+                    var ft = LocalConflictQueries.FirstTrackerOfSeries(ind, t, queryCache);
                     var key = (ft.ScheduleSlot.GroupSubject.Id, ft.SeriesId);
                     if (seen.Add(key))
                         peers.Add(ft);
@@ -73,26 +143,30 @@ internal static class LocalMoveFeatures
                 {
                     if (ConflictTopologyAnalyzer.IsSyntheticOwnGroup(group))
                         continue;
-                    if (!ind.assignedSlotsByGroupDate.TryGetValue(group.Id, out var gDates) ||
+                    if (!byGroup.TryGetValue(group.Id, out var gDates) ||
                         !gDates.TryGetValue(curDate, out var gSet))
                         continue;
                     var isCluster = ConflictTopologyAnalyzer.IsItcHardClusterGroup(group);
+                    var alwaysMatches = isCluster || !group.SubgroupVariantId.HasValue;
                     foreach (var t in gSet)
                     {
                         if (!t.IsAssigned) continue;
                         var otherGroups = t.ScheduleSlot.GroupSubject.Groups;
                         if (otherGroups == null) continue;
-                        var matches = false;
-                        foreach (var og in otherGroups)
+                        var matches = alwaysMatches;
+                        if (!matches)
                         {
-                            if (isCluster ? og.Id == group.Id : ConflictTopologyAnalyzer.GroupsConflict(group, og))
+                            foreach (var og in otherGroups)
                             {
-                                matches = true;
-                                break;
+                                if (ConflictTopologyAnalyzer.GroupsConflict(group, og))
+                                {
+                                    matches = true;
+                                    break;
+                                }
                             }
                         }
                         if (!matches) continue;
-                        var ft = LocalConflictQueries.FirstTrackerOfSeries(ind, t);
+                        var ft = LocalConflictQueries.FirstTrackerOfSeries(ind, t, queryCache);
                         var key = (ft.ScheduleSlot.GroupSubject.Id, ft.SeriesId);
                         if (seen.Add(key))
                             peers.Add(ft);
@@ -125,9 +199,6 @@ internal static class LocalMoveFeatures
     {
         ind.EnsureConflictIndexes();
 
-        var uGs = targetU.ScheduleSlot.GroupSubject;
-        var uKey = (uGs.Id, targetU.SeriesId);
-        var uTeacherId = uGs.Teacher?.Id ?? 0;
         var uDate0 = targetU.ScheduleSlot.Date.Date;
         var uPair = targetU.ScheduleSlot.PairNumber;
 
@@ -152,29 +223,73 @@ internal static class LocalMoveFeatures
             }
         }
 
+        return ExtractSubgraphCore(ind, targetU, nodes, blockerKeys, blockerAltDoms, tierCache: null, queryCache: null);
+    }
+
+    private static float[][] ExtractSubgraphCore(
+        Individual ind,
+        SlotTracker targetU,
+        IReadOnlyList<SlotTracker> nodes,
+        HashSet<(long GsId, int? SeriesId)> blockerKeys,
+        Dictionary<(long GsId, int? SeriesId), List<DomainValue>> blockerAltDoms,
+        Dictionary<(long GsId, int? SeriesId), (int D0, int D1, int D2)>? tierCache,
+        LocalQueryCache? queryCache)
+    {
+        var uGs = targetU.ScheduleSlot.GroupSubject;
+        var uKey = (uGs.Id, targetU.SeriesId);
+        var uTeacherId = uGs.Teacher?.Id ?? 0;
+        var uDate0 = targetU.ScheduleSlot.Date.Date;
+        var uLen = LocalConflictQueries.SeriesLength(ind, targetU, queryCache);
+        var uStep = Math.Max(1, targetU.WeekShift) * 7;
+
         var twoCycleKeys = new HashSet<(long GsId, int? SeriesId)>();
         foreach (var v in nodes)
         {
-            var vKey = (v.ScheduleSlot.GroupSubject.Id, v.SeriesId);
+            var vGs = v.ScheduleSlot.GroupSubject;
+            var vKey = (vGs.Id, v.SeriesId);
             if (!blockerAltDoms.TryGetValue(vKey, out var uDomsForV))
                 continue;
+
+            var (canConflict, sharedCluster) = vKey == uKey
+                ? (false, false)
+                : LocalConflictQueries.ResolvePairConflictRelation(uGs, vGs);
+            var vLen = LocalConflictQueries.SeriesLength(ind, v, queryCache);
+            var vStep = Math.Max(1, v.WeekShift) * 7;
+
             var isCycle = false;
             foreach (var db in v.AvailableDomains)
             {
-                if (v.IsAssigned && db.Date.Date == v.ScheduleSlot.Date.Date && db.PairNumber == v.ScheduleSlot.PairNumber)
+                var dbDate = db.Date.Date;
+                var dbPair = db.PairNumber;
+                if (v.IsAssigned && dbDate == v.ScheduleSlot.Date.Date && dbPair == v.ScheduleSlot.PairNumber)
                     continue;
-                if (!LocalConflictQueries.HasZeroBlockers(ind, v, db, ignoreSeries: uKey))
-                    continue;
-                // Must also not collide with at least one domain where v blocked u
-                foreach (var du in uDomsForV)
+
+                var hasNonConflictingDu = false;
+                if (!canConflict)
                 {
-                    if (!LocalConflictQueries.PlacementsConflict(ind, targetU, du, v, db))
+                    hasNonConflictingDu = uDomsForV.Count > 0;
+                }
+                else
+                {
+                    for (var ui = 0; ui < uDomsForV.Count; ui++)
                     {
-                        isCycle = true;
-                        break;
+                        var du = uDomsForV[ui];
+                        if ((!sharedCluster && du.PairNumber != dbPair) ||
+                            !LocalConflictQueries.SeriesDatesOverlap(du.Date.Date, uLen, uStep, dbDate, vLen, vStep))
+                        {
+                            hasNonConflictingDu = true;
+                            break;
+                        }
                     }
                 }
-                if (isCycle) break;
+                if (!hasNonConflictingDu)
+                    continue;
+
+                if (LocalConflictQueries.HasZeroBlockers(ind, v, db, ignoreSeries: uKey, cache: queryCache))
+                {
+                    isCycle = true;
+                    break;
+                }
             }
             if (isCycle)
                 twoCycleKeys.Add(vKey);
@@ -192,25 +307,25 @@ internal static class LocalMoveFeatures
 
             var sameTeacherDay = !isTarget && targetU.IsAssigned && v.IsAssigned &&
                                  uTeacherId != 0 && uTeacherId == vTeacherId &&
-                                 SeriesAppearsOnDate(ind, v, uDate0);
+                                 SeriesAppearsOnDate(ind, v, uDate0, queryCache);
 
             var sameGroupDay = !isTarget && targetU.IsAssigned && v.IsAssigned &&
                                SharesGroup(uGs.Groups, vGs.Groups) &&
-                               SeriesAppearsOnDate(ind, v, uDate0);
+                               SeriesAppearsOnDate(ind, v, uDate0, queryCache);
 
-            var seriesLen = LocalConflictQueries.SeriesLength(ind, v);
-            var (d0, d1, d2) = CountDomainTiers(ind, v);
+            var seriesLen = LocalConflictQueries.SeriesLength(ind, v, queryCache);
+            var (d0, d1, d2) = GetOrCountDomainTiers(ind, v, tierCache, queryCache);
 
             var (tLoad, tGap) = v.IsAssigned && vTeacherId != 0
-                ? TeacherDayLoadAndGap(ind, vTeacherId, vDate0, ignoreSeries: null)
+                ? TeacherDayLoadAndGap(ind, vTeacherId, vDate0, ignoreSeries: null, queryCache)
                 : (0, false);
 
             var (gLoad, gGap) = v.IsAssigned
-                ? MaxGroupDayLoadAndGap(ind, vGs.Groups, vDate0, ignoreSeries: null)
+                ? MaxGroupDayLoadAndGap(ind, vGs.Groups, vDate0, ignoreSeries: null, queryCache)
                 : (0, false);
 
             var cellSummary = v.IsAssigned
-                ? ind.GetSeriesDateCellSummary(vGs.Id, vDate0)
+                ? ind.GetSeriesSlotHeatSummary(vGs.Id, vDate0, v.ScheduleSlot.PairNumber)
                 : default;
 
             result[idx] = new[]
@@ -248,93 +363,236 @@ internal static class LocalMoveFeatures
         IReadOnlyList<SlotTracker> blockers)
     {
         ind.EnsureConflictIndexes();
+        return ExtractActionCore(ind, targetU, targetDom, blockers, knownTwoHop: null, cache: null);
+    }
 
-        var uGs = targetU.ScheduleSlot.GroupSubject;
-        var uKey = (uGs.Id, targetU.SeriesId);
-        var srcDate = targetU.ScheduleSlot.Date.Date;
+    private sealed class ActionBatchCache
+    {
+        public readonly GroupSubjectDTO UGs;
+        public readonly (long GsId, int? SeriesId) UKey;
+        public readonly DateTime SrcDate;
+        public readonly int SrcPair;
+        public readonly long UTeacherId;
+        public readonly int SrcMaxGroupLoad;
+        public readonly int USeriesLen;
+        public readonly int StepDays;
+        public readonly int UGroupCount;
+        public readonly LocalQueryCache? QueryCache;
+        public readonly Dictionary<(long GsId, int? SeriesId), (int D0, int D1, int D2)> TierCache;
+        public readonly Dictionary<(long GsId, DateTime Date, int Pair), (double TeacherSigned, double TeacherNeg, double GroupSigned, double GroupNeg, double OtherSigned, double OtherNeg)> BlockerCellCache = new();
+        public readonly Dictionary<(DateTime DestDate, bool SameDay), (int DestTLoad, int DestGLoad, (double TeacherSigned, double TeacherNeg, double GroupSigned, double GroupNeg, double OtherSigned, double OtherNeg) DestCell, float Ge3Frac)> DestDayCache = new();
+        public bool HasSrcEmpty;
+        public bool SrcTeacherEmpty;
+        public bool SrcGroupEmpty;
+
+        public ActionBatchCache(
+            Individual ind,
+            SlotTracker targetU,
+            Dictionary<(long GsId, int? SeriesId), (int D0, int D1, int D2)> tierCache,
+            LocalQueryCache? queryCache)
+        {
+            UGs = targetU.ScheduleSlot.GroupSubject;
+            UKey = (UGs.Id, targetU.SeriesId);
+            SrcDate = targetU.ScheduleSlot.Date.Date;
+            SrcPair = targetU.ScheduleSlot.PairNumber;
+            UTeacherId = UGs.Teacher?.Id ?? 0;
+            TierCache = tierCache;
+            QueryCache = queryCache;
+
+            SrcMaxGroupLoad = targetU.IsAssigned
+                ? MaxGroupDayLoadAndGap(ind, UGs.Groups, SrcDate, ignoreSeries: null, queryCache).Load
+                : 0;
+            USeriesLen = Math.Max(1, LocalConflictQueries.SeriesLength(ind, targetU, queryCache));
+            StepDays = Math.Max(1, targetU.WeekShift) * 7;
+
+            var uGroupCount = 0;
+            if (UGs.Groups != null)
+            {
+                foreach (var g in UGs.Groups)
+                {
+                    if (!ConflictTopologyAnalyzer.IsSyntheticOwnGroup(g) &&
+                        !ConflictTopologyAnalyzer.IsItcHardClusterGroup(g))
+                        uGroupCount++;
+                }
+            }
+            UGroupCount = uGroupCount;
+        }
+
+        public (bool TeacherEmpty, bool GroupEmpty) GetSrcEmpty(Individual ind, SlotTracker targetU)
+        {
+            if (HasSrcEmpty)
+                return (SrcTeacherEmpty, SrcGroupEmpty);
+
+            if (targetU.IsAssigned && UTeacherId != 0)
+            {
+                var (srcTLoad, _) = TeacherDayLoadAndGap(ind, UTeacherId, SrcDate, ignoreSeries: null, QueryCache);
+                SrcTeacherEmpty = srcTLoad == 1;
+            }
+            if (targetU.IsAssigned && UGs.Groups != null)
+            {
+                foreach (var g in UGs.Groups)
+                {
+                    if (ConflictTopologyAnalyzer.IsSyntheticOwnGroup(g) ||
+                        ConflictTopologyAnalyzer.IsItcHardClusterGroup(g))
+                        continue;
+                    var (gLoad, _) = GroupDayLoadAndGap(ind, g.Id, SrcDate, ignoreSeries: null, QueryCache);
+                    if (gLoad == 1)
+                    {
+                        SrcGroupEmpty = true;
+                        break;
+                    }
+                }
+            }
+            HasSrcEmpty = true;
+            return (SrcTeacherEmpty, SrcGroupEmpty);
+        }
+    }
+
+    private static float[] ExtractActionCore(
+        Individual ind,
+        SlotTracker targetU,
+        DomainValue targetDom,
+        IReadOnlyList<SlotTracker> blockers,
+        bool? knownTwoHop,
+        ActionBatchCache? cache)
+    {
+        var qCache = cache?.QueryCache;
+        var uGs = cache?.UGs ?? targetU.ScheduleSlot.GroupSubject;
+        var uKey = cache?.UKey ?? (uGs.Id, targetU.SeriesId);
+        var srcDate = cache?.SrcDate ?? targetU.ScheduleSlot.Date.Date;
         var destDate = targetDom.Date.Date;
         var sameDay = targetU.IsAssigned && destDate == srcDate;
-        var uTeacherId = uGs.Teacher?.Id ?? 0;
+        var uTeacherId = cache?.UTeacherId ?? (uGs.Teacher?.Id ?? 0);
 
         var hasTwoHop = blockers.Count == 1 &&
-                        LocalConflictQueries.HasTwoHopEscape(ind, targetU, targetDom, blockers[0]);
+                        (knownTwoHop ?? LocalConflictQueries.HasTwoHopEscape(ind, targetU, targetDom, blockers[0], qCache));
 
         float blocker0D0Norm = 0f;
         float blocker0NegHeat = 0f;
         if (blockers.Count >= 1)
         {
             var b0 = blockers[0];
-            var (bd0, _, _) = CountDomainTiers(ind, b0);
+            var (bd0, _, _) = GetOrCountDomainTiers(ind, b0, cache?.TierCache, qCache);
             blocker0D0Norm = ClampF(Math.Min(bd0, 20) / 20f, 0f, 1f);
             if (b0.IsAssigned)
             {
-                var bs = ind.GetSeriesDateCellSummary(b0.ScheduleSlot.GroupSubject.Id, b0.ScheduleSlot.Date.Date);
+                var b0GsId = b0.ScheduleSlot.GroupSubject.Id;
+                var b0Date = b0.ScheduleSlot.Date.Date;
+                var b0Pair = b0.ScheduleSlot.PairNumber;
+                (double TeacherSigned, double TeacherNeg, double GroupSigned, double GroupNeg, double OtherSigned, double OtherNeg) bs;
+                if (cache != null)
+                {
+                    if (!cache.BlockerCellCache.TryGetValue((b0GsId, b0Date, b0Pair), out bs))
+                    {
+                        bs = ind.GetSeriesSlotHeatSummary(b0GsId, b0Date, b0Pair);
+                        cache.BlockerCellCache[(b0GsId, b0Date, b0Pair)] = bs;
+                    }
+                }
+                else
+                {
+                    bs = ind.GetSeriesSlotHeatSummary(b0GsId, b0Date, b0Pair);
+                }
                 blocker0NegHeat = ClampF((float)((bs.TeacherNeg + bs.GroupNeg) / 1000.0), 0f, 10f);
             }
         }
 
-        var (destTLoad, _) = uTeacherId != 0
-            ? TeacherDayLoadAndGap(ind, uTeacherId, destDate, sameDay ? uKey : null)
-            : (0, false);
-        var (destGLoad, _) = MaxGroupDayLoadAndGap(ind, uGs.Groups, destDate, sameDay ? uKey : null);
+        int destTLoad;
+        int destGLoad;
+        (double TeacherSigned, double TeacherNeg, double GroupSigned, double GroupNeg, double OtherSigned, double OtherNeg) destCell;
+        float destGroupGe3Frac;
+        var uSeriesLen = cache?.USeriesLen ?? Math.Max(1, LocalConflictQueries.SeriesLength(ind, targetU, qCache));
+        var stepDays = cache?.StepDays ?? (Math.Max(1, targetU.WeekShift) * 7);
 
-        var srcTeacherEmpty = false;
-        if (!sameDay && targetU.IsAssigned && uTeacherId != 0)
+        if (cache != null && cache.DestDayCache.TryGetValue((destDate, sameDay), out var dayStats))
         {
-            var (srcTLoad, _) = TeacherDayLoadAndGap(ind, uTeacherId, srcDate, ignoreSeries: null);
-            srcTeacherEmpty = srcTLoad == 1;
+            destTLoad = dayStats.DestTLoad;
+            destGLoad = dayStats.DestGLoad;
+            destCell = ind.HasCheapEngine
+                ? dayStats.DestCell
+                : ind.GetSeriesSlotHeatSummary(uGs.Id, destDate, targetDom.PairNumber);
+            destGroupGe3Frac = dayStats.Ge3Frac;
+        }
+        else
+        {
+            destTLoad = uTeacherId != 0
+                ? TeacherDayLoadAndGap(ind, uTeacherId, destDate, sameDay ? uKey : null, qCache).Load
+                : 0;
+            destGLoad = MaxGroupDayLoadAndGap(ind, uGs.Groups, destDate, sameDay ? uKey : null, qCache).Load;
+            destCell = ind.GetSeriesSlotHeatSummary(uGs.Id, destDate, targetDom.PairNumber);
+
+            var ge3Weeks = 0;
+            var ge3Ignore = sameDay ? uKey : ((long GsId, int? SeriesId)?)null;
+            for (var k = 0; k < uSeriesLen; k++)
+            {
+                var d = destDate.AddDays(k * stepDays);
+                if (MaxGroupDayLoadAndGap(ind, uGs.Groups, d, ge3Ignore, qCache).Load >= 3)
+                    ge3Weeks++;
+            }
+            destGroupGe3Frac = ClampF(ge3Weeks / (float)uSeriesLen, 0f, 1f);
+
+            if (cache != null)
+                cache.DestDayCache[(destDate, sameDay)] = (destTLoad, destGLoad, destCell, destGroupGe3Frac);
         }
 
+        var srcTeacherEmpty = false;
         var srcGroupEmpty = false;
-        if (!sameDay && targetU.IsAssigned && uGs.Groups != null)
+        if (!sameDay && targetU.IsAssigned)
         {
-            foreach (var g in uGs.Groups)
+            if (cache != null)
             {
-                if (ConflictTopologyAnalyzer.IsSyntheticOwnGroup(g) ||
-                    ConflictTopologyAnalyzer.IsItcHardClusterGroup(g))
-                    continue;
-                var (gLoad, _) = GroupDayLoadAndGap(ind, g.Id, srcDate, ignoreSeries: null);
-                if (gLoad == 1)
+                (srcTeacherEmpty, srcGroupEmpty) = cache.GetSrcEmpty(ind, targetU);
+            }
+            else
+            {
+                if (uTeacherId != 0)
                 {
-                    srcGroupEmpty = true;
-                    break;
+                    var (srcTLoad, _) = TeacherDayLoadAndGap(ind, uTeacherId, srcDate, ignoreSeries: null, qCache);
+                    srcTeacherEmpty = srcTLoad == 1;
+                }
+                if (uGs.Groups != null)
+                {
+                    foreach (var g in uGs.Groups)
+                    {
+                        if (ConflictTopologyAnalyzer.IsSyntheticOwnGroup(g) ||
+                            ConflictTopologyAnalyzer.IsItcHardClusterGroup(g))
+                            continue;
+                        var (gLoad, _) = GroupDayLoadAndGap(ind, g.Id, srcDate, ignoreSeries: null, qCache);
+                        if (gLoad == 1)
+                        {
+                            srcGroupEmpty = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
 
         var teacherPlugsGap = uTeacherId != 0 &&
-                              TeacherPlugsGap(ind, uTeacherId, destDate, targetDom.PairNumber, sameDay ? uKey : null);
-        var groupPlugsGap = GroupPlugsGap(ind, uGs.Groups, destDate, targetDom.PairNumber, sameDay ? uKey : null);
+                              TeacherPlugsGap(ind, uTeacherId, destDate, targetDom.PairNumber, sameDay ? uKey : null, qCache);
+        var groupPlugsGap = GroupPlugsGap(ind, uGs.Groups, destDate, targetDom.PairNumber, sameDay ? uKey : null, qCache);
 
-        var destCell = ind.GetSeriesDateCellSummary(uGs.Id, destDate);
-
-        var srcMaxGroupLoad = targetU.IsAssigned
-            ? MaxGroupDayLoadAndGap(ind, uGs.Groups, srcDate, ignoreSeries: null).Load
-            : 0;
-
-        var uSeriesLen = Math.Max(1, LocalConflictQueries.SeriesLength(ind, targetU));
-        var stepDays = Math.Max(1, targetU.WeekShift) * 7;
-        var ge3Weeks = 0;
-        var ge3Ignore = sameDay ? uKey : ((long GsId, int? SeriesId)?)null;
-        for (var k = 0; k < uSeriesLen; k++)
-        {
-            var d = destDate.AddDays(k * stepDays);
-            if (MaxGroupDayLoadAndGap(ind, uGs.Groups, d, ge3Ignore).Load >= 3)
-                ge3Weeks++;
-        }
-        var destGroupGe3Frac = ClampF(ge3Weeks / (float)uSeriesLen, 0f, 1f);
+        var srcMaxGroupLoad = cache?.SrcMaxGroupLoad ??
+                              (targetU.IsAssigned ? MaxGroupDayLoadAndGap(ind, uGs.Groups, srcDate, ignoreSeries: null, qCache).Load : 0);
 
         var blocker0SharesGroup = blockers.Count >= 1 &&
                                   SharesGroup(uGs.Groups, blockers[0].ScheduleSlot.GroupSubject.Groups);
 
-        var uGroupCount = 0;
-        if (uGs.Groups != null)
+        int uGroupCount;
+        if (cache != null)
         {
-            foreach (var g in uGs.Groups)
+            uGroupCount = cache.UGroupCount;
+        }
+        else
+        {
+            uGroupCount = 0;
+            if (uGs.Groups != null)
             {
-                if (!ConflictTopologyAnalyzer.IsSyntheticOwnGroup(g) &&
-                    !ConflictTopologyAnalyzer.IsItcHardClusterGroup(g))
-                    uGroupCount++;
+                foreach (var g in uGs.Groups)
+                {
+                    if (!ConflictTopologyAnalyzer.IsSyntheticOwnGroup(g) &&
+                        !ConflictTopologyAnalyzer.IsItcHardClusterGroup(g))
+                        uGroupCount++;
+                }
             }
         }
 
@@ -342,7 +600,7 @@ internal static class LocalMoveFeatures
         {
             DayOfWeekNorm(destDate),
             ClampF(targetDom.PairNumber / 8f, 0f, 2f),
-            ClampF((targetDom.PairNumber - targetU.ScheduleSlot.PairNumber) / 8f, -2f, 2f),
+            ClampF((targetDom.PairNumber - (cache?.SrcPair ?? targetU.ScheduleSlot.PairNumber)) / 8f, -2f, 2f),
             sameDay ? 1f : 0f,
             ClampF(Math.Min(blockers.Count, 8) / 8f, 0f, 1f),
             blockers.Count == 0 ? 1f : 0f,
@@ -365,6 +623,23 @@ internal static class LocalMoveFeatures
         };
     }
 
+    private static (int D0, int D1, int D2) GetOrCountDomainTiers(
+        Individual ind,
+        SlotTracker v,
+        Dictionary<(long GsId, int? SeriesId), (int D0, int D1, int D2)>? tierCache,
+        LocalQueryCache? queryCache)
+    {
+        if (tierCache == null)
+            return CountDomainTiers(ind, v, queryCache);
+        var key = (v.ScheduleSlot.GroupSubject.Id, v.SeriesId);
+        if (!tierCache.TryGetValue(key, out var val))
+        {
+            val = CountDomainTiers(ind, v, queryCache);
+            tierCache[key] = val;
+        }
+        return val;
+    }
+
     internal static float[] ExtractContext(
         long elapsedMs,
         long timeoutMs,
@@ -380,7 +655,10 @@ internal static class LocalMoveFeatures
         };
     }
 
-    private static (int D0, int D1, int D2) CountDomainTiers(Individual ind, SlotTracker v)
+    private static (int D0, int D1, int D2) CountDomainTiers(
+        Individual ind,
+        SlotTracker v,
+        LocalQueryCache? queryCache = null)
     {
         int d0 = 0, d1 = 0, d2 = 0;
         var curDate = v.ScheduleSlot.Date.Date;
@@ -392,7 +670,7 @@ internal static class LocalMoveFeatures
         {
             if (v.IsAssigned && dom.Date.Date == curDate && dom.PairNumber == curPair)
                 continue;
-            LocalConflictQueries.FindBlockersForDomain(ind, v, dom, 2, buf);
+            LocalConflictQueries.FindBlockersForDomain(ind, v, dom, 2, buf, cache: queryCache);
             if (buf.Count == 0) d0++;
             else if (buf.Count == 1) d1++;
             else d2++;
@@ -403,17 +681,19 @@ internal static class LocalMoveFeatures
         return (d0, d1, d2);
     }
 
-    private static bool SeriesAppearsOnDate(Individual ind, SlotTracker first, DateTime date)
+    private static bool SeriesAppearsOnDate(
+        Individual ind,
+        SlotTracker first,
+        DateTime date,
+        LocalQueryCache? queryCache = null)
     {
-        var len = LocalConflictQueries.SeriesLength(ind, first);
+        var len = LocalConflictQueries.SeriesLength(ind, first, queryCache);
+        if (len <= 0)
+            return false;
         var stepDays = Math.Max(1, first.WeekShift) * 7;
         var d0 = first.ScheduleSlot.Date.Date;
-        for (var k = 0; k < len; k++)
-        {
-            if (d0.AddDays(k * stepDays) == date)
-                return true;
-        }
-        return false;
+        var diff = (date.Date - d0).Days;
+        return diff >= 0 && diff % stepDays == 0 && diff / stepDays < len;
     }
 
     private static bool SharesGroup(List<StudentLessonGroupDTO>? a, List<StudentLessonGroupDTO>? b)
@@ -437,19 +717,31 @@ internal static class LocalMoveFeatures
         Individual ind,
         long teacherId,
         DateTime date,
-        (long GsId, int? SeriesId)? ignoreSeries)
+        (long GsId, int? SeriesId)? ignoreSeries,
+        LocalQueryCache? queryCache = null)
     {
-        if (!ind.assignedSlotsByTeacherDate.TryGetValue(teacherId, out var tDates) ||
-            !tDates.TryGetValue(date, out var set))
-            return (0, false);
-        return ComputeLoadAndGap(set, ignoreSeries);
+        if (ignoreSeries == null && queryCache != null &&
+            queryCache.TeacherLoadGap.TryGetValue((teacherId, date), out var cached))
+        {
+            return cached;
+        }
+
+        var byTeacher = queryCache?.ByTeacher ?? ind.assignedSlotsByTeacherDate;
+        var res = (!byTeacher.TryGetValue(teacherId, out var tDates) || !tDates.TryGetValue(date, out var set))
+            ? (0, false)
+            : ComputeLoadAndGap(set, ignoreSeries);
+
+        if (ignoreSeries == null && queryCache != null)
+            queryCache.TeacherLoadGap[(teacherId, date)] = res;
+        return res;
     }
 
     private static (int Load, bool HasGap) MaxGroupDayLoadAndGap(
         Individual ind,
         List<StudentLessonGroupDTO>? groups,
         DateTime date,
-        (long GsId, int? SeriesId)? ignoreSeries)
+        (long GsId, int? SeriesId)? ignoreSeries,
+        LocalQueryCache? queryCache = null)
     {
         if (groups == null) return (0, false);
         var maxLoad = 0;
@@ -459,7 +751,7 @@ internal static class LocalMoveFeatures
             if (ConflictTopologyAnalyzer.IsSyntheticOwnGroup(g) ||
                 ConflictTopologyAnalyzer.IsItcHardClusterGroup(g))
                 continue;
-            var (load, gap) = GroupDayLoadAndGap(ind, g.Id, date, ignoreSeries);
+            var (load, gap) = GroupDayLoadAndGap(ind, g.Id, date, ignoreSeries, queryCache);
             if (load > maxLoad) maxLoad = load;
             if (gap) anyGap = true;
         }
@@ -470,12 +762,23 @@ internal static class LocalMoveFeatures
         Individual ind,
         long groupId,
         DateTime date,
-        (long GsId, int? SeriesId)? ignoreSeries)
+        (long GsId, int? SeriesId)? ignoreSeries,
+        LocalQueryCache? queryCache = null)
     {
-        if (!ind.assignedSlotsByGroupDate.TryGetValue(groupId, out var gDates) ||
-            !gDates.TryGetValue(date, out var set))
-            return (0, false);
-        return ComputeLoadAndGap(set, ignoreSeries);
+        if (ignoreSeries == null && queryCache != null &&
+            queryCache.GroupLoadGap.TryGetValue((groupId, date), out var cached))
+        {
+            return cached;
+        }
+
+        var byGroup = queryCache?.ByGroup ?? ind.assignedSlotsByGroupDate;
+        var res = (!byGroup.TryGetValue(groupId, out var gDates) || !gDates.TryGetValue(date, out var set))
+            ? (0, false)
+            : ComputeLoadAndGap(set, ignoreSeries);
+
+        if (ignoreSeries == null && queryCache != null)
+            queryCache.GroupLoadGap[(groupId, date)] = res;
+        return res;
     }
 
     private static (int Load, bool HasGap) ComputeLoadAndGap(
@@ -522,9 +825,11 @@ internal static class LocalMoveFeatures
         long teacherId,
         DateTime date,
         int destPair,
-        (long GsId, int? SeriesId)? ignoreSeries)
+        (long GsId, int? SeriesId)? ignoreSeries,
+        LocalQueryCache? queryCache = null)
     {
-        if (!ind.assignedSlotsByTeacherDate.TryGetValue(teacherId, out var tDates) ||
+        var byTeacher = queryCache?.ByTeacher ?? ind.assignedSlotsByTeacherDate;
+        if (!byTeacher.TryGetValue(teacherId, out var tDates) ||
             !tDates.TryGetValue(date, out var set))
             return false;
         return SetPlugsGap(set, destPair, ignoreSeries);
@@ -535,15 +840,17 @@ internal static class LocalMoveFeatures
         List<StudentLessonGroupDTO>? groups,
         DateTime date,
         int destPair,
-        (long GsId, int? SeriesId)? ignoreSeries)
+        (long GsId, int? SeriesId)? ignoreSeries,
+        LocalQueryCache? queryCache = null)
     {
         if (groups == null) return false;
+        var byGroup = queryCache?.ByGroup ?? ind.assignedSlotsByGroupDate;
         foreach (var g in groups)
         {
             if (ConflictTopologyAnalyzer.IsSyntheticOwnGroup(g) ||
                 ConflictTopologyAnalyzer.IsItcHardClusterGroup(g))
                 continue;
-            if (!ind.assignedSlotsByGroupDate.TryGetValue(g.Id, out var gDates) ||
+            if (!byGroup.TryGetValue(g.Id, out var gDates) ||
                 !gDates.TryGetValue(date, out var set))
                 continue;
             if (SetPlugsGap(set, destPair, ignoreSeries))

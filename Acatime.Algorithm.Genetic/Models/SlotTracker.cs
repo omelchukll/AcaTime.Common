@@ -10,6 +10,10 @@ namespace AcaTime.Algorithm.Genetic.Models
         /// </summary>
         internal CheapEvaluationEngine? CheapEngine;
 
+        /// <summary>Нативний інкрементальний ITC-2019 оцінювач цього індивідуума і індекс класу.</summary>
+        internal ItcIncrementalEvaluator? ItcEvaluator;
+        internal int ItcClassIdx = -1;
+
         /// <summary>Ознака незберігеної зміни позиції для дешевої оцінки.</summary>
         internal bool CheapDirty;
         internal DateTime CheapPrevDate;
@@ -118,6 +122,8 @@ namespace AcaTime.Algorithm.Genetic.Models
                 CheapPrevPair = prevPair;
                 CheapEngine.NoteDirty(this);
             }
+            if (ItcEvaluator != null && ItcClassIdx >= 0 && (prevDate != date || prevPair != pair))
+                ItcEvaluator.NoteDirty(ItcClassIdx);
             ScheduleSlot.Date = date;
             ScheduleSlot.PairNumber = pair;
             // FLAT-дзеркало: живий переїзд призначеного слота (unassigned —

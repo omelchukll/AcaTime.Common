@@ -103,6 +103,106 @@ namespace AcaTime.Algorithm.Genetic.Models
         /// <summary>Чи зондувати відкладений 2-кроковий виграш delta_2 (типово true).</summary>
         public bool MoveLogComputeDelta2 { get; set; }
 
+        // ── Stage 4 live Path 1 Move-Jev-JEPA domain ranking (opt-in) ─────
+
+        /// <summary>Увімкнути amortized Jev-JEPA вибір кандидат-доменів у TryEvictChainMove (типово false).</summary>
+        public bool MoveJevJepaEnabled { get; set; }
+
+        /// <summary>Шлях до експортованого JSON-файлу Stage 3b Move-Jev-JEPA моделі.</summary>
+        public string? MoveJevJepaModelFile { get; set; }
+
+        /// <summary>Максимум кандидатів перед латентним скорингом (2..32, типово 12).</summary>
+        public int MoveJevJepaMaxCandidates { get; set; }
+
+        /// <summary>Кількість top-K кандидатів для exact verification (1..8, типово 3).</summary>
+        public int MoveJevJepaTopK { get; set; }
+
+        /// <summary>Використовувати 2-кроковий скоринг score_d12 замість 1-крокового score_d1 (типово false).</summary>
+        public bool MoveJevJepaUseDelta12 { get; set; }
+
+        // ── Stage 5 / Milestone 1 Move-Jev-JEPA v3 Meta-Solver (opt-in) ───
+
+        /// <summary>Використовувати єдиний клон у TryRoomAwareEvictChainMove для чесного порівняння (типово false).</summary>
+        public bool EvictChainSingleClone { get; set; }
+
+        /// <summary>Увімкнути Module A: крос-серійне cost-aware портфоліо Jev-JEPA у OP:12 (типово false).</summary>
+        public bool MoveJevJepaPortfolioEnabled { get; set; }
+
+        /// <summary>Кількість кандидат-серій для спільного латентного скринінгу у Module A (2..24, типово 8).</summary>
+        public int MoveJevJepaPortfolioSeries { get; set; }
+
+        /// <summary>Кількість глобальних top-K пар для точної верифікації у Module A (1..12, типово 3).</summary>
+        public int MoveJevJepaGlobalTopK { get; set; }
+
+        /// <summary>Коефіцієнт штрафу за очікувану вартість відкатів λ_cost (0..5, типово 0.35).</summary>
+        public double MoveJevJepaCostPenalty { get; set; }
+
+        /// <summary>Поріг dead-end пропуску точної верифікації τ_skip (типово -1e9 = вимкнено).</summary>
+        public double MoveJevJepaSkipThreshold { get; set; }
+
+        /// <summary>Адаптивно масштабувати globalTopK у Module A за відношенням вартості сурогату до точної перевірки (типово false).</summary>
+        public bool MoveJevJepaAdaptiveTopK { get; set; }
+
+        /// <summary>Максимальний budget точних перевірок у адаптивному режимі globalTopK (1..16, типово 10).</summary>
+        public int MoveJevJepaMaxGlobalTopK { get; set; }
+
+        /// <summary>Увімкнути Module D: онлайн-адаптер RLS/LinUCB поверх латентів JEPA (типово false).</summary>
+        public bool MoveJevJepaOnlineAdapterEnabled { get; set; }
+
+        /// <summary>Фактор забування γ для RLS в онлайн-адаптері (0.90..1.0, типово 0.995).</summary>
+        public double MoveJevJepaTtaForgetting { get; set; }
+
+        /// <summary>Коефіцієнт LinUCB-дослідження β_0 при стагнації (0.0..2.0, типово 0.25).</summary>
+        public double MoveJevJepaTtaUcbBeta { get; set; }
+
+        /// <summary>Початкова L2-регуляризація λ_reg онлайн-адаптера (0.1..1000.0, типово 10.0).</summary>
+        public double MoveJevJepaTtaReg { get; set; }
+
+        /// <summary>Увімкнути Module B: 2-крокове немонотонне тунелювання при плато (типово false).</summary>
+        public bool MoveJevJepaTunnelEnabled { get; set; }
+
+        /// <summary>Мінімальна стагнація перед запуском 2-крокового тунелювання (0..1000, типово 8).</summary>
+        public int MoveJevJepaTunnelMinStagnation { get; set; }
+
+        /// <summary>Максимум точних перевірок 2-го кроку під час тунелювання (1..8, типово 3).</summary>
+        public int MoveJevJepaTunnelMaxFollowUps { get; set; }
+
+        /// <summary>Мінімальний сумарний прогноз (predD1Norm + predD2Norm) для запуску тунелювання (-5..5, типово 0.05).</summary>
+        public double MoveJevJepaTunnelMinNetPred { get; set; }
+
+        /// <summary>Увімкнути Module C: JEPA-керований стратегічний ILS + LatentTabuMemory (типово false).</summary>
+        public bool MoveJevJepaLatentIlsEnabled { get; set; }
+
+        /// <summary>Кількість кандидат-серій для латентного ILS-збурення (2..24, типово 8).</summary>
+        public int MoveJevJepaLatentIlsCandidates { get; set; }
+
+        /// <summary>Вага латентної дистанції виходу α у ILS kick-score (0..10, типово 1.0).</summary>
+        public double MoveJevJepaLatentIlsEscapeWeight { get; set; }
+
+        /// <summary>Вага прогнозу відновлення β у ILS kick-score (0..10, типово 0.75).</summary>
+        public double MoveJevJepaLatentIlsUnlockWeight { get; set; }
+
+        /// <summary>Штраф η за схожість із недавніми стагнованими басейнами в LatentTabuMemory (0..10, типово 1.5).</summary>
+        public double MoveJevJepaLatentIlsTabuWeight { get; set; }
+
+        /// <summary>Автоматично балансувати між точним Tier-0/1 пошуком і JEPA+TTA за онлайн Discounted-UCB VoI-гейтом (типово false).</summary>
+        public bool MoveJevJepaAutoGate { get; set; }
+
+        /// <summary>Мінімальна глобальна стагнація найкращого результату перед запуском Module C Latent ILS (0..1000, типово 40).</summary>
+        public int MoveJevJepaLatentIlsMinStagnation { get; set; } = 40;
+
+        /// <summary>Використовувати скомпільований UserFunctions.SlotValueEstimations як fallback теплової карти цільових клітин і гарячих точок, коли _cheapEngine недоступний (типово false).</summary>
+        public bool MoveJevJepaSlotValueHeatEnabled { get; set; }
+
+        /// <summary>Увімкнути black-box онлайн-пам'ять активності серій з cooldown для мертвих/затиснутих серій (типово false).</summary>
+        public bool MoveJevJepaSeriesMemoryEnabled { get; set; }
+
+        /// <summary>Увімкнути обхід JEPA-моделі в OP:11 (PopulationEvictChainItc), залишаючи нейро-скринінг лише в Portfolio OP:12 (типово false).</summary>
+        public bool MoveJevJepaSkipOp11 { get; set; }
+
+        /// <summary>Увімкнути строгий таргет для онлайн-адаптера TTA (delta==0 штрафується як марна спроба, кліфи як infeasible; типово false).</summary>
+        public bool MoveJevJepaStrictPosTta { get; set; }
+
         /// <summary>
         /// Кількість ітерацій алгоритму
         /// </summary>
@@ -202,6 +302,21 @@ namespace AcaTime.Algorithm.Genetic.Models
         /// з верифікацією і відкатом на повну оцінку). false = класична повна оцінка.
         /// </summary>
         public bool CheapEvaluation { get; set; }
+
+        /// <summary>
+        /// Шлях до ITC-2019 meta.json для нативної інкрементальної O(Δ) оцінки замість монолітного Roslyn-скрипта (порожній = вимкнено).
+        /// </summary>
+        public string ItcMetaFile { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Чи оптимізувати призначення аудиторій (1-room-per-class, SameRoom, SameAttendees travel) спільно під час інкрементальної оцінки ITC (типово true).
+        /// </summary>
+        public bool ItcJointRoomEnabled { get; set; } = true;
+
+        /// <summary>
+        /// Період запуску макро-оператора OP:14 (ItcMacroLns) при Adapter=itc та ExtraItcOperators >= 6 (кожну N-ту ітерацію, типово 36).
+        /// </summary>
+        public int ItcMacroLnsPeriod { get; set; } = 36;
 
         /// <summary>
         /// FLAT-дзеркало генома: бітсети (teacher/group × day,pair), фаза 1a —
@@ -477,6 +592,68 @@ namespace AcaTime.Algorithm.Genetic.Models
         /// <summary>Максимум вузлів exact-sub DFS на кандидата.</summary>
         public int CandidateExactMaxNodes { get; set; }
 
+        // ── OP:13 Simultaneous Cluster Ruin-and-Repair & Contextual Meta-Controller ──
+
+        /// <summary>Мінімальна кількість серій у кластерному руйнуванні OP:13 (2..12, типово 3).</summary>
+        public int ClusterRuinMinClasses { get; set; }
+
+        /// <summary>Максимальна кількість серій у кластерному руйнуванні OP:13 (ClusterRuinMinClasses..16, типово 7).</summary>
+        public int ClusterRuinMaxClasses { get; set; }
+
+        /// <summary>Кількість незалежних спроб кластерного руйнування за виклик OP:13 (1..12, типово 2).</summary>
+        public int ClusterRuinAttempts { get; set; }
+
+        /// <summary>Максимум кандидат-доменів на серію під час ремонту OP:13 (8..128, типово 32).</summary>
+        public int ClusterRuinCandCap { get; set; }
+
+        /// <summary>Увімкнути онлайн-контекстний контролер портфеля операторів (Discounted Contextual LinUCB, типово false).</summary>
+        public bool MetaControllerEnabled { get; set; }
+
+        /// <summary>Фактор забування γ для ContextualMetaController (0.80..1.0, типово 0.96).</summary>
+        public double MetaControllerGamma { get; set; }
+
+        /// <summary>Коефіцієнт UCB-дослідження β для ContextualMetaController (0.0..3.0, типово 0.35).</summary>
+        public double MetaControllerBeta { get; set; }
+
+        /// <summary>Ступінь нормування на час виконання ms^α в ContextualMetaController (0.0..1.0, типово 0.50).</summary>
+        public double MetaControllerCostAlpha { get; set; }
+
+        /// <summary>Режим немонотонного прийняття для проходження бар'єрів: ""/"none", "lahc", "gd", "gd_lahc" (типово "").</summary>
+        public string BarrierAcceptanceMode { get; set; } = "";
+
+        /// <summary>Довжина історії LAHC у кроках (5..500, типово 50).</summary>
+        public int BarrierHistoryLength { get; set; } = 50;
+
+        /// <summary>Поріг стагнації для активації або reheat бар'єрного пошуку (1..500, типово 20).</summary>
+        public int BarrierStagnationTrigger { get; set; } = 20;
+
+        /// <summary>Максимальна довжина екскурсії нижче bestEstimate перед відкатом до best (10..2000, типово 120).</summary>
+        public int BarrierEscapeHorizon { get; set; } = 120;
+
+        /// <summary>Жорстка межа тимчасового погіршення (0 = адаптивно за EMA |delta|; 0..1000000, типово 0).</summary>
+        public int BarrierMaxDrop { get; set; }
+
+        /// <summary>Множник адаптивної глибини бар'єра поверх EMA |delta| (0.25..20.0, типово 3.0).</summary>
+        public double BarrierDropScale { get; set; } = 3.0;
+
+        /// <summary>Швидкість підйому рівня води Great Deluge до bestEstimate (0.001..0.25, типово 0.02).</summary>
+        public double BarrierGdRiseRate { get; set; } = 0.02;
+
+        /// <summary>Увімкнути Conflict-Based Statistics (CBS) теплову карту блокувальників у стилі UniTime (типово false).</summary>
+        public bool ConflictMemoryEnabled { get; set; }
+
+        /// <summary>Фактор згасання ваг CBS раз на 50 ітерацій (0.80..1.0, типово 0.985).</summary>
+        public double ConflictMemoryDecay { get; set; } = 0.985;
+
+        /// <summary>Увімкнути руку узгодженого руйнування когорти за дисципліною в OP:13 (типово false).</summary>
+        public bool ClusterRuinCohortEnabled { get; set; }
+
+        /// <summary>Максимальний розмір когорти дисципліни у ruin_cohort OP:13 (4..24, типово 16).</summary>
+        public int ClusterRuinCohortMaxClasses { get; set; } = 16;
+
+        /// <summary>Вага латентної навігації JEPA при виборі проміжного бар'єрного ходу (0.0..5.0, типово 0.50).</summary>
+        public double LatentBarrierWeight { get; set; } = 0.50;
+
 
         public AlgorithmParams(Dictionary<string,string> parameters)
         {
@@ -509,6 +686,74 @@ namespace AcaTime.Algorithm.Genetic.Models
                 : 8;
             MoveLogComputeDelta2 = !parameters.ContainsKey("MoveLogComputeDelta2")
                 || bool.Parse(parameters["MoveLogComputeDelta2"]);
+            MoveJevJepaEnabled = parameters.ContainsKey("MoveJevJepaEnabled") && bool.Parse(parameters["MoveJevJepaEnabled"]);
+            MoveJevJepaModelFile = parameters.ContainsKey("MoveJevJepaModelFile") ? parameters["MoveJevJepaModelFile"] : null;
+            MoveJevJepaMaxCandidates = parameters.ContainsKey("MoveJevJepaMaxCandidates")
+                ? Math.Clamp(int.Parse(parameters["MoveJevJepaMaxCandidates"]), 2, 32)
+                : 12;
+            MoveJevJepaTopK = parameters.ContainsKey("MoveJevJepaTopK")
+                ? Math.Clamp(int.Parse(parameters["MoveJevJepaTopK"]), 1, 8)
+                : 3;
+            MoveJevJepaUseDelta12 = parameters.ContainsKey("MoveJevJepaUseDelta12") && bool.Parse(parameters["MoveJevJepaUseDelta12"]);
+            EvictChainSingleClone = parameters.ContainsKey("EvictChainSingleClone") && bool.Parse(parameters["EvictChainSingleClone"]);
+            MoveJevJepaPortfolioEnabled = parameters.ContainsKey("MoveJevJepaPortfolioEnabled") && bool.Parse(parameters["MoveJevJepaPortfolioEnabled"]);
+            MoveJevJepaPortfolioSeries = parameters.ContainsKey("MoveJevJepaPortfolioSeries")
+                ? Math.Clamp(int.Parse(parameters["MoveJevJepaPortfolioSeries"]), 2, 24)
+                : 8;
+            MoveJevJepaGlobalTopK = parameters.ContainsKey("MoveJevJepaGlobalTopK")
+                ? Math.Clamp(int.Parse(parameters["MoveJevJepaGlobalTopK"]), 1, 12)
+                : 3;
+            MoveJevJepaCostPenalty = parameters.ContainsKey("MoveJevJepaCostPenalty")
+                ? Math.Clamp(double.Parse(parameters["MoveJevJepaCostPenalty"], CultureInfo.InvariantCulture), 0.0, 5.0)
+                : 0.35;
+            MoveJevJepaSkipThreshold = parameters.ContainsKey("MoveJevJepaSkipThreshold")
+                ? double.Parse(parameters["MoveJevJepaSkipThreshold"], CultureInfo.InvariantCulture)
+                : -1e9;
+            MoveJevJepaAdaptiveTopK = parameters.ContainsKey("MoveJevJepaAdaptiveTopK") && bool.Parse(parameters["MoveJevJepaAdaptiveTopK"]);
+            MoveJevJepaMaxGlobalTopK = parameters.ContainsKey("MoveJevJepaMaxGlobalTopK")
+                ? Math.Clamp(int.Parse(parameters["MoveJevJepaMaxGlobalTopK"]), 1, 16)
+                : 10;
+            MoveJevJepaOnlineAdapterEnabled = parameters.ContainsKey("MoveJevJepaOnlineAdapterEnabled") && bool.Parse(parameters["MoveJevJepaOnlineAdapterEnabled"]);
+            MoveJevJepaTtaForgetting = parameters.ContainsKey("MoveJevJepaTtaForgetting")
+                ? Math.Clamp(double.Parse(parameters["MoveJevJepaTtaForgetting"], CultureInfo.InvariantCulture), 0.90, 1.0)
+                : 0.995;
+            MoveJevJepaTtaUcbBeta = parameters.ContainsKey("MoveJevJepaTtaUcbBeta")
+                ? Math.Clamp(double.Parse(parameters["MoveJevJepaTtaUcbBeta"], CultureInfo.InvariantCulture), 0.0, 2.0)
+                : 0.25;
+            MoveJevJepaTtaReg = parameters.ContainsKey("MoveJevJepaTtaReg")
+                ? Math.Clamp(double.Parse(parameters["MoveJevJepaTtaReg"], CultureInfo.InvariantCulture), 0.1, 1000.0)
+                : 10.0;
+            MoveJevJepaTunnelEnabled = parameters.ContainsKey("MoveJevJepaTunnelEnabled") && bool.Parse(parameters["MoveJevJepaTunnelEnabled"]);
+            MoveJevJepaTunnelMinStagnation = parameters.ContainsKey("MoveJevJepaTunnelMinStagnation")
+                ? Math.Clamp(int.Parse(parameters["MoveJevJepaTunnelMinStagnation"]), 0, 1000)
+                : 8;
+            MoveJevJepaTunnelMaxFollowUps = parameters.ContainsKey("MoveJevJepaTunnelMaxFollowUps")
+                ? Math.Clamp(int.Parse(parameters["MoveJevJepaTunnelMaxFollowUps"]), 1, 8)
+                : 3;
+            MoveJevJepaTunnelMinNetPred = parameters.ContainsKey("MoveJevJepaTunnelMinNetPred")
+                ? Math.Clamp(double.Parse(parameters["MoveJevJepaTunnelMinNetPred"], CultureInfo.InvariantCulture), -5.0, 5.0)
+                : 0.05;
+            MoveJevJepaLatentIlsEnabled = parameters.ContainsKey("MoveJevJepaLatentIlsEnabled") && bool.Parse(parameters["MoveJevJepaLatentIlsEnabled"]);
+            MoveJevJepaLatentIlsCandidates = parameters.ContainsKey("MoveJevJepaLatentIlsCandidates")
+                ? Math.Clamp(int.Parse(parameters["MoveJevJepaLatentIlsCandidates"]), 2, 24)
+                : 8;
+            MoveJevJepaLatentIlsEscapeWeight = parameters.ContainsKey("MoveJevJepaLatentIlsEscapeWeight")
+                ? Math.Clamp(double.Parse(parameters["MoveJevJepaLatentIlsEscapeWeight"], CultureInfo.InvariantCulture), 0.0, 10.0)
+                : 1.0;
+            MoveJevJepaLatentIlsUnlockWeight = parameters.ContainsKey("MoveJevJepaLatentIlsUnlockWeight")
+                ? Math.Clamp(double.Parse(parameters["MoveJevJepaLatentIlsUnlockWeight"], CultureInfo.InvariantCulture), 0.0, 10.0)
+                : 0.75;
+            MoveJevJepaLatentIlsTabuWeight = parameters.ContainsKey("MoveJevJepaLatentIlsTabuWeight")
+                ? Math.Clamp(double.Parse(parameters["MoveJevJepaLatentIlsTabuWeight"], CultureInfo.InvariantCulture), 0.0, 10.0)
+                : 1.5;
+            MoveJevJepaAutoGate = parameters.ContainsKey("MoveJevJepaAutoGate") && bool.Parse(parameters["MoveJevJepaAutoGate"]);
+            MoveJevJepaLatentIlsMinStagnation = parameters.ContainsKey("MoveJevJepaLatentIlsMinStagnation")
+                ? Math.Clamp(int.Parse(parameters["MoveJevJepaLatentIlsMinStagnation"]), 0, 1000)
+                : 40;
+            MoveJevJepaSlotValueHeatEnabled = parameters.ContainsKey("MoveJevJepaSlotValueHeatEnabled") && bool.Parse(parameters["MoveJevJepaSlotValueHeatEnabled"]);
+            MoveJevJepaSeriesMemoryEnabled = parameters.ContainsKey("MoveJevJepaSeriesMemoryEnabled") && bool.Parse(parameters["MoveJevJepaSeriesMemoryEnabled"]);
+            MoveJevJepaSkipOp11 = parameters.ContainsKey("MoveJevJepaSkipOp11") && bool.Parse(parameters["MoveJevJepaSkipOp11"]);
+            MoveJevJepaStrictPosTta = parameters.ContainsKey("MoveJevJepaStrictPosTta") && bool.Parse(parameters["MoveJevJepaStrictPosTta"]);
 
             GeneticIterations = parameters.ContainsKey("GeneticIterations") ? int.Parse(parameters["GeneticIterations"]) : 100;
             InitialPopulationSize = parameters.ContainsKey("InitialPopulationSize")
@@ -610,6 +855,11 @@ namespace AcaTime.Algorithm.Genetic.Models
                 : 0;
 
             CheapEvaluation = parameters.ContainsKey("CheapEvaluation") ? bool.Parse(parameters["CheapEvaluation"]) : false;
+            ItcMetaFile = parameters.TryGetValue("ItcMetaFile", out var itcMeta) ? itcMeta.Trim() : string.Empty;
+            ItcJointRoomEnabled = !parameters.TryGetValue("ItcJointRoomEnabled", out var itcJr) || bool.Parse(itcJr);
+            ItcMacroLnsPeriod = parameters.TryGetValue("ItcMacroLnsPeriod", out var lnsPer)
+                ? Math.Clamp(int.Parse(lnsPer), 1, 1000)
+                : 36;
             FlatIndex = parameters.ContainsKey("FlatIndex") ? bool.Parse(parameters["FlatIndex"]) : false;
             FlatIndexPrecheck = parameters.ContainsKey("FlatIndexPrecheck") ? bool.Parse(parameters["FlatIndexPrecheck"]) : false;
 
@@ -780,6 +1030,56 @@ namespace AcaTime.Algorithm.Genetic.Models
             RestartThreshold = parameters.ContainsKey("RestartThreshold")
                 ? double.Parse(parameters["RestartThreshold"])
                 : 0;
+
+            ClusterRuinMinClasses = parameters.ContainsKey("ClusterRuinMinClasses")
+                ? Math.Clamp(int.Parse(parameters["ClusterRuinMinClasses"], CultureInfo.InvariantCulture), 2, 12)
+                : 3;
+            ClusterRuinMaxClasses = parameters.ContainsKey("ClusterRuinMaxClasses")
+                ? Math.Clamp(int.Parse(parameters["ClusterRuinMaxClasses"], CultureInfo.InvariantCulture), ClusterRuinMinClasses, 16)
+                : Math.Max(ClusterRuinMinClasses, 7);
+            ClusterRuinAttempts = parameters.ContainsKey("ClusterRuinAttempts")
+                ? Math.Clamp(int.Parse(parameters["ClusterRuinAttempts"], CultureInfo.InvariantCulture), 1, 12)
+                : 2;
+            ClusterRuinCandCap = parameters.ContainsKey("ClusterRuinCandCap")
+                ? Math.Clamp(int.Parse(parameters["ClusterRuinCandCap"], CultureInfo.InvariantCulture), 8, 128)
+                : 32;
+            MetaControllerEnabled = parameters.ContainsKey("MetaControllerEnabled")
+                && bool.Parse(parameters["MetaControllerEnabled"]);
+            MetaControllerGamma = parameters.ContainsKey("MetaControllerGamma")
+                ? Math.Clamp(double.Parse(parameters["MetaControllerGamma"], CultureInfo.InvariantCulture), 0.80, 1.0)
+                : 0.96;
+            MetaControllerBeta = parameters.ContainsKey("MetaControllerBeta")
+                ? Math.Clamp(double.Parse(parameters["MetaControllerBeta"], CultureInfo.InvariantCulture), 0.0, 3.0)
+                : 0.35;
+            MetaControllerCostAlpha = parameters.ContainsKey("MetaControllerCostAlpha")
+                ? Math.Clamp(double.Parse(parameters["MetaControllerCostAlpha"], CultureInfo.InvariantCulture), 0.0, 1.0)
+                : 0.50;
+
+            int ReadClampedInt(string key, int def, int min, int max) =>
+                parameters.TryGetValue(key, out var raw)
+                    ? Math.Clamp(int.Parse(raw, CultureInfo.InvariantCulture), min, max)
+                    : def;
+            double ReadClampedDouble(string key, double def, double min, double max) =>
+                parameters.TryGetValue(key, out var raw)
+                    ? Math.Clamp(double.Parse(raw, CultureInfo.InvariantCulture), min, max)
+                    : def;
+            bool ReadBool(string key) =>
+                parameters.TryGetValue(key, out var raw) && bool.Parse(raw);
+
+            BarrierAcceptanceMode = parameters.TryGetValue("BarrierAcceptanceMode", out var bamRaw)
+                ? bamRaw.Trim().ToLowerInvariant()
+                : "";
+            BarrierHistoryLength = ReadClampedInt("BarrierHistoryLength", 50, 5, 500);
+            BarrierStagnationTrigger = ReadClampedInt("BarrierStagnationTrigger", 20, 1, 500);
+            BarrierEscapeHorizon = ReadClampedInt("BarrierEscapeHorizon", 120, 10, 2000);
+            BarrierMaxDrop = ReadClampedInt("BarrierMaxDrop", 0, 0, 1_000_000);
+            BarrierDropScale = ReadClampedDouble("BarrierDropScale", 3.0, 0.25, 20.0);
+            BarrierGdRiseRate = ReadClampedDouble("BarrierGdRiseRate", 0.02, 0.001, 0.25);
+            ConflictMemoryEnabled = ReadBool("ConflictMemoryEnabled");
+            ConflictMemoryDecay = ReadClampedDouble("ConflictMemoryDecay", 0.985, 0.80, 1.0);
+            ClusterRuinCohortEnabled = ReadBool("ClusterRuinCohortEnabled");
+            ClusterRuinCohortMaxClasses = ReadClampedInt("ClusterRuinCohortMaxClasses", 16, 4, 24);
+            LatentBarrierWeight = ReadClampedDouble("LatentBarrierWeight", 0.50, 0.0, 5.0);
 
         }
 

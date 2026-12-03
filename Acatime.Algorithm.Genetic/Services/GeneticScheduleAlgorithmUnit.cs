@@ -60,6 +60,24 @@ public class GeneticScheduleAlgorithmUnit
     
     
     public AlgorithmResultDTO initialResult = null; // todo можливо переназвати на просто Result...
+    private OnlineLatentAdapter? _onlineLatentAdapter;
+    private LatentTabuMemory? _latentTabuMemory;
+    private SurrogateMetaGate? _surrogateMetaGate;
+    private OnlineSeriesMemory? _onlineSeriesMemory;
+    private int _liveBaseEstimate;
+    private int _liveStagnation;
+    private int _liveBestStagnation;
+    private ContextualMetaController? _metaController;
+    private readonly object _metaControllerLock = new();
+    private double _cachedD0Frac;
+    private double _cachedD2Frac;
+    private int _lastTopoSampleIter = -1000;
+    private ConflictMemory? _conflictMemory;
+    private NonMonotoneAcceptance? _barrierAcceptance;
+    private int _liveBestEstimate;
+    private int _lastMetaArmIdx = -1;
+    private double[]? _lastMetaContext;
+    private long _lastMetaOpMs;
 
     /// <summary>
     /// Налаштування алгоритму
@@ -263,9 +281,9 @@ public class GeneticScheduleAlgorithmUnit
         private bool isInit;
         private Random _random = new(); // non-readonly: restart-if-bad re-seeds it
         private IGeneticOperations _operations;
-        private readonly double[] operationRewards = new double[13];
-        private readonly int[] operationAttempts = new int[13];
-        private readonly long[] operationMilliseconds = new long[13];
+        private readonly double[] operationRewards = new double[15];
+        private readonly int[] operationAttempts = new int[15];
+        private readonly long[] operationMilliseconds = new long[15];
 
         // ── Dataset collection (learned decision/world models) ────────────
         private SnapshotWriter? _snapshotWriter;
@@ -385,7 +403,6 @@ public class GeneticScheduleAlgorithmUnit
                 return;
             }
 
-            var operation = ChooseOperation(iteration);
             // паралельні лінії: потомки йдуть у ВЛАСНИЙ список лінії (не в
             // спільне newGeneration — race); sequential шлях лишає field
             output ??= newGeneration;
@@ -393,7 +410,42 @@ public class GeneticScheduleAlgorithmUnit
             var scoreBeforeOperation = individual.currentEstimation;
             var opStopwatch = System.Diagnostics.Stopwatch.StartNew();
 
-            _operations.Run(operation, individual, output);
+            int operation;
+            var metaArmIdx = -1;
+            double[]? metaContext = null;
+
+            if (_metaController != null &&
+                !_collectingStrategicAction &&
+                Parameters.OnlyOperation < 0 &&
+                string.IsNullOrWhiteSpace(_strategicPortfolioOverride))
+            {
+                lock (_metaControllerLock)
+                {
+                    if (Math.Abs(iteration - _lastTopoSampleIter) >= 20)
+                    {
+                        var (d0, d2) = individual.SampleTopologyContext(16);
+                        _cachedD0Frac = d0;
+                        _cachedD2Frac = d2;
+                        _lastTopoSampleIter = iteration;
+                    }
+                    var elapsedFrac = _runStopwatch.Elapsed.TotalSeconds / Math.Max(1.0, Parameters.TimeoutInSeconds);
+                    metaContext = _metaController.BuildContext(
+                        elapsedFrac, _liveStagnation, _liveBestStagnation, _cachedD0Frac, _cachedD2Frac);
+                    metaArmIdx = _metaController.SelectAction(metaContext, iteration, _liveStagnation, _random);
+                }
+
+                var metaAction = _metaController.Actions[metaArmIdx];
+                operation = metaAction.Operation;
+                if (operation == 13)
+                    PopulationClusterRuinRepair(individual, output, metaAction.SubFamily, metaAction.MinK, metaAction.MaxK);
+                else
+                    _operations.Run(operation, individual, output);
+            }
+            else
+            {
+                operation = ChooseOperation(iteration);
+                _operations.Run(operation, individual, output);
+            }
 
             opStopwatch.Stop();
             var scoreAfterOperation = output
@@ -401,6 +453,24 @@ public class GeneticScheduleAlgorithmUnit
                 .Select(x => x.currentEstimation)
                 .DefaultIfEmpty(scoreBeforeOperation)
                 .Max();
+
+            if (metaArmIdx >= 0 && metaContext != null && _metaController != null)
+            {
+                var neutralChanged = output.Count > generationStart && scoreAfterOperation == scoreBeforeOperation;
+                var opMs = opStopwatch.ElapsedMilliseconds;
+                lock (_metaControllerLock)
+                {
+                    _metaController.Update(
+                        metaArmIdx,
+                        metaContext,
+                        scoreAfterOperation - scoreBeforeOperation,
+                        opMs,
+                        neutralChanged);
+                    _lastMetaArmIdx = metaArmIdx;
+                    _lastMetaContext = metaContext;
+                    _lastMetaOpMs = opMs;
+                }
+            }
             if (!_collectingStrategicAction)
             {
                 // Слот 7 має ВЛАСНУ статистику (масиви 9) — ремап 7→6 був легаси
@@ -469,29 +539,47 @@ public class GeneticScheduleAlgorithmUnit
             if (!string.IsNullOrWhiteSpace(_strategicPortfolioOverride))
             {
                 if (string.Equals(_strategicPortfolioOverride, "itc", StringComparison.OrdinalIgnoreCase))
-                    return 9 + (iteration % (3 + Math.Max(0, Parameters.ExtraItcOperators - 3)));
+                {
+                    var nItc = Math.Clamp(3 + Math.Max(0, Parameters.ExtraItcOperators - 3), 3, 5);
+                    return 9 + (iteration % nItc);
+                }
                 if (string.Equals(_strategicPortfolioOverride, "series", StringComparison.OrdinalIgnoreCase))
                     return iteration % 9;
             }
 
             if (string.Equals(Parameters.Adapter, "itc", StringComparison.OrdinalIgnoreCase))
-                return 9 + (iteration % (3 + Math.Max(0, Parameters.ExtraItcOperators - 3)));
+            {
+                if (Parameters.ExtraItcOperators >= 6)
+                {
+                    if (iteration % Math.Max(1, Parameters.ItcMacroLnsPeriod) == 0)
+                        return 14;
+                    return 9 + (iteration % 4);
+                }
+                var nItc = Math.Clamp(3 + Math.Max(0, Parameters.ExtraItcOperators - 3), 3, 5);
+                return 9 + (iteration % nItc);
+            }
 
             return Parameters.AdaptiveOperationPortfolio
                 ? SelectOperation()
-                : iteration % (9 + Parameters.ExtraItcOperators);
+                : iteration % (9 + Math.Clamp(Parameters.ExtraItcOperators, 0, 5));
         }
 
         private int SelectOperation()
         {
-            for (var operation = 0; operation < operationAttempts.Length; operation++)
+            var opLimit = Parameters.ExtraItcOperators >= 5 ? 14 : 13;
+            for (var operation = 0; operation < opLimit; operation++)
             {
                 if (operationAttempts[operation] == 0)
                     return operation;
             }
 
-            var totalAttempts = operationAttempts.Sum();
-            var totalRewards = operationRewards.Sum();
+            var totalAttempts = 0;
+            var totalRewards = 0.0;
+            for (var operation = 0; operation < opLimit; operation++)
+            {
+                totalAttempts += operationAttempts[operation];
+                totalRewards += operationRewards[operation];
+            }
 
             // ПЕР-ВИКЛИК (не per-ms!): per-ms фармить дешеві крихти (OP1
             // 7724 виклики, +6030 у 122747) — chain's дорогі структурні перемоги
@@ -501,7 +589,7 @@ public class GeneticScheduleAlgorithmUnit
 
             var bestOperation = 0;
             var bestValue = double.NegativeInfinity;
-            for (var operation = 0; operation < operationAttempts.Length; operation++)
+            for (var operation = 0; operation < opLimit; operation++)
             {
                 var attempts = operationAttempts[operation];
                 var meanReward = operationRewards[operation] / attempts;
@@ -552,6 +640,58 @@ public class GeneticScheduleAlgorithmUnit
             }
             _moveTransitionWriter = null;
             _moveLogGroupCount = 0;
+            MoveJevJepaModel.ResetTelemetry();
+            var hasBarrierMode = !string.IsNullOrWhiteSpace(Parameters.BarrierAcceptanceMode) &&
+                                 !string.Equals(Parameters.BarrierAcceptanceMode, "none", StringComparison.OrdinalIgnoreCase);
+            _barrierAcceptance = hasBarrierMode
+                ? new NonMonotoneAcceptance(
+                    Parameters.BarrierAcceptanceMode,
+                    Parameters.BarrierHistoryLength,
+                    Parameters.BarrierStagnationTrigger,
+                    Parameters.BarrierEscapeHorizon,
+                    Parameters.BarrierMaxDrop,
+                    Parameters.BarrierDropScale,
+                    Parameters.BarrierGdRiseRate)
+                : null;
+            _conflictMemory = Parameters.ConflictMemoryEnabled
+                ? new ConflictMemory(Parameters.ConflictMemoryDecay)
+                : null;
+            _onlineLatentAdapter = Parameters.MoveJevJepaEnabled && Parameters.MoveJevJepaOnlineAdapterEnabled
+                ? new OnlineLatentAdapter(Parameters.MoveJevJepaTtaForgetting, Parameters.MoveJevJepaTtaReg)
+                : null;
+            _latentTabuMemory = Parameters.MoveJevJepaEnabled &&
+                                (Parameters.MoveJevJepaLatentIlsEnabled || _barrierAcceptance != null)
+                ? new LatentTabuMemory()
+                : null;
+            _surrogateMetaGate = Parameters.MoveJevJepaEnabled &&
+                                 Parameters.MoveJevJepaPortfolioEnabled &&
+                                 Parameters.MoveJevJepaAutoGate
+                ? new SurrogateMetaGate()
+                : null;
+            _onlineSeriesMemory = Parameters.MoveJevJepaSeriesMemoryEnabled
+                ? new OnlineSeriesMemory()
+                : null;
+            _liveStagnation = 0;
+            _liveBestStagnation = 0;
+            _cachedD0Frac = 0.0;
+            _cachedD2Frac = 0.0;
+            _lastTopoSampleIter = -1000;
+            _lastMetaArmIdx = -1;
+            _lastMetaContext = null;
+            _lastMetaOpMs = 0;
+            _metaController = Parameters.MetaControllerEnabled
+                ? new ContextualMetaController(
+                    BuildMetaActions(),
+                    Parameters.MetaControllerGamma,
+                    Parameters.MetaControllerBeta,
+                    Parameters.MetaControllerCostAlpha)
+                : null;
+            if (Parameters.MoveJevJepaEnabled)
+            {
+                var preloadedMoveJepa = MoveJevJepaModel.TryLoad(Parameters.MoveJevJepaModelFile);
+                if (preloadedMoveJepa == null)
+                    logger.LogWarning("MoveJevJepaEnabled is true, but model could not be loaded from {Path}", Parameters.MoveJevJepaModelFile);
+            }
             if (Parameters.MoveLogEnabled && !string.IsNullOrWhiteSpace(Parameters.MoveLogFile))
             {
                 try
@@ -606,7 +746,10 @@ public class GeneticScheduleAlgorithmUnit
             // A kick branch is intentionally allowed to start below the original
             // Default score; its result is compared with Default by the caller.
             int baseEstimate = initialPopulation.currentEstimation;
+            _liveBaseEstimate = baseEstimate;
             int bestEstimate = baseEstimate;
+            _liveBestEstimate = bestEstimate;
+            _barrierAcceptance?.Initialize(bestEstimate);
             // best — знімок-клон, а не посилання: операції (наприклад
             // SwapTeacherSubjects) мулюють членів популяції на місці
             var best = initialPopulation.clone();
@@ -615,6 +758,8 @@ public class GeneticScheduleAlgorithmUnit
             var geneticIterations = iterationsOverride ?? Parameters.GeneticIterations;
             logger.LogInformation($"ПОЧАТОК ГЕН АЛГОРИТМУ. КІЛЬКІСТЬ ІТЕРАЦІЙ {geneticIterations}");
             var stagnation = 0;
+            var bestStagnation = 0;
+            var lastLatentIlsBestStag = -1000;
             var kicks = 0;
 
             // ILS: стан пошуку може приймати втрати (kick у гірший басейн);
@@ -642,6 +787,10 @@ public class GeneticScheduleAlgorithmUnit
             var operationIndex = 0;
             for (var i = 0; i < geneticIterations && !cancelToken.IsCancellationRequested; i++)
             {
+                _liveStagnation = stagnation;
+                _liveBestStagnation = bestStagnation;
+                _liveBestEstimate = bestEstimate;
+                _conflictMemory?.MaybeDecay(i);
                 limit = 5;
                 // if (i % 5 == 0)
                 //     SwapTeacherSubjects();
@@ -663,6 +812,17 @@ public class GeneticScheduleAlgorithmUnit
                         ? Parameters.ParallelLineages
                         : Math.Max(1, Environment.ProcessorCount - 1)));
                 _parallelRun = workers > 1;
+                var inPlaceEligible =
+                    !_parallelRun &&
+                    populationLimitCount <= 1 &&
+                    population.Count == 1 &&
+                    Math.Max(1, Parameters.OperationAttemptsPerIteration) == 1 &&
+                    !_collectingStrategicAction &&
+                    !Parameters.CandidateCollectionEnabled &&
+                    !Parameters.StrategicActionsEnabled &&
+                    !Parameters.RuntimeControllerEnabled &&
+                    _snapshotWriter == null;
+                var parentEstBeforeOp = population.Count > 0 ? population[0].currentEstimation : int.MinValue;
 
                 if (_parallelRun)
                 {
@@ -692,40 +852,85 @@ public class GeneticScheduleAlgorithmUnit
                 }
                 else
                 {
-                    for (var j = 0; j < population.Count; j++)
+                    _canMutateInPlace = inPlaceEligible;
+                    try
                     {
-                        for (var attempt = 0; attempt < Math.Max(1, Parameters.OperationAttemptsPerIteration); attempt++)
+                        for (var j = 0; j < population.Count; j++)
                         {
-                            var tagStart = newGeneration.Count;
-                            GeneticAlgorithm(operationIndex++, population[j], hgtDonors);
-                            // потомок успадковує лінію батька (слоти пула липкі за лініями)
-                            for (var k = tagStart; k < newGeneration.Count; k++)
-                                newGeneration[k].LineageTag = population[j].LineageTag;
+                            for (var attempt = 0; attempt < Math.Max(1, Parameters.OperationAttemptsPerIteration); attempt++)
+                            {
+                                var tagStart = newGeneration.Count;
+                                GeneticAlgorithm(operationIndex++, population[j], hgtDonors);
+                                // потомок успадковує лінію батька (слоти пула липкі за лініями)
+                                for (var k = tagStart; k < newGeneration.Count; k++)
+                                    newGeneration[k].LineageTag = population[j].LineageTag;
+                            }
                         }
+                    }
+                    finally
+                    {
+                        _canMutateInPlace = false;
                     }
                 }
 
-                foreach (var newPopulation in newGeneration.Where(IsComplete))
-                    population.Add(newPopulation);
-                
-                // далі робимо перевірку кількості популяцій прибираючі зайві
-                EvaluatePopulations();
-                if (!ilsActive)
+                if (_barrierAcceptance == null)
                 {
-                    foreach (var population in population.ToList())
+                    foreach (var newPopulation in newGeneration.Where(IsComplete))
+                        if (!population.Contains(newPopulation))
+                            population.Add(newPopulation);
+                    
+                    // далі робимо перевірку кількості популяцій прибираючі зайві
+                    EvaluatePopulations();
+                    if (!ilsActive)
                     {
-                        if (population.currentEstimation < baseEstimate)
-                            this.population.Remove(population);
-                    }
+                        foreach (var population in population.ToList())
+                        {
+                            if (population.currentEstimation < baseEstimate)
+                                this.population.Remove(population);
+                        }
 
-                    // Oперації мутують членів популяції на місці (swap-операції
-                    // тримають гірший стан) — інкубатор може спорожніти
-                    if (this.population.Count == 0)
-                    {
-                        var restored = best.clone();
-                        restored.currentEstimation = bestEstimate;
-                        this.population.Add(restored);
+                        // Oперації мутують членів популяції на місці (swap-операції
+                        // тримають гірший стан) — інкубатор може спорожніти
+                        if (this.population.Count == 0)
+                        {
+                            var restored = best.clone();
+                            restored.currentEstimation = bestEstimate;
+                            this.population.Add(restored);
+                        }
                     }
+                }
+                else
+                {
+                    var completeChildren = newGeneration.Where(IsComplete).ToList();
+                    for (var j = 0; j < population.Count; j++)
+                    {
+                        var curParent = population[j];
+                        var parentEst = (inPlaceEligible && j == 0) ? parentEstBeforeOp : curParent.currentEstimation;
+                        Individual? bestChild = null;
+                        foreach (var cand in completeChildren)
+                        {
+                            if (population.Count > 1 && cand.LineageTag != curParent.LineageTag)
+                                continue;
+                            if (bestChild == null || cand.currentEstimation > bestChild.currentEstimation)
+                                bestChild = cand;
+                        }
+                        if (bestChild == null)
+                            continue;
+
+                        _barrierAcceptance.ObserveDelta(bestChild.currentEstimation - parentEst);
+                        if (_barrierAcceptance.ShouldAccept(
+                                bestChild.currentEstimation,
+                                parentEst,
+                                bestEstimate,
+                                stagnation,
+                                out var viaBarrier))
+                        {
+                            population[j] = bestChild;
+                            if (viaBarrier && !_parallelRun && _metaController != null && _lastMetaArmIdx >= 0)
+                                _barrierAcceptance.RecordEscapeOrigin(_lastMetaArmIdx, _lastMetaContext, _lastMetaOpMs);
+                        }
+                    }
+                    population.Sort((a, b) => b.currentEstimation.CompareTo(a.currentEstimation));
                 }
                 // раз в декілька операцій розмножимо дану мутацію
                 // ГЕН-БЛОЧНИЙ HGT: лідер донує блок GroupSubject лягарду; гібрид
@@ -768,12 +973,15 @@ public class GeneticScheduleAlgorithmUnit
                 logger.LogInformation($"ПІСЛЯ МУТ. №{i} МАЄМО: {currEstimate} | АБО {currEstimate - bestEstimate} ВІД НАЙКРАЩОГО РЕЗУЛЬТАТУ");
                 // SelectStrategy(currEstimate - prevEstimate);
 
+                var prevBest = bestEstimate;
                 if(currEstimate > bestEstimate)
                 {
                     bestEstimate = currEstimate;
                     best = population[0].clone();
                     best.currentEstimation = currEstimate;
                     stagnation = 0;
+                    bestStagnation = 0;
+                    lastLatentIlsBestStag = -1000;
                     if (ilsActive)
                     {
                         ilsActive = false;
@@ -784,11 +992,43 @@ public class GeneticScheduleAlgorithmUnit
                 {
                     ilsActive = false;
                     stagnation = 0;
+                    bestStagnation++;
                     logger.LogInformation($"ILS: базис досяг рівня best ({currEstimate}) — продовжуємо звичайний пошук");
                 }
                 else
                 {
                     stagnation++;
+                    bestStagnation++;
+                }
+
+                if (_barrierAcceptance != null)
+                {
+                    var beatGlobalBest = bestEstimate > prevBest;
+                    _barrierAcceptance.OnStepCompleted(
+                        population[0].currentEstimation,
+                        bestEstimate,
+                        beatGlobalBest,
+                        out var shouldRollbackToBest);
+
+                    if (beatGlobalBest &&
+                        _metaController != null &&
+                        _barrierAcceptance.TryConsumeDelayedCredit(out var escArm, out var escCtx, out var escMs))
+                    {
+                        lock (_metaControllerLock)
+                            _metaController.ApplyDelayedCredit(escArm, escCtx!, bestEstimate - prevBest, escMs);
+                    }
+
+                    if (shouldRollbackToBest)
+                    {
+                        var restored = best.clone();
+                        restored.currentEstimation = bestEstimate;
+                        restored.LineageTag = population.Count > 0 ? population[0].LineageTag : 0;
+                        if (population.Count == 0)
+                            population.Add(restored);
+                        else
+                            population[0] = restored;
+                        stagnation = 0;
+                    }
                 }
 
                 // Trajectory log for the learned world model (run racing):
@@ -948,7 +1188,28 @@ public class GeneticScheduleAlgorithmUnit
                     // до IlsChainKickLoss) — "обмежений 2-серійний" примітив,
                     // якого бракувало скелету (док. ILS-AND-SEEDS: TryPerturb
                     // давав або близнюків, або обриви −50k..−90k).
-                    var damaged = Parameters.IlsChainKickLoss > 0
+                    var usedLatentKick = false;
+                    Individual? damaged = null;
+                    var latentMinStag = Parameters.MoveJevJepaLatentIlsMinStagnation;
+                    if (Parameters.MoveJevJepaEnabled &&
+                        Parameters.MoveJevJepaLatentIlsEnabled &&
+                        bestStagnation >= latentMinStag &&
+                        (bestStagnation - lastLatentIlsBestStag) >= Math.Max(12, latentMinStag / 2))
+                    {
+                        lastLatentIlsBestStag = bestStagnation;
+                        var kickLoss = Parameters.IlsChainKickLoss > 0
+                            ? Parameters.IlsChainKickLoss
+                            : Math.Max(1, Parameters.DestroyRepairMaxAcceptedLoss);
+                        damaged = population[0].TryLatentGuidedChainPerturb(
+                            250,
+                            kickLoss,
+                            Math.Max(1, Parameters.IlsChainKickMoves),
+                            _latentTabuMemory,
+                            _liveBaseEstimate,
+                            _onlineLatentAdapter);
+                        usedLatentKick = damaged != null;
+                    }
+                    damaged ??= Parameters.IlsChainKickLoss > 0
                         ? population[0].TryChainPerturb(
                             600,
                             Parameters.IlsChainKickLoss,
@@ -971,12 +1232,14 @@ public class GeneticScheduleAlgorithmUnit
                         ilsActive = true;
                         population = new List<Individual> { damaged };
                         stagnation = 0;
+                        var kickDesc = usedLatentKick
+                            ? $"(latent-chain-kick, втрата {bestEstimate - ilsStartScore}, поріг {(Parameters.IlsChainKickLoss > 0 ? Parameters.IlsChainKickLoss : Parameters.DestroyRepairMaxAcceptedLoss)})"
+                            : (Parameters.IlsChainKickLoss > 0
+                                ? $"(chain-kick, втрата {bestEstimate - ilsStartScore}, поріг {Parameters.IlsChainKickLoss})"
+                                : $"(perturb {Parameters.IlsKickSeriesCount} серій)");
                         logger.LogInformation(
                             $"ILS: епізод {ilsEpisodes}: приймаємо втрату {bestEstimate} -> {ilsStartScore} " +
-                            (Parameters.IlsChainKickLoss > 0
-                                ? $"(chain-kick, втрата {bestEstimate - ilsStartScore}, поріг {Parameters.IlsChainKickLoss})"
-                                : $"(perturb {Parameters.IlsKickSeriesCount} серій)") +
-                            $", бюджет {Parameters.IlsRepairIterations} іт.");
+                            $"{kickDesc}, бюджет {Parameters.IlsRepairIterations} іт.");
                     }
                 }
                 else if (ilsActive && --ilsIterationsLeft <= 0)
@@ -1016,6 +1279,8 @@ public class GeneticScheduleAlgorithmUnit
                                 bestEstimate = adopted.currentEstimation;
                                 best = adopted.clone();
                                 best.currentEstimation = bestEstimate;
+                                bestStagnation = 0;
+                                lastLatentIlsBestStag = -1000;
                                 logger.LogInformation(
                                     $"RUNTIME-CONTROLLER: adopted {adopted.currentEstimation} " +
                                     $"(best {bestEstimate})");
@@ -1062,6 +1327,26 @@ public class GeneticScheduleAlgorithmUnit
             // ДІАГНОСТИКА Stage 2: чому результат не повертається
             logger.LogInformation(
                 $"FINISH-DIAG: bestEstimate={bestEstimate} base={baseEstimate} complete={IsComplete(best)} assigned={best.Slots.Values.Count(x => x.IsAssigned)}/{best.Slots.Count} ilsActive={ilsActive}");
+            if (Parameters.MoveJevJepaEnabled)
+            {
+                logger.LogInformation($"MOVE-JEPA: {MoveJevJepaModel.TelemetrySummary()}");
+                if (_onlineLatentAdapter != null)
+                    logger.LogInformation($"MOVE-JEPA-TTA: {_onlineLatentAdapter.TelemetrySummary()}");
+                if (_latentTabuMemory != null)
+                    logger.LogInformation($"MOVE-JEPA-ILS: {_latentTabuMemory.TelemetrySummary()}");
+                if (_surrogateMetaGate != null)
+                    logger.LogInformation($"MOVE-JEPA-GATE: {_surrogateMetaGate.TelemetrySummary()}");
+            }
+            if (_onlineSeriesMemory != null)
+                logger.LogInformation($"MOVE-JEPA-MEM: {_onlineSeriesMemory.TelemetrySummary()}");
+            if (_latentTabuMemory != null)
+                logger.LogInformation($"MOVE-JEPA-TABU: pushes={_latentTabuMemory.Pushes} count={_latentTabuMemory.Count}");
+            if (_barrierAcceptance != null)
+                logger.LogInformation(_barrierAcceptance.TelemetrySummary());
+            if (_conflictMemory != null)
+                logger.LogInformation(_conflictMemory.TelemetrySummary());
+            if (_metaController != null)
+                logger.LogInformation($"META-CTRL: {_metaController.TelemetrySummary()}");
             if (bestEstimate > baseEstimate && IsComplete(best))
             {
                 AcceptedDeltaEvents = best.DeltaEvents.ToList();
@@ -1071,6 +1356,15 @@ public class GeneticScheduleAlgorithmUnit
                 logger.LogInformation($"PROFILING ms: {Models.Genetic.Individual.ProfilingSummary()}");
                 logger.LogInformation(
                     $"CHEAP-PROFILING: {Services.CheapEval.CheapEvaluationEngine.ProfilingSummary()}");
+
+                if (best._itcEvaluator != null)
+                {
+                    best._itcEvaluator.ApplyRoomsToOwner();
+                    logger.LogInformation(
+                        $"ITC-INC: {Services.CheapEval.ItcIncrementalEvaluator.ProfilingSummary()} | {best._itcEvaluator.BreakdownSummary()}");
+                    if (Interlocked.Read(ref Models.Genetic.Individual.LnsCalls) > 0)
+                        logger.LogInformation($"ITC-LNS: {Models.Genetic.Individual.ItcLnsTelemetrySummary()}");
+                }
 
                 var result = new AlgorithmResultDTO();
                 
@@ -1512,12 +1806,18 @@ public class GeneticScheduleAlgorithmUnit
         /// без фільтра IsLowDaysDanger, який в ITC-кодуванні (1-заняттєві серії)
         /// відсікав усі класи. Старі оператори не змінюються.
         /// </summary>
+        private int CurrentAcceptFloor(Individual individual) =>
+            _barrierAcceptance != null
+                ? _barrierAcceptance.GetAcceptFloor(individual.currentEstimation, _liveBestEstimate, _liveStagnation)
+                : individual.currentEstimation;
+
         internal void PopulationClassMutationsItc(Individual individual, List<Individual> output)
         {
-            var clonedIndividual = TryMutationTournament(individual, -1, 3, out _, itcMode: true);
+            var acceptFloor = CurrentAcceptFloor(individual);
+            var clonedIndividual = TryMutationTournament(individual, -1, 3, out _, itcMode: true, mutateInPlace: _canMutateInPlace);
             if (clonedIndividual == null)
                 return;
-            if (clonedIndividual.currentEstimation >= individual.currentEstimation)
+            if (clonedIndividual.currentEstimation >= acceptFloor)
                 output.Add(clonedIndividual);
         }
 
@@ -1536,10 +1836,13 @@ public class GeneticScheduleAlgorithmUnit
                 PopulationChainRelocate(individual, output);
                 return;
             }
-            var clone = individual.TryEvictChainMove(Parameters.EvictChainMaxClasses);
+            var acceptFloor = CurrentAcceptFloor(individual);
+            var bypassJepa = Parameters.MoveJevJepaSkipOp11 ||
+                             (_surrogateMetaGate != null && Parameters.MoveJevJepaAutoGate && !_surrogateMetaGate.PreferJepa);
+            var clone = individual.TryEvictChainMove(Parameters.EvictChainMaxClasses, bypassJepa: bypassJepa, mutateInPlace: _canMutateInPlace);
             if (clone == null)
                 return;
-            if (clone.currentEstimation >= individual.currentEstimation)
+            if (clone.currentEstimation >= acceptFloor)
                 output.Add(clone);
         }
 
@@ -1555,32 +1858,155 @@ public class GeneticScheduleAlgorithmUnit
                 PopulationEvictChainItc(individual, output);
                 return;
             }
+            var acceptFloor = CurrentAcceptFloor(individual);
             var clone = individual.TryRoomAwareEvictChainMove(
                 Parameters.EvictChainMaxClasses,
-                Parameters.EvictChainAttempts);
+                Parameters.EvictChainAttempts,
+                _onlineLatentAdapter,
+                _liveBaseEstimate,
+                _liveStagnation,
+                _surrogateMetaGate,
+                _liveBestStagnation,
+                _onlineSeriesMemory,
+                acceptFloor,
+                _conflictMemory,
+                _latentTabuMemory,
+                mutateInPlace: _canMutateInPlace);
             if (clone == null)
                 return;
-            if (clone.currentEstimation >= individual.currentEstimation)
+            if (clone.currentEstimation >= acceptFloor)
+                output.Add(clone);
+        }
+
+        private List<MetaAction> BuildMetaActions()
+        {
+            var actions = new List<MetaAction>();
+            var minK = Parameters.ClusterRuinMinClasses;
+            var maxK = Parameters.ClusterRuinMaxClasses;
+            var isItc = string.Equals(Parameters.Adapter, "itc", StringComparison.OrdinalIgnoreCase);
+
+            if (isItc)
+            {
+                actions.Add(new MetaAction(9, -1, 0, 0, "cls_mut"));
+                actions.Add(new MetaAction(10, -1, 0, 0, "dbl_mut"));
+                actions.Add(new MetaAction(11, -1, 0, 0, "evict"));
+                if (Parameters.ExtraItcOperators >= 4)
+                    actions.Add(new MetaAction(12, -1, 0, 0, "room_evict"));
+                if (Parameters.ExtraItcOperators >= 6)
+                    actions.Add(new MetaAction(14, -1, 0, 0, "itc_lns"));
+            }
+            else
+            {
+                actions.Add(new MetaAction(0, -1, 0, 0, "chain"));
+                actions.Add(new MetaAction(1, -1, 0, 0, "long_mut"));
+                actions.Add(new MetaAction(2, -1, 0, 0, "swap"));
+                actions.Add(new MetaAction(3, -1, 0, 0, "short_mut"));
+                actions.Add(new MetaAction(5, -1, 0, 0, "destroy"));
+                actions.Add(new MetaAction(8, -1, 0, 0, "hotspot"));
+                if (Parameters.ExtraItcOperators >= 1) actions.Add(new MetaAction(9, -1, 0, 0, "cls_mut"));
+                if (Parameters.ExtraItcOperators >= 2) actions.Add(new MetaAction(10, -1, 0, 0, "dbl_mut"));
+                if (Parameters.ExtraItcOperators >= 3) actions.Add(new MetaAction(11, -1, 0, 0, "evict"));
+                if (Parameters.ExtraItcOperators >= 4) actions.Add(new MetaAction(12, -1, 0, 0, "room_evict"));
+            }
+
+            if (Parameters.ExtraItcOperators >= 5)
+            {
+                actions.Add(new MetaAction(13, 0, minK, maxK, "ruin_blk"));
+                actions.Add(new MetaAction(13, 1, minK, maxK, "ruin_day"));
+                actions.Add(new MetaAction(13, 2, minK, maxK, "ruin_bfs"));
+                actions.Add(new MetaAction(13, 3, minK, maxK, "ruin_hot"));
+                if (Parameters.ClusterRuinCohortEnabled)
+                    actions.Add(new MetaAction(13, 4, Math.Max(3, minK), Parameters.ClusterRuinCohortMaxClasses, "ruin_cohort"));
+            }
+            return actions;
+        }
+
+        internal void PopulationItcMacroLns(Individual individual, List<Individual> output)
+        {
+            var acceptFloor = CurrentAcceptFloor(individual);
+            var res = individual.TryItcMacroLns(
+                Math.Max(12, Parameters.EvictChainMaxClasses + 4),
+                acceptFloor,
+                _conflictMemory,
+                mutateInPlace: _canMutateInPlace);
+            if (res == null)
+                return;
+            if (res.currentEstimation >= acceptFloor)
+                output.Add(res);
+        }
+
+        internal void PopulationClusterRuinRepair(
+            Individual individual,
+            List<Individual> output,
+            int familyOverride = -1,
+            int? minKOverride = null,
+            int? maxKOverride = null)
+        {
+            if (Parameters.ExtraItcOperators < 5 && !Parameters.MetaControllerEnabled)
+            {
+                PopulationDestroyRepair(individual, output);
+                return;
+            }
+            var acceptFloor = CurrentAcceptFloor(individual);
+            var clone = individual.TryClusterRuinRepair(
+                minKOverride ?? Parameters.ClusterRuinMinClasses,
+                maxKOverride ?? Parameters.ClusterRuinMaxClasses,
+                Parameters.ClusterRuinAttempts,
+                Parameters.ClusterRuinCandCap,
+                familyOverride,
+                _onlineSeriesMemory,
+                acceptFloor,
+                _conflictMemory,
+                mutateInPlace: _canMutateInPlace);
+            if (clone == null)
+                return;
+            if (clone.currentEstimation >= acceptFloor)
                 output.Add(clone);
         }
 
         internal void PopulationDoubleClassMutationItc(Individual individual, List<Individual> output)
         {
+            var prevEst = individual.currentEstimation;
+            var acceptFloor = CurrentAcceptFloor(individual);
+            var used = new HashSet<int>();
+            var first = individual.TryBestDomainMutation(
+                prevEst, -1, 3, used,
+                out var mut1, out var trackers1, out var orig1,
+                Parameters.MutationDomainCandidates, itcMode: true);
+            if (first == null || mut1 == null || trackers1 == null || orig1 == null)
+                return;
+
+            var origEval1 = individual.LastAppliedOrigEval;
+            var shift1 = individual._itcEvaluator?.CaptureLastShift() ?? (-1, -1);
+            used.Add(mut1.Value.Key);
+            var second = individual.TryBestDomainMutation(
+                individual.currentEstimation, -1, 3, used,
+                out _, out var trackers2, out var orig2,
+                Parameters.MutationDomainCandidates, itcMode: true);
+            var origEval2 = second != null ? individual.LastAppliedOrigEval : null;
+
+            if (second == null || trackers2 == null || orig2 == null ||
+                individual.currentEstimation < acceptFloor || !IsComplete(individual))
+            {
+                if (second != null && trackers2 != null && orig2 != null)
+                    individual.UndoSeriesPlacementExact(trackers2, orig2, origEval2);
+                individual.UndoSeriesPlacementExact(trackers1, orig1, origEval1, shift1.Blocker, shift1.PrevRoom);
+                individual.currentEstimation = individual._itcEvaluator != null ? individual.Estimate() : prevEst;
+                return;
+            }
+
+            if (_canMutateInPlace && individual.currentEstimation >= prevEst)
+            {
+                output.Add(individual);
+                return;
+            }
+
             var clone = CloneHelper.clone(individual);
             clone.currentEstimation = individual.currentEstimation;
-            var used = new HashSet<int>();
-            var first = clone.TryBestDomainMutation(
-                clone.currentEstimation, -1, 3, used,
-                out _, out _, out _, Parameters.MutationDomainCandidates, itcMode: true);
-            if (first == null)
-                return;
-            var second = clone.TryBestDomainMutation(
-                clone.currentEstimation, -1, 3, used,
-                out _, out _, out _, Parameters.MutationDomainCandidates, itcMode: true);
-            if (second == null)
-                return;
-            if (clone.currentEstimation >= individual.currentEstimation)
-                output.Add(clone);
+            individual.UndoSeriesPlacementExact(trackers2, orig2, origEval2);
+            individual.UndoSeriesPlacementExact(trackers1, orig1, origEval1, shift1.Blocker, shift1.PrevRoom);
+            individual.currentEstimation = individual._itcEvaluator != null ? individual.Estimate() : prevEst;
+            output.Add(clone);
         }
 
         private Individual? TryMutationTournament(
@@ -1588,11 +2014,16 @@ public class GeneticScheduleAlgorithmUnit
             int minSeriesLength,
             int maxSeriesLength,
             out KeyValuePair<int, DomainValue>? selectedMutation,
-            bool itcMode = false)
+            bool itcMode = false,
+            bool mutateInPlace = false)
         {
             selectedMutation = null;
-            Individual? bestCandidate = null;
-            var bestScore = individual.currentEstimation;
+            var prevEstimation = individual.currentEstimation;
+            var bestScore = prevEstimation;
+            List<SlotTracker>? bestTrackers = null;
+            List<DomainValue>? bestOrigDomains = null;
+            (int ClassIdx, int TimeK, int RoomR)[]? bestOrigEval = null;
+            DomainValue? bestDomain = null;
             var attempts = Math.Max(1, Parameters.MutationTournamentAttempts);
             // виключення серій діє лише в межах однієї операції: серія, що
             // не дала покращення зараз, може стати вигідною після інших змін
@@ -1602,10 +2033,8 @@ public class GeneticScheduleAlgorithmUnit
             {
                 // скан виконується напряму на individual: TryBestDomainMutation
                 // сам відновлює стан між спробами доменів, а переможця можна
-                // відкочувати через UndoSeriesPlacement. Клон створюється лише
-                // для прийнятого кандидата — це знімає один клон з кожної
-                // невдалої спроби (у застряглих раундах — з усіх)
-                var prevEstimation = individual.currentEstimation;
+                // відкочувати через UndoSeriesPlacementExact. Тут навіть переможця не
+                // клонуємо всередині циклу — лише запам'ятовуємо хід і відтворюємо раз у кінці.
                 var mutated = individual.TryBestDomainMutation(
                     prevEstimation,
                     minSeriesLength,
@@ -1620,6 +2049,7 @@ public class GeneticScheduleAlgorithmUnit
                 if (mutated == null || mutation == null)
                     continue;
 
+                var mutOrigEval = individual.LastAppliedOrigEval;
                 var score = mutated.currentEstimation;
                 tournamentUsedSeries.Add(mutation.Value.Key);
 
@@ -1627,18 +2057,44 @@ public class GeneticScheduleAlgorithmUnit
                 // в обох випадках individual повертається у вихідний стан
                 if (score >= bestScore)
                 {
-                    var candidate = CloneHelper.clone(individual);
-                    candidate.currentEstimation = score;
-                    bestCandidate = candidate;
                     bestScore = score;
                     selectedMutation = mutation;
+                    bestTrackers = appliedTrackers;
+                    bestOrigDomains = appliedOriginalDomains;
+                    bestOrigEval = mutOrigEval;
+                    bestDomain = mutation.Value.Value;
                 }
 
-                individual.UndoSeriesPlacement(appliedTrackers!, appliedOriginalDomains!);
+                individual.UndoSeriesPlacementExact(appliedTrackers!, appliedOriginalDomains!, mutOrigEval);
                 individual.currentEstimation = prevEstimation;
             }
 
-            return bestCandidate;
+            if (bestTrackers == null || bestOrigDomains == null || bestDomain == null)
+                return null;
+
+            if (!individual.TryApplySeriesDomainInPlace(bestTrackers, bestOrigDomains, bestDomain, out var committedScore))
+            {
+                individual.currentEstimation = individual._itcEvaluator != null ? individual.Estimate() : prevEstimation;
+                return null;
+            }
+            if (committedScore < prevEstimation)
+            {
+                individual.UndoSeriesPlacementExact(bestTrackers, bestOrigDomains, bestOrigEval);
+                individual.currentEstimation = individual._itcEvaluator != null ? individual.Estimate() : prevEstimation;
+                return null;
+            }
+
+            if (mutateInPlace)
+            {
+                individual.currentEstimation = committedScore;
+                return individual;
+            }
+
+            var candidate = CloneHelper.clone(individual);
+            candidate.currentEstimation = committedScore;
+            individual.UndoSeriesPlacementExact(bestTrackers, bestOrigDomains, bestOrigEval);
+            individual.currentEstimation = individual._itcEvaluator != null ? individual.Estimate() : prevEstimation;
+            return candidate;
         }
         
         private void PopulationSwapTeacherSubjects(Individual individual)
@@ -1697,6 +2153,7 @@ public class GeneticScheduleAlgorithmUnit
         }
 
         private bool _parallelRun;
+        private bool _canMutateInPlace;
 
         private int hgtTransplants;
         private int hgtAccepted;

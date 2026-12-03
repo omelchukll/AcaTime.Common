@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using AcaTime.Algorithm.Genetic.Diagnostics;
 using AcaTime.Algorithm.Genetic.Services.Calc;
 using AcaTime.Algorithm.Genetic.Utils;
@@ -10,7 +11,7 @@ using Microsoft.Extensions.Logging;
 
 namespace AcaTime.Algorithm.Genetic.Models.Genetic;
 
-public class Individual
+public partial class Individual
 {
     /// <summary>
     /// Дані для розкладу
@@ -181,6 +182,157 @@ public class Individual
     internal (double TeacherSigned, double TeacherNeg, double GroupSigned, double GroupNeg, double OtherSigned, double OtherNeg)
         GetSeriesDateCellSummary(long gsId, DateTime date)
         => _cheapEngine?.GetSeriesDateCellSummary(gsId, date) ?? (0d, 0d, 0d, 0d, 0d, 0d);
+
+    private sealed class EmptyAssignedSlots : IAssignedSlots
+    {
+        public static readonly EmptyAssignedSlots Instance = new();
+        private static readonly IReadOnlyList<IScheduleSlot> Empty = Array.Empty<IScheduleSlot>();
+        public IReadOnlyList<IScheduleSlot> Slots => Empty;
+        public IReadOnlyList<IScheduleSlot> GetSlotsByTeacher(long teacherId) => Empty;
+        public IReadOnlyList<IScheduleSlot> GetSlotsByGroup(long groupId) => Empty;
+        public IReadOnlyList<IScheduleSlot> GetSlotsByTeacherAndDate(long teacherId, DateTime date) => Empty;
+        public IReadOnlyList<IScheduleSlot> GetSlotsByGroupAndDate(long groupId, DateTime date) => Empty;
+    }
+
+    private sealed class SlotValueHeatTable
+    {
+        public readonly Dictionary<(long GsId, DateTime Date, int Pair), double> DomainScore = new();
+        public readonly Dictionary<long, double> BestDomainScore = new();
+        public double ScaleFactor = 10.0;
+    }
+
+    private static readonly ConditionalWeakTable<FacultySeasonDTO, SlotValueHeatTable> s_slotValueHeatCache = new();
+
+    private SlotValueHeatTable? GetOrBuildSlotValueHeatTable()
+    {
+        if (_cheapEngine != null ||
+            Parameters?.MoveJevJepaSlotValueHeatEnabled != true ||
+            Root == null ||
+            UserFunctions?.SlotValueEstimations is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        return s_slotValueHeatCache.GetValue(Root, _ => BuildSlotValueHeatTable());
+    }
+
+    private SlotValueHeatTable BuildSlotValueHeatTable()
+    {
+        var table = new SlotValueHeatTable();
+        var ests = UserFunctions?.SlotValueEstimations;
+        if (ests == null || ests.Count == 0 || FirstTrackers == null)
+            return table;
+
+        var active = new List<ScheduleSlotValueEstimation>(ests.Count);
+        foreach (var e in ests)
+        {
+            if (e?.Func != null)
+                active.Add(e);
+        }
+        if (active.Count == 0)
+            return table;
+
+        var seenGs = new HashSet<long>();
+        var maxAbsRegret = 0.0;
+
+        foreach (var ft in FirstTrackers)
+        {
+            var slot = ft.ScheduleSlot;
+            var gs = slot?.GroupSubject;
+            if (slot == null || gs == null || !seenGs.Add(gs.Id) || ft.AvailableDomains == null || ft.AvailableDomains.Count == 0)
+                continue;
+
+            var probe = new ScheduleSlotDTO
+            {
+                Id = slot.Id,
+                LessonNumber = slot.LessonNumber,
+                LessonSeriesId = slot.LessonSeriesId,
+                LessonSeriesLength = slot.LessonSeriesLength,
+                GroupSubject = gs,
+                Classroom = slot.Classroom
+            };
+
+            var best = double.NegativeInfinity;
+            foreach (var d in ft.AvailableDomains)
+            {
+                probe.Date = d.Date;
+                probe.PairNumber = d.PairNumber;
+                var score = 0.0;
+                foreach (var est in active)
+                    score += est.Estimate(probe, EmptyAssignedSlots.Instance);
+                table.DomainScore[(gs.Id, d.Date.Date, d.PairNumber)] = score;
+                if (score >= -50000.0 && score > best)
+                    best = score;
+            }
+
+            if (double.IsFinite(best))
+            {
+                table.BestDomainScore[gs.Id] = best;
+                foreach (var d in ft.AvailableDomains)
+                {
+                    if (table.DomainScore.TryGetValue((gs.Id, d.Date.Date, d.PairNumber), out var sc) && sc >= -50000.0)
+                        maxAbsRegret = Math.Max(maxAbsRegret, best - sc);
+                }
+            }
+        }
+
+        table.ScaleFactor = maxAbsRegret > 1e-6 ? Math.Clamp(5000.0 / maxAbsRegret, 1.0, 500.0) : 10.0;
+        return table;
+    }
+
+    internal (double TeacherSigned, double TeacherNeg, double GroupSigned, double GroupNeg, double OtherSigned, double OtherNeg)
+        GetSeriesSlotHeatSummary(long gsId, DateTime date, int pair)
+    {
+        if (_cheapEngine != null)
+            return _cheapEngine.GetSeriesDateCellSummary(gsId, date);
+
+        var table = GetOrBuildSlotValueHeatTable();
+        if (table == null ||
+            !table.BestDomainScore.TryGetValue(gsId, out var best) ||
+            !table.DomainScore.TryGetValue((gsId, date.Date, pair), out var sc))
+        {
+            return (0d, 0d, 0d, 0d, 0d, 0d);
+        }
+
+        var regret = sc < -50000.0 ? -5000.0 / table.ScaleFactor : Math.Min(0.0, sc - best);
+        var signed = Math.Clamp(regret * table.ScaleFactor, -10000.0, 0.0);
+        var neg = Math.Max(0.0, -signed);
+        return (signed, neg, signed, neg, 0d, 0d);
+    }
+
+    private List<SlotTracker> GetSlotValueHotspotTrackers(HashSet<int>? excludedSeriesIds)
+    {
+        var table = GetOrBuildSlotValueHeatTable();
+        if (table == null || table.BestDomainScore.Count == 0 || FirstTrackers == null)
+            return new List<SlotTracker>();
+
+        var scored = new List<(double Regret, SlotTracker Tracker)>();
+        foreach (var ft in FirstTrackers)
+        {
+            if (!ft.IsAssigned || !ft.SeriesId.HasValue || ft.AvailableDomains.Count <= 1)
+                continue;
+            if (excludedSeriesIds != null && excludedSeriesIds.Contains(ft.SeriesId.Value))
+                continue;
+            var gsId = ft.ScheduleSlot.GroupSubject.Id;
+            if (!table.BestDomainScore.TryGetValue(gsId, out var best))
+                continue;
+            if (!table.DomainScore.TryGetValue((gsId, ft.ScheduleSlot.Date.Date, ft.ScheduleSlot.PairNumber), out var sc))
+                continue;
+            var regret = sc < -50000.0 ? 1e9 : (best - sc);
+            if (regret > 1e-6)
+                scored.Add((regret, ft));
+        }
+
+        if (scored.Count == 0)
+            return new List<SlotTracker>();
+
+        scored.Sort((a, b) => b.Regret.CompareTo(a.Regret));
+        var cap = Math.Min(24, scored.Count);
+        var res = new List<SlotTracker>(cap);
+        for (var i = 0; i < cap; i++)
+            res.Add(scored[i].Tracker);
+        return res;
+    }
     
     
     private bool isInit;
@@ -220,6 +372,22 @@ public class Individual
                     logger?.LogWarning("FLAT-DRIFT: дзеркало розійшлося — вимкнено");
                     flatBits.Disable("drift");
                 }
+            }
+
+            if (!string.IsNullOrEmpty(Parameters.ItcMetaFile))
+            {
+                if (_itcEvaluator == null && !_itcEvaluatorFailed)
+                {
+                    var itcEval = Services.CheapEval.ItcIncrementalEvaluator.TryCreate(
+                        this, Parameters.ItcMetaFile, Parameters.ItcJointRoomEnabled, logger);
+                    if (itcEval != null)
+                        _itcEvaluator = itcEval;
+                    else
+                        _itcEvaluatorFailed = true;
+                }
+
+                if (_itcEvaluator != null)
+                    return _itcEvaluator.Estimate();
             }
 
             if (Parameters.CheapEvaluation)
@@ -373,6 +541,7 @@ public class Individual
                 PairNumber = pair.Value.PairNumber
             });
         }
+        _itcEvaluator?.SyncAllFromOwner();
     }
 
     #region Основні операції
@@ -600,35 +769,42 @@ public class Individual
             PairNumber = firstTracker.ScheduleSlot.PairNumber
         };
         var domains = SelectCandidateDomains(firstTracker, currentDomain, maxDomainCandidates);
+        var origEval = CaptureEvalStatesForTrackers(seriesTrackers);
 
         var bestDomains = new List<DomainValue>();
         var bestScore = int.MinValue;
         if (Parameters.MutationDiagnostics) logger?.LogWarning($"MUT-DIAG series={firstTracker.SeriesId} len={firstTracker.ScheduleSlot.LessonSeriesLength} domains={domains.Count()} prev={prevEstimation} cur={currentEstimation}");
 
         // пробні стани скану — транзієнтні; верифікація на них заборонена
-        using var scanGuard = _cheapEngine is null ? null : new ScanVerifyGuard(_cheapEngine);
-
-        foreach (var domain in domains)
         {
-            if (!TryPlaceSeries(firstTracker, domain, freeTrackers, aSlots, out var res))
-            {
-                RestoreSeriesPlacement(seriesTrackers, cacheDomains);
-                continue;
-            }
+            using var scanGuard = BeginScanVerifyGuard();
 
-            var feasible = ForwardCheck(firstTracker, firstTracker.AssignStep);
-            if (Parameters.MutationDiagnostics && _diagCount++ < 10) logger?.LogWarning($"MUT-DIAG trial {firstTracker.ScheduleSlot.Date:MM-dd}/{firstTracker.ScheduleSlot.PairNumber} res={res} feas={feasible}");
-            if (feasible && res >= prevEstimation)
+            foreach (var domain in domains)
             {
-                if (res > bestScore)
+                if (!TryPlaceSeries(firstTracker, domain, freeTrackers, aSlots, out var res))
                 {
-                    bestScore = res;
-                    bestDomains.Clear();
+                    RestoreSeriesPlacement(seriesTrackers, cacheDomains);
+                    if (origEval != null)
+                        _itcEvaluator?.RestoreClassStatesExact(origEval);
+                    continue;
                 }
-                bestDomains.Add(domain);
-            }
 
-            RestoreSeriesPlacement(seriesTrackers, cacheDomains);
+                var feasible = ForwardCheck(firstTracker, firstTracker.AssignStep);
+                if (Parameters.MutationDiagnostics && _diagCount++ < 10) logger?.LogWarning($"MUT-DIAG trial {firstTracker.ScheduleSlot.Date:MM-dd}/{firstTracker.ScheduleSlot.PairNumber} res={res} feas={feasible}");
+                if (feasible && res >= prevEstimation)
+                {
+                    if (res > bestScore)
+                    {
+                        bestScore = res;
+                        bestDomains.Clear();
+                    }
+                    bestDomains.Add(domain);
+                }
+
+                RestoreSeriesPlacement(seriesTrackers, cacheDomains);
+                if (origEval != null)
+                    _itcEvaluator?.RestoreClassStatesExact(origEval);
+            }
         }
 
         if (bestDomains.Count == 0)
@@ -638,14 +814,63 @@ public class Individual
         // детермінованим циклам при дрейфі по плато
         var chosenDomain = bestDomains[_random.Next(bestDomains.Count)];
 
-        if (!TryPlaceSeries(firstTracker, chosenDomain, freeTrackers, aSlots, out _))
+        if (!TryPlaceSeries(firstTracker, chosenDomain, freeTrackers, aSlots, out var committedScore) ||
+            committedScore < prevEstimation)
+        {
+            var (sb, spr) = _itcEvaluator != null ? _itcEvaluator.CaptureLastShift() : (-1, -1);
+            RestoreSeriesPlacement(seriesTrackers, cacheDomains);
+            if (origEval != null && _itcEvaluator != null)
+            {
+                _itcEvaluator.RestoreClassStatesExact(origEval);
+                _itcEvaluator.TryRevertRoomShift(sb, spr);
+            }
+            else
+            {
+                _itcEvaluator?.FlushAfterUndo(revertLastShift: true);
+            }
             return null;
+        }
 
-        currentEstimation = bestScore;
+        currentEstimation = committedScore;
         selectedMutation = new KeyValuePair<int, DomainValue>(firstTracker.SeriesId.Value, chosenDomain);
         appliedTrackers = seriesTrackers;
         appliedOriginalDomains = cacheDomains;
+        LastAppliedOrigEval = origEval;
         return this;
+    }
+
+    internal (int ClassIdx, int TimeK, int RoomR)[]? LastAppliedOrigEval { get; private set; }
+
+    internal bool TryApplySeriesDomainInPlace(
+        List<SlotTracker> seriesTrackers,
+        List<DomainValue> originalDomains,
+        DomainValue targetDomain,
+        out int committedScore)
+    {
+        committedScore = int.MinValue;
+        if (seriesTrackers.Count == 0)
+            return false;
+        var origEval = CaptureEvalStatesForTrackers(seriesTrackers);
+        var first = seriesTrackers[0];
+        var free = seriesTrackers.Where(t => !t.IsFirstTrackerInSeries).ToList();
+        var aSlots = GetAssignedSlots();
+        if (!TryPlaceSeries(first, targetDomain, free, aSlots, out committedScore) ||
+            !Slots.Values.All(x => x.IsAssigned))
+        {
+            var (sb, spr) = _itcEvaluator != null ? _itcEvaluator.CaptureLastShift() : (-1, -1);
+            RestoreSeriesPlacement(seriesTrackers, originalDomains);
+            if (origEval != null && _itcEvaluator != null)
+            {
+                _itcEvaluator.RestoreClassStatesExact(origEval);
+                _itcEvaluator.TryRevertRoomShift(sb, spr);
+            }
+            else
+            {
+                _itcEvaluator?.FlushAfterUndo(revertLastShift: true);
+            }
+            return false;
+        }
+        return true;
     }
 
     /// <summary>
@@ -655,13 +880,13 @@ public class Individual
     /// стан з оцінкою >= поточної. Повертає клон або null (стан не змінено).
     /// Потребує спільних груп у DTO (кластери hard-обмежень).
     /// </summary>
-    internal Individual? TryEvictChainMove(int maxEvict = 8, int? targetSeriesId = null)
+    internal Individual? TryEvictChainMove(int maxEvict = 8, int? targetSeriesId = null, bool bypassJepa = false, bool mutateInPlace = false)
     {
         if (!isInit)
             PreparePrivateGeneticCache();
 
-        if (Parameters?.EvictChainTopologyHeuristic == true)
-            return TryEvictChainMoveHeuristic(maxEvict, targetSeriesId, null);
+        if (Parameters?.EvictChainTopologyHeuristic == true || Parameters?.MoveJevJepaEnabled == true)
+            return TryEvictChainMoveHeuristic(maxEvict, targetSeriesId, null, bypassJepa, mutateInPlace);
 
         var classTrackers = FirstTrackers.Where(t => t.IsAssigned && t.SeriesId.HasValue).ToList();
         if (classTrackers.Count == 0)
@@ -873,10 +1098,52 @@ public class Individual
     /// and keep the best accepted state. This is deliberately opt-in; the
     /// original series/ITC operators remain unchanged.
     /// </summary>
-    internal Individual? TryRoomAwareEvictChainMove(int maxEvict = 8, int attempts = 4)
+    internal Individual? TryRoomAwareEvictChainMove(
+        int maxEvict = 8,
+        int attempts = 4,
+        OnlineLatentAdapter? onlineAdapter = null,
+        int baseEstimate = 0,
+        int stagnation = 0,
+        SurrogateMetaGate? metaGate = null,
+        int bestStagnation = 0,
+        OnlineSeriesMemory? seriesMemory = null,
+        int acceptFloor = int.MinValue,
+        ConflictMemory? cbs = null,
+        LatentTabuMemory? latentTabu = null,
+        bool mutateInPlace = false)
     {
-        if (Parameters?.EvictChainTopologyHeuristic == true)
+        seriesMemory?.AdvanceStep();
+
+        if (Parameters?.MoveJevJepaEnabled == true && Parameters.MoveJevJepaPortfolioEnabled)
         {
+            if (metaGate != null && Parameters.MoveJevJepaAutoGate)
+            {
+                var tunnelStag = bestStagnation > 0 ? bestStagnation : stagnation;
+                var allowStagProbe = Parameters.MoveJevJepaTunnelEnabled &&
+                                     tunnelStag >= Parameters.MoveJevJepaTunnelMinStagnation;
+                var useJepa = metaGate.SelectUseJepa(allowStagProbe);
+                var before = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
+                var t0 = Stopwatch.GetTimestamp();
+                var res = useJepa
+                    ? TryEvictChainPortfolioJepa(maxEvict, onlineAdapter, baseEstimate, stagnation, bestStagnation, seriesMemory, acceptFloor, cbs, latentTabu, mutateInPlace)
+                    : TryRoomAwareEvictChainSingleClone(maxEvict, attempts, bypassJepa: true, seriesMemory, acceptFloor, cbs, mutateInPlace);
+                var elapsedMs = (Stopwatch.GetTimestamp() - t0) * (1000.0 / Stopwatch.Frequency);
+                var gain = res != null ? Math.Max(0, res.currentEstimation - before) : 0;
+                var scale = onlineAdapter?.CurrentDeltaScale ?? 0.0;
+                if (scale <= 0.0)
+                    scale = baseEstimate != 0 ? Math.Max(1.0, 0.05 * Math.Abs((double)baseEstimate)) : 100.0;
+                metaGate.RecordOutcome(useJepa, gain, elapsedMs, scale);
+                return res;
+            }
+
+            return TryEvictChainPortfolioJepa(maxEvict, onlineAdapter, baseEstimate, stagnation, bestStagnation, seriesMemory, acceptFloor, cbs, latentTabu, mutateInPlace);
+        }
+
+        if (Parameters?.EvictChainTopologyHeuristic == true || Parameters?.MoveJevJepaEnabled == true)
+        {
+            if (Parameters.EvictChainSingleClone)
+                return TryRoomAwareEvictChainSingleClone(maxEvict, attempts, bypassJepa: false, seriesMemory, acceptFloor, cbs, mutateInPlace);
+
             if (!isInit)
                 PreparePrivateGeneticCache();
             Individual? bestHeuristic = null;
@@ -914,10 +1181,1396 @@ public class Individual
         return best;
     }
 
+    private List<(int Tier, DomainValue Domain, List<SlotTracker> Blockers)> SelectTopEvictDomainsForSeries(
+        SlotTracker first,
+        List<(int Tier, DomainValue Domain, List<SlotTracker> Blockers)> ranked,
+        bool bypassJepa = false)
+    {
+        var topK = Math.Clamp(Parameters?.MoveJevJepaTopK ?? 3, 1, 8);
+        if (bypassJepa || Parameters?.MoveJevJepaEnabled != true)
+            return ranked.OrderBy(x => x.Tier).Take(3).ToList();
+
+        if (ranked.Count <= topK)
+        {
+            MoveJevJepaModel.RecordSkipSmall();
+            return ranked.OrderBy(x => x.Tier).ToList();
+        }
+
+        var model = MoveJevJepaModel.TryLoad(Parameters.MoveJevJepaModelFile);
+        if (model == null)
+            return ranked.OrderBy(x => x.Tier).Take(topK).ToList();
+
+        var cap = Math.Clamp(Parameters.MoveJevJepaMaxCandidates, topK + 1, 32);
+        var ordered = ranked.OrderBy(x => x.Tier).Take(cap).ToList();
+
+        var tFeat0 = Stopwatch.GetTimestamp();
+        var (preNodes, actions) = LocalMoveFeatures.ExtractForCandidates(this, first, ordered, trustTierForTwoHop: true);
+        var featTicks = Stopwatch.GetTimestamp() - tFeat0;
+
+        var scratch = t_moveJepaScratch ??= new MoveJevJepaScratch();
+        Span<float> scores = stackalloc float[ordered.Count];
+        var tInf0 = Stopwatch.GetTimestamp();
+        model.ScoreCandidates(preNodes, actions, scratch, Parameters.MoveJevJepaUseDelta12, scores);
+        var inferTicks = Stopwatch.GetTimestamp() - tInf0;
+
+        var bestIdx = 0;
+        var bestScore = scores[0];
+        for (var k = 1; k < ordered.Count; k++)
+        {
+            if (scores[k] > bestScore)
+            {
+                bestScore = scores[k];
+                bestIdx = k;
+            }
+        }
+        MoveJevJepaModel.RecordInvocation(featTicks, inferTicks, scores, bestIdx);
+
+        var take = Math.Min(topK, ordered.Count);
+        var topDomains = new List<(int Tier, DomainValue Domain, List<SlotTracker> Blockers)>(take);
+        Span<bool> used = stackalloc bool[ordered.Count];
+        for (var p = 0; p < take; p++)
+        {
+            var pickIdx = -1;
+            var pickScore = float.NegativeInfinity;
+            for (var k = 0; k < ordered.Count; k++)
+            {
+                if (!used[k] && scores[k] > pickScore)
+                {
+                    pickScore = scores[k];
+                    pickIdx = k;
+                }
+            }
+            used[pickIdx] = true;
+            topDomains.Add(ordered[pickIdx]);
+        }
+        return topDomains;
+    }
+
+    private Individual? CommitBestTouchedSnapshot(
+        int before,
+        List<SlotTracker>? bestTouched,
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestOrig,
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestApplied,
+        bool mutateInPlace = false)
+    {
+        if (bestApplied == null || bestOrig == null || bestTouched == null)
+            return null;
+
+        var origEval = CaptureEvalStatesForTrackers(bestTouched);
+        int shiftBlocker = -1, shiftPrevRoom = -1;
+        bool committedInPlace = false;
+        try
+        {
+            RestoreTouchedSnapshot(bestTouched, bestApplied);
+            var finalEst = Estimate();
+            if (_itcEvaluator != null)
+                (shiftBlocker, shiftPrevRoom) = _itcEvaluator.CaptureLastShift();
+            if (mutateInPlace && finalEst >= before && Slots.Values.All(x => x.IsAssigned))
+            {
+                currentEstimation = finalEst;
+                committedInPlace = true;
+                return this;
+            }
+
+            var result = CloneHelper.clone(this);
+            result.currentEstimation = finalEst;
+            return result;
+        }
+        finally
+        {
+            if (!committedInPlace)
+            {
+                if (origEval != null && _itcEvaluator != null)
+                {
+                    RestoreTouchedSnapshotAndEval(bestTouched, bestOrig, origEval);
+                    _itcEvaluator.TryRevertRoomShift(shiftBlocker, shiftPrevRoom);
+                }
+                else
+                {
+                    RestoreTouchedSnapshot(bestTouched, bestOrig);
+                    _itcEvaluator?.FlushAfterUndo(revertLastShift: true);
+                }
+                currentEstimation = before;
+            }
+        }
+    }
+
+    private static (long GsId, int SeriesId) SeriesMemKey(SlotTracker t) =>
+        (t.ScheduleSlot.GroupSubject.Id, t.SeriesId ?? 0);
+
+    private void NotifySeriesMemoryCommit(OnlineSeriesMemory? seriesMemory, List<SlotTracker>? touched)
+    {
+        if (seriesMemory == null || touched == null || touched.Count == 0)
+            return;
+
+        const int maxKeys = 64;
+        var keys = new HashSet<(long GsId, int SeriesId)>();
+        foreach (var t in touched)
+        {
+            keys.Add(SeriesMemKey(t));
+            if (keys.Count >= maxKeys)
+                break;
+        }
+
+        foreach (var t in touched)
+        {
+            if (keys.Count >= maxKeys)
+                break;
+
+            var gs = t.ScheduleSlot.GroupSubject;
+            var tid = gs.Teacher?.Id ?? 0;
+            if (tid != 0 && teacherSlots != null && teacherSlots.TryGetValue(tid, out var tList))
+            {
+                foreach (var n in tList)
+                {
+                    if (!n.IsAssigned)
+                        continue;
+                    keys.Add(SeriesMemKey(n));
+                    if (keys.Count >= maxKeys)
+                        break;
+                }
+            }
+
+            if (keys.Count >= maxKeys)
+                break;
+
+            if (gs.Groups != null && groupsSlots != null)
+            {
+                foreach (var g in gs.Groups)
+                {
+                    if (ConflictTopologyAnalyzer.IsSyntheticOwnGroup(g))
+                        continue;
+                    if (!groupsSlots.TryGetValue(g.Id, out var gList))
+                        continue;
+                    foreach (var n in gList)
+                    {
+                        if (!n.IsAssigned)
+                            continue;
+                        keys.Add(SeriesMemKey(n));
+                        if (keys.Count >= maxKeys)
+                            break;
+                    }
+                    if (keys.Count >= maxKeys)
+                        break;
+                }
+            }
+        }
+
+        if (keys.Count > 0)
+            seriesMemory.NotifyCommittedMove(keys);
+    }
+
+    private Individual? TryRoomAwareEvictChainSingleClone(
+        int maxEvict,
+        int attempts,
+        bool bypassJepa = false,
+        OnlineSeriesMemory? seriesMemory = null,
+        int acceptFloor = int.MinValue,
+        ConflictMemory? cbs = null,
+        bool mutateInPlace = false)
+    {
+        if (!isInit)
+            PreparePrivateGeneticCache();
+
+        var before = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
+        var allowBarrier = acceptFloor > int.MinValue && acceptFloor < before;
+        var bestAfter = int.MinValue;
+        List<SlotTracker>? bestTouched = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestOrig = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestApplied = null;
+        var bestBarrierAfter = int.MinValue;
+        List<SlotTracker>? bestBarrierTouched = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestBarrierOrig = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestBarrierApplied = null;
+        var nodeCap = Math.Max(10, Parameters?.EvictChainNodeCap ?? 400);
+        var excludedSeries = new HashSet<int>();
+        const double cliffCap = 500_000.0;
+
+        // ScanVerifyGuard MUST be disposed before cloning the winning move.
+        {
+            using var scanGuard = BeginScanVerifyGuard();
+
+            for (var i = 0; i < Math.Max(1, attempts); i++)
+            {
+                var (first, _) = SelectEvictChainHeuristicTargetWithSource(null, excludedSeries, seriesMemory);
+                if (first == null || first.AvailableDomains.Count <= 1)
+                    continue;
+                if (first.SeriesId.HasValue)
+                    excludedSeries.Add(first.SeriesId.Value);
+
+                var ranked = ScreenAndRankEvictDomains(first, maxEvict);
+                if (ranked.Count == 0)
+                {
+                    cbs?.RecordFailedAttempt(first.ScheduleSlot.GroupSubject.Id, 0.25);
+                    seriesMemory?.RecordSeriesTrialOutcome(SeriesMemKey(first), false, false, false, 0.0);
+                    continue;
+                }
+
+                var hadWin = false;
+                var hadNzNonCliff = false;
+                var hadFeas = false;
+                var maxGain = 0;
+
+                var topDomains = SelectTopEvictDomainsForSeries(first, ranked, bypassJepa);
+                foreach (var (_, target, blockers) in topDomains)
+                {
+                    var touched = CollectTouchedTrackers(first, blockers);
+                    var trialOrig = CaptureTouchedSnapshot(touched);
+                    var trialOrigEval = CaptureEvalStatesForTrackers(touched);
+                    try
+                    {
+                        if (!TryExecuteEvictChainMoveInPlace(first, target, blockers, nodeCap))
+                        {
+                            RecordEvictFailureInCbs(cbs, first, blockers);
+                            continue;
+                        }
+
+                        hadFeas = true;
+                        var after = Estimate();
+                        var delta = after - before;
+                        if (delta > 0)
+                        {
+                            hadWin = true;
+                            if (delta > maxGain)
+                                maxGain = delta;
+                            cbs?.RecordImprovement(first.ScheduleSlot.GroupSubject.Id);
+                        }
+                        else if (delta < 0 && (double)(-delta) <= cliffCap)
+                        {
+                            hadNzNonCliff = true;
+                        }
+
+                        if (after >= before && after > bestAfter)
+                        {
+                            bestAfter = after;
+                            bestTouched = touched;
+                            bestOrig = trialOrig;
+                            bestApplied = CaptureTouchedSnapshot(touched);
+                        }
+                        else if (allowBarrier &&
+                                 bestAfter == int.MinValue &&
+                                 after >= acceptFloor &&
+                                 after < before &&
+                                 after > bestBarrierAfter &&
+                                 HasClusterTrackerMoved(touched, trialOrig))
+                        {
+                            bestBarrierAfter = after;
+                            bestBarrierTouched = touched;
+                            bestBarrierOrig = trialOrig;
+                            bestBarrierApplied = CaptureTouchedSnapshot(touched);
+                        }
+                    }
+                    finally
+                    {
+                        RestoreTouchedSnapshotAndEval(touched, trialOrig, trialOrigEval);
+                        currentEstimation = before;
+                    }
+                }
+
+                if (seriesMemory != null)
+                {
+                    var gainNorm = maxGain > 0 ? Math.Asinh(maxGain / 100.0) : 0.0;
+                    seriesMemory.RecordSeriesTrialOutcome(SeriesMemKey(first), hadWin, hadNzNonCliff, hadFeas, gainNorm);
+                }
+            }
+        }
+
+        if (bestAfter > before)
+            NotifySeriesMemoryCommit(seriesMemory, bestTouched);
+        else if (bestApplied == null && bestBarrierApplied != null)
+        {
+            bestTouched = bestBarrierTouched;
+            bestOrig = bestBarrierOrig;
+            bestApplied = bestBarrierApplied;
+        }
+
+        return CommitBestTouchedSnapshot(before, bestTouched, bestOrig, bestApplied, mutateInPlace);
+    }
+
+    private static void RecordEvictFailureInCbs(ConflictMemory? cbs, SlotTracker first, List<SlotTracker> blockers)
+    {
+        if (cbs == null)
+            return;
+        var targetGsId = first.ScheduleSlot.GroupSubject.Id;
+        foreach (var b in blockers)
+        {
+            cbs.RecordBlock(
+                b.ScheduleSlot.GroupSubject.Id,
+                b.ScheduleSlot.Date.Date,
+                b.ScheduleSlot.PairNumber,
+                targetGsId);
+        }
+        if (blockers.Count == 0)
+            cbs.RecordFailedAttempt(targetGsId);
+    }
+
+    private List<SlotTracker> SelectEvictChainPortfolioTargets(
+        int count,
+        OnlineSeriesMemory? seriesMemory = null,
+        ConflictMemory? cbs = null)
+    {
+        var targets = new List<SlotTracker>(count);
+        var seen = new HashSet<SlotTracker>();
+
+        if (cbs != null && cbs.TrackedClasses > 0)
+        {
+            var cbsPool = new List<(double Heat, SlotTracker Ft)>();
+            foreach (var t in FirstTrackers)
+            {
+                if (!t.IsAssigned || !t.SeriesId.HasValue || t.AvailableDomains.Count <= 1)
+                    continue;
+                if (seriesMemory != null && seriesMemory.IsCooledDown(SeriesMemKey(t)))
+                    continue;
+                var heat = cbs.GetClassHeat(t.ScheduleSlot.GroupSubject.Id);
+                if (heat > 0.2)
+                    cbsPool.Add((heat + _random.NextDouble() * 0.25, t));
+            }
+            if (cbsPool.Count > 0)
+            {
+                cbsPool.Sort((a, b) => b.Heat.CompareTo(a.Heat));
+                var cbsQuota = Math.Min(cbsPool.Count, Math.Max(1, count / 4));
+                for (var i = 0; i < cbsQuota; i++)
+                {
+                    if (seen.Add(cbsPool[i].Ft))
+                        targets.Add(cbsPool[i].Ft);
+                }
+            }
+        }
+
+        if (_cheapEngine != null)
+        {
+            var hotspotPool = new List<SlotTracker>();
+            foreach (var (_, slots) in GetHotspotDetails(16))
+            {
+                foreach (var slot in slots)
+                {
+                    if (!Slots.TryGetValue(slot, out var tr) || !tr.IsAssigned)
+                        continue;
+                    var ft = LocalConflictQueries.FirstTrackerOfSeries(this, tr);
+                    if (!ft.IsAssigned || !ft.SeriesId.HasValue || ft.AvailableDomains.Count <= 1)
+                        continue;
+                    if (seriesMemory != null && seriesMemory.IsCooledDown(SeriesMemKey(ft)))
+                        continue;
+                    if (seen.Add(ft))
+                        hotspotPool.Add(ft);
+                }
+            }
+            Shuffle(_random, hotspotPool);
+            var hotspotQuota = Math.Min(hotspotPool.Count, Math.Max(1, (count * 3) / 4));
+            for (var i = 0; i < hotspotQuota; i++)
+                targets.Add(hotspotPool[i]);
+        }
+        else if (Parameters?.MoveJevJepaSlotValueHeatEnabled == true)
+        {
+            var rawHotspots = GetSlotValueHotspotTrackers(null);
+            var readyHotspots = new List<SlotTracker>(rawHotspots.Count);
+            foreach (var hs in rawHotspots)
+            {
+                if (seriesMemory != null && seriesMemory.IsCooledDown(SeriesMemKey(hs)))
+                    continue;
+                readyHotspots.Add(hs);
+            }
+            if (readyHotspots.Count > 0)
+            {
+                Shuffle(_random, readyHotspots);
+                var hotspotQuota = Math.Min(readyHotspots.Count, Math.Max(1, count / 2));
+                for (var i = 0; i < hotspotQuota; i++)
+                {
+                    if (seen.Add(readyHotspots[i]))
+                        targets.Add(readyHotspots[i]);
+                }
+            }
+        }
+
+        if (targets.Count < count)
+        {
+            var remainingNeed = count - targets.Count;
+            if (seriesMemory == null)
+            {
+                var explorePool = new List<SlotTracker>();
+                foreach (var t in FirstTrackers)
+                {
+                    if (!t.IsAssigned || !t.SeriesId.HasValue || t.AvailableDomains.Count <= 1)
+                        continue;
+                    if (seen.Add(t))
+                        explorePool.Add(t);
+                }
+                var n = explorePool.Count;
+                var take = Math.Min(remainingNeed, n);
+                for (var i = 0; i < take; i++)
+                {
+                    var swapIdx = _random.Next(i, n);
+                    (explorePool[i], explorePool[swapIdx]) = (explorePool[swapIdx], explorePool[i]);
+                    targets.Add(explorePool[i]);
+                }
+            }
+            else
+            {
+                var activePool = new List<SlotTracker>();
+                var freshPool = new List<SlotTracker>();
+                var otherReadyPool = new List<SlotTracker>();
+                var fallbackPool = new List<SlotTracker>();
+
+                foreach (var t in FirstTrackers)
+                {
+                    if (!t.IsAssigned || !t.SeriesId.HasValue || t.AvailableDomains.Count <= 1)
+                        continue;
+                    if (seen.Contains(t))
+                        continue;
+
+                    var key = SeriesMemKey(t);
+                    if (seriesMemory.IsCooledDown(key))
+                        fallbackPool.Add(t);
+                    else if (seriesMemory.GetActivityScore(key) >= 0.5)
+                        activePool.Add(t);
+                    else if (seriesMemory.GetProbes(key) == 0)
+                        freshPool.Add(t);
+                    else
+                        otherReadyPool.Add(t);
+                }
+
+                if (activePool.Count > 1) Shuffle(_random, activePool);
+                if (freshPool.Count > 1) Shuffle(_random, freshPool);
+                if (otherReadyPool.Count > 1) Shuffle(_random, otherReadyPool);
+                if (fallbackPool.Count > 1) Shuffle(_random, fallbackPool);
+
+                var activeCap = Math.Min(activePool.Count, Math.Max(1, remainingNeed / 2));
+                var activeUsed = 0;
+                for (; activeUsed < activeCap && targets.Count < count; activeUsed++)
+                {
+                    if (seen.Add(activePool[activeUsed]))
+                        targets.Add(activePool[activeUsed]);
+                }
+
+                foreach (var t in freshPool)
+                {
+                    if (targets.Count >= count) break;
+                    if (seen.Add(t)) targets.Add(t);
+                }
+
+                foreach (var t in otherReadyPool)
+                {
+                    if (targets.Count >= count) break;
+                    if (seen.Add(t)) targets.Add(t);
+                }
+
+                for (var i = activeUsed; i < activePool.Count && targets.Count < count; i++)
+                {
+                    if (seen.Add(activePool[i])) targets.Add(activePool[i]);
+                }
+
+                foreach (var t in fallbackPool)
+                {
+                    if (targets.Count >= count) break;
+                    if (seen.Add(t)) targets.Add(t);
+                }
+            }
+        }
+
+        return targets;
+    }
+
+    private struct PortfolioCandidateEntry
+    {
+        public SlotTracker First;
+        public int SeriesIdx;
+        public int LocalIdx;
+        public DomainValue Domain;
+        public List<SlotTracker> Blockers;
+        public float Acq;
+        public float PredD1Norm;
+        public float PredD2Norm;
+        public float PFeas;
+        public float TunnelScore;
+        public float EscapeNorm;
+        public float TabuCos;
+        public int PsiOffset;
+    }
+
+    private sealed class PortfolioTimingState
+    {
+        public long GenId = -1;
+        public double EmaSurrUs;
+        public double EmaTrialUs;
+        public int TrialSamples;
+    }
+
+    [ThreadStatic]
+    private static PortfolioTimingState? t_portfolioTimingState;
+
+    private sealed class PortfolioJepaScratch
+    {
+        public readonly LocalQueryCache QueryCache = new();
+        public readonly Dictionary<(DateTime Date, int Pair), List<SlotTracker>> PreScreenedBlockers = new(64);
+        public readonly float[] ZS = new float[MoveJevJepaModel.DModel];
+        public readonly float[] DZHatFlat = new float[32 * MoveJevJepaModel.DModel];
+        public readonly float[] HeadsFlat = new float[32 * MoveJevJepaModel.MaxHeadsOut];
+        public readonly float[] PsiBuf = new float[OnlineLatentAdapter.FeatureDim];
+        public float[] PsiPool = new float[24 * 32 * OnlineLatentAdapter.FeatureDim];
+        public float[] AcqBuf = new float[24 * 32];
+
+        public void EnsureCapacity(int count)
+        {
+            if (AcqBuf.Length < count)
+            {
+                var cap = Math.Max(count, AcqBuf.Length * 2);
+                AcqBuf = new float[cap];
+                PsiPool = new float[cap * OnlineLatentAdapter.FeatureDim];
+            }
+        }
+    }
+
+    [ThreadStatic]
+    private static PortfolioJepaScratch? t_portfolioJepaScratch;
+
+    private Individual? TryEvictChainPortfolioJepa(
+        int maxEvict,
+        OnlineLatentAdapter? onlineAdapter,
+        int baseEstimate,
+        int stagnation,
+        int bestStagnation = 0,
+        OnlineSeriesMemory? seriesMemory = null,
+        int acceptFloor = int.MinValue,
+        ConflictMemory? cbs = null,
+        LatentTabuMemory? latentTabu = null,
+        bool mutateInPlace = false)
+    {
+        if (!isInit)
+            PreparePrivateGeneticCache();
+
+        var model = MoveJevJepaModel.TryLoad(Parameters?.MoveJevJepaModelFile);
+        if (model == null)
+            return TryRoomAwareEvictChainSingleClone(maxEvict, Parameters?.EvictChainAttempts ?? 4, bypassJepa: false, seriesMemory, acceptFloor, cbs, mutateInPlace);
+
+        var before = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
+        var allowBarrier = acceptFloor > int.MinValue && acceptFloor < before;
+        var numSeries = Math.Clamp(Parameters!.MoveJevJepaPortfolioSeries, 2, 24);
+        var capPerSeries = Math.Clamp(Parameters.MoveJevJepaMaxCandidates, 2, 32);
+        var globalTopK = Math.Clamp(Parameters.MoveJevJepaGlobalTopK, 1, 12);
+        var lambdaCost = (float)Math.Clamp(Parameters.MoveJevJepaCostPenalty, 0.0, 5.0);
+        var skipThreshold = (float)Parameters.MoveJevJepaSkipThreshold;
+        var useDelta12 = Parameters.MoveJevJepaUseDelta12;
+        var useTta = onlineAdapter != null && Parameters.MoveJevJepaOnlineAdapterEnabled;
+        var ucbBeta = useTta
+            ? (float)(Math.Clamp(Parameters.MoveJevJepaTtaUcbBeta, 0.0, 2.0) * Math.Min(1.0, Math.Max(0, stagnation) / 20.0))
+            : 0f;
+
+        var targets = SelectEvictChainPortfolioTargets(numSeries, seriesMemory, cbs);
+        if (targets.Count == 0)
+            return null;
+
+        var scratch = t_moveJepaScratch ??= new MoveJevJepaScratch();
+        var pScratch = t_portfolioJepaScratch ??= new PortfolioJepaScratch();
+        pScratch.EnsureCapacity(targets.Count * capPerSeries);
+        pScratch.QueryCache.Reset(this);
+
+        var entries = new List<PortfolioCandidateEntry>(targets.Count * Math.Min(capPerSeries, 12));
+        Span<float> zBasin = stackalloc float[MoveJevJepaModel.DModel];
+        Span<float> zNext = stackalloc float[MoveJevJepaModel.DModel];
+        zBasin.Clear();
+        var basinCount = 0;
+        long totalFeatTicks = 0;
+        long totalInferTicks = 0;
+        var bestGlobalIdx = -1;
+        var bestGlobalAcq = float.NegativeInfinity;
+
+        for (var targetIdx = 0; targetIdx < targets.Count; targetIdx++)
+        {
+            var first = targets[targetIdx];
+            pScratch.PreScreenedBlockers.Clear();
+            var ranked = ScreenAndRankEvictDomains(first, maxEvict, pScratch.QueryCache, pScratch.PreScreenedBlockers);
+            if (ranked.Count == 0)
+            {
+                cbs?.RecordFailedAttempt(first.ScheduleSlot.GroupSubject.Id, 0.25);
+                seriesMemory?.RecordSeriesTrialOutcome(SeriesMemKey(first), false, false, false, 0.0);
+                continue;
+            }
+
+            var ordered = ranked.OrderBy(x => x.Tier).Take(capPerSeries).ToList();
+            var kCount = ordered.Count;
+
+            var tFeat0 = Stopwatch.GetTimestamp();
+            var (preNodes, actions) = LocalMoveFeatures.ExtractForCandidates(
+                this,
+                first,
+                ordered,
+                trustTierForTwoHop: true,
+                queryCache: pScratch.QueryCache,
+                preScreenedBlockers: pScratch.PreScreenedBlockers);
+            totalFeatTicks += Stopwatch.GetTimestamp() - tFeat0;
+
+            var numHeads = model.NumHeads;
+            var tInf0 = Stopwatch.GetTimestamp();
+            model.ScoreCandidatesWithLatents(
+                preNodes,
+                actions,
+                scratch,
+                pScratch.ZS,
+                pScratch.DZHatFlat.AsSpan(0, kCount * MoveJevJepaModel.DModel),
+                pScratch.HeadsFlat.AsSpan(0, kCount * numHeads),
+                out var sG);
+            totalInferTicks += Stopwatch.GetTimestamp() - tInf0;
+
+            for (var d = 0; d < MoveJevJepaModel.DModel; d++)
+                zBasin[d] += pScratch.ZS[d];
+            basinCount++;
+
+            var rankHeadOffset = useDelta12 ? 1 : 0;
+            var sumRank = 0f;
+            var sumRank12 = 0f;
+            for (var k = 0; k < kCount; k++)
+            {
+                sumRank += pScratch.HeadsFlat[k * numHeads + rankHeadOffset];
+                sumRank12 += pScratch.HeadsFlat[k * numHeads + 1];
+            }
+            var meanRank = sumRank / kCount;
+            var meanRank12 = sumRank12 / kCount;
+            var stalePenalty = seriesMemory != null
+                ? 0.25f * Math.Min(4, seriesMemory.GetFailStreak(SeriesMemKey(first)))
+                : 0f;
+
+            pScratch.EnsureCapacity(entries.Count + kCount);
+            for (var k = 0; k < kCount; k++)
+            {
+                var headsK = pScratch.HeadsFlat.AsSpan(k * numHeads, numHeads);
+                var dzK = pScratch.DZHatFlat.AsSpan(k * MoveJevJepaModel.DModel, MoveJevJepaModel.DModel);
+                var escapeNorm = MoveJevJepaModel.ComputeL2Norm(dzK);
+                var tabuCos = 0f;
+                if (latentTabu != null)
+                {
+                    for (var d = 0; d < MoveJevJepaModel.DModel; d++)
+                        zNext[d] = pScratch.ZS[d] + dzK[d];
+                    tabuCos = latentTabu.MaxCosineSimilarity(zNext);
+                }
+
+                var costProxy = model.HasLearnedCostHead
+                    ? MathF.Max(0f, headsK[6])
+                    : MoveJevJepaModel.ComputeBlockerCostProxy(ordered[k].Tier, ordered[k].Blockers.Count);
+                var vBase = model.ComputeCrossSeriesBaseScore(headsK, meanRank, sG, useDelta12);
+                var tunnelScore = model.ComputeTunnelScore(headsK, meanRank12);
+
+                float vTotal;
+                int psiOffset;
+                if (useTta)
+                {
+                    OnlineLatentAdapter.BuildFeatures(headsK, sG, costProxy, pScratch.ZS, dzK, pScratch.PsiBuf);
+                    var (resid, std) = onlineAdapter!.ScoreResidualAndStd(pScratch.PsiBuf);
+                    vTotal = vBase + resid + ucbBeta * std;
+                    psiOffset = entries.Count * OnlineLatentAdapter.FeatureDim;
+                    pScratch.PsiBuf.AsSpan().CopyTo(pScratch.PsiPool.AsSpan(psiOffset, OnlineLatentAdapter.FeatureDim));
+                }
+                else
+                {
+                    vTotal = vBase;
+                    psiOffset = -1;
+                }
+
+                vTotal -= stalePenalty;
+                var acq = MoveJevJepaModel.ComputeCostNormalizedAcquisition(vTotal, costProxy, lambdaCost);
+                var pFeas = 1f / (1f + MathF.Exp(-Math.Clamp(headsK[4], -20f, 20f)));
+                var idx = entries.Count;
+                pScratch.AcqBuf[idx] = acq;
+                if (acq > bestGlobalAcq)
+                {
+                    bestGlobalAcq = acq;
+                    bestGlobalIdx = idx;
+                }
+
+                entries.Add(new PortfolioCandidateEntry
+                {
+                    First = first,
+                    SeriesIdx = targetIdx,
+                    LocalIdx = k,
+                    Domain = ordered[k].Domain,
+                    Blockers = ordered[k].Blockers,
+                    Acq = acq,
+                    PredD1Norm = headsK[2],
+                    PredD2Norm = headsK[3],
+                    PFeas = pFeas,
+                    TunnelScore = tunnelScore,
+                    EscapeNorm = escapeNorm,
+                    TabuCos = tabuCos,
+                    PsiOffset = psiOffset,
+                });
+            }
+        }
+
+        if (entries.Count == 0 || bestGlobalIdx < 0)
+            return null;
+
+        var skippedDeadEnd = bestGlobalAcq < skipThreshold;
+        var bestIsNonTier01 = entries[bestGlobalIdx].LocalIdx != 0;
+        MoveJevJepaModel.RecordPortfolioInvocation(
+            totalFeatTicks,
+            totalInferTicks,
+            pScratch.AcqBuf.AsSpan(0, entries.Count),
+            bestIsNonTier01,
+            skippedDeadEnd);
+        if (skippedDeadEnd)
+            return null;
+
+        var timing = t_portfolioTimingState ??= new PortfolioTimingState();
+        var curGen = MoveJevJepaModel.TelemetryGeneration;
+        if (timing.GenId != curGen)
+        {
+            timing.GenId = curGen;
+            timing.EmaSurrUs = 0.0;
+            timing.EmaTrialUs = 0.0;
+            timing.TrialSamples = 0;
+        }
+        var surrUs = (totalFeatTicks + totalInferTicks) * (1_000_000.0 / Stopwatch.Frequency);
+        timing.EmaSurrUs = timing.EmaSurrUs <= 0.0 ? surrUs : (0.9 * timing.EmaSurrUs + 0.1 * surrUs);
+
+        var effectiveTopK = globalTopK;
+        if (Parameters.MoveJevJepaAdaptiveTopK && timing.TrialSamples >= 5)
+        {
+            var maxTopK = Math.Max(globalTopK, Math.Clamp(Parameters.MoveJevJepaMaxGlobalTopK, 1, 16));
+            effectiveTopK = Math.Clamp(
+                (int)Math.Ceiling(2.5 * timing.EmaSurrUs / Math.Max(100.0, timing.EmaTrialUs)),
+                globalTopK,
+                maxTopK);
+        }
+
+        var take = Math.Min(effectiveTopK, entries.Count);
+        var selectedIndices = new int[take];
+        var used = new bool[entries.Count];
+        var seriesPickCount = new int[targets.Count];
+        var pickedCount = 0;
+
+        for (var p = 0; p < take; p++)
+        {
+            var pickIdx = -1;
+            var pickAcq = float.NegativeInfinity;
+            for (var i = 0; i < entries.Count; i++)
+            {
+                if (!used[i] && seriesPickCount[entries[i].SeriesIdx] < 2 && entries[i].Acq > pickAcq)
+                {
+                    pickAcq = entries[i].Acq;
+                    pickIdx = i;
+                }
+            }
+            if (pickIdx < 0)
+                break;
+            used[pickIdx] = true;
+            seriesPickCount[entries[pickIdx].SeriesIdx]++;
+            selectedIndices[pickedCount++] = pickIdx;
+        }
+        while (pickedCount < take)
+        {
+            var pickIdx = -1;
+            var pickAcq = float.NegativeInfinity;
+            for (var i = 0; i < entries.Count; i++)
+            {
+                if (!used[i] && entries[i].Acq > pickAcq)
+                {
+                    pickAcq = entries[i].Acq;
+                    pickIdx = i;
+                }
+            }
+            if (pickIdx < 0)
+                break;
+            used[pickIdx] = true;
+            selectedIndices[pickedCount++] = pickIdx;
+        }
+
+        var bestAfter = int.MinValue;
+        List<SlotTracker>? bestTouched = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestOrig = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestApplied = null;
+        var bestBarrierScore = float.NegativeInfinity;
+        List<SlotTracker>? bestBarrierTouched = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestBarrierOrig = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestBarrierApplied = null;
+        var nodeCap = Math.Max(10, Parameters.EvictChainNodeCap);
+        var memDeltaScale = onlineAdapter?.CurrentDeltaScale ?? 0.0;
+        var memCliffCap = memDeltaScale > 0.0 ? Math.Max(50_000.0, 1000.0 * memDeltaScale) : 500_000.0;
+        var seriesOutcomes = seriesMemory != null
+            ? new Dictionary<(long GsId, int SeriesId), (bool HadWin, bool HadNzNonCliff, bool HadFeas, int MaxGain)>(targets.Count)
+            : null;
+
+        // ScanVerifyGuard MUST be disposed before cloning the winning move.
+        {
+            using var scanGuard = BeginScanVerifyGuard();
+
+            for (var sIdx = 0; sIdx < pickedCount; sIdx++)
+            {
+                var idx = selectedIndices[sIdx];
+                var entry = entries[idx];
+                var touched = CollectTouchedTrackers(entry.First, entry.Blockers);
+                var trialOrig = CaptureTouchedSnapshot(touched);
+                var trialOrigEval = CaptureEvalStatesForTrackers(touched);
+                var tTrial0 = Stopwatch.GetTimestamp();
+                var sKey = SeriesMemKey(entry.First);
+                if (seriesOutcomes != null && !seriesOutcomes.ContainsKey(sKey))
+                    seriesOutcomes[sKey] = default;
+
+                try
+                {
+                    if (!TryExecuteEvictChainMoveInPlace(entry.First, entry.Domain, entry.Blockers, nodeCap))
+                    {
+                        RecordEvictFailureInCbs(cbs, entry.First, entry.Blockers);
+                        if (useTta && entry.PsiOffset >= 0)
+                        {
+                            var psi = pScratch.PsiPool.AsSpan(entry.PsiOffset, OnlineLatentAdapter.FeatureDim);
+                            onlineAdapter!.Update(psi,
+                                onlineAdapter.ComputeAdaptiveResidualTarget(false, 0, entry.PredD1Norm, Parameters.MoveJevJepaStrictPosTta));
+                        }
+                        continue;
+                    }
+
+                    var after = Estimate();
+                    var delta = after - before;
+                    if (seriesOutcomes != null)
+                    {
+                        var st = seriesOutcomes[sKey];
+                        st.HadFeas = true;
+                        if (delta > 0)
+                        {
+                            st.HadWin = true;
+                            if (delta > st.MaxGain)
+                                st.MaxGain = delta;
+                        }
+                        else if (delta < 0 && (double)(-delta) <= memCliffCap)
+                        {
+                            st.HadNzNonCliff = true;
+                        }
+                        seriesOutcomes[sKey] = st;
+                    }
+
+                    if (delta > 0)
+                        cbs?.RecordImprovement(entry.First.ScheduleSlot.GroupSubject.Id);
+
+                    if (useTta && entry.PsiOffset >= 0)
+                    {
+                        var psi = pScratch.PsiPool.AsSpan(entry.PsiOffset, OnlineLatentAdapter.FeatureDim);
+                        onlineAdapter!.Update(psi,
+                            onlineAdapter.ComputeAdaptiveResidualTarget(true, delta, entry.PredD1Norm, Parameters.MoveJevJepaStrictPosTta));
+                    }
+
+                    if (after >= before && after > bestAfter)
+                    {
+                        bestAfter = after;
+                        bestTouched = touched;
+                        bestOrig = trialOrig;
+                        bestApplied = CaptureTouchedSnapshot(touched);
+                    }
+                    else if (allowBarrier &&
+                             bestAfter == int.MinValue &&
+                             after >= acceptFloor &&
+                             after < before &&
+                             HasClusterTrackerMoved(touched, trialOrig))
+                    {
+                        var scaleB = memDeltaScale > 0.0 ? memDeltaScale : 100.0;
+                        var lossNorm = (float)((after - before) / scaleB);
+                        var wLat = (float)Math.Clamp(Parameters.LatentBarrierWeight, 0.0, 5.0);
+                        var barrierScore = lossNorm + wLat * (entry.EscapeNorm + 0.75f * entry.PredD2Norm - 1.5f * entry.TabuCos);
+                        if (barrierScore > bestBarrierScore)
+                        {
+                            bestBarrierScore = barrierScore;
+                            bestBarrierTouched = touched;
+                            bestBarrierOrig = trialOrig;
+                            bestBarrierApplied = CaptureTouchedSnapshot(touched);
+                        }
+                    }
+                }
+                finally
+                {
+                    RestoreTouchedSnapshotAndEval(touched, trialOrig, trialOrigEval);
+                    currentEstimation = before;
+                    var trialUs = (Stopwatch.GetTimestamp() - tTrial0) * (1_000_000.0 / Stopwatch.Frequency);
+                    timing.EmaTrialUs = timing.TrialSamples == 0 ? trialUs : (0.9 * timing.EmaTrialUs + 0.1 * trialUs);
+                    timing.TrialSamples++;
+                }
+            }
+
+            if (seriesOutcomes != null)
+            {
+                var scaleForGain = memDeltaScale > 0.0 ? memDeltaScale : 100.0;
+                foreach (var kv in seriesOutcomes)
+                {
+                    var (hadWin, hadNzNonCliff, hadFeas, maxGain) = kv.Value;
+                    var gainNorm = maxGain > 0 ? Math.Asinh(maxGain / scaleForGain) : 0.0;
+                    seriesMemory!.RecordSeriesTrialOutcome(kv.Key, hadWin, hadNzNonCliff, hadFeas, gainNorm);
+                }
+            }
+
+            // Module B: 2-step non-monotone latent tunneling when 1-step trials stall
+            var tunnelStag = bestStagnation > 0 ? bestStagnation : stagnation;
+            if (bestAfter <= before &&
+                Parameters.MoveJevJepaTunnelEnabled &&
+                tunnelStag >= Parameters.MoveJevJepaTunnelMinStagnation)
+            {
+                var minNetPred = (float)Parameters.MoveJevJepaTunnelMinNetPred;
+                var minUnlockPred = minNetPred > 0f ? 0.10f : -5.0f;
+                var minPFeas = minNetPred > 0f ? 0.55f : 0.4f;
+                var triggerIdx = -1;
+                var bestBandScore = float.NegativeInfinity;
+                for (var i = 0; i < entries.Count; i++)
+                {
+                    var entry = entries[i];
+                    if (entry.PredD1Norm >= -2.0f &&
+                        entry.PredD1Norm < 0.05f &&
+                        entry.PredD2Norm >= minUnlockPred &&
+                        (entry.PredD1Norm + entry.PredD2Norm) >= minNetPred &&
+                        entry.PFeas >= minPFeas &&
+                        entry.TunnelScore > bestBandScore)
+                    {
+                        bestBandScore = entry.TunnelScore;
+                        triggerIdx = i;
+                    }
+                }
+                if (triggerIdx >= 0)
+                {
+                    var deltaScale = onlineAdapter?.CurrentDeltaScale ?? 0.0;
+                    TryRunTwoStepTunnelInPlace(
+                        model, entries[triggerIdx], before, nodeCap,
+                        ref bestAfter, ref bestTouched, ref bestOrig, ref bestApplied, scratch, deltaScale);
+                }
+            }
+        }
+
+        if (bestAfter == int.MinValue)
+        {
+            if (latentTabu != null && basinCount > 0 && stagnation >= 15)
+            {
+                var invB = 1f / basinCount;
+                for (var d = 0; d < MoveJevJepaModel.DModel; d++)
+                    zBasin[d] *= invB;
+                latentTabu.Push(zBasin);
+            }
+            if (bestApplied == null && bestBarrierApplied != null)
+            {
+                bestTouched = bestBarrierTouched;
+                bestOrig = bestBarrierOrig;
+                bestApplied = bestBarrierApplied;
+            }
+        }
+
+        if (bestAfter > before)
+            NotifySeriesMemoryCommit(seriesMemory, bestTouched);
+
+        return CommitBestTouchedSnapshot(before, bestTouched, bestOrig, bestApplied, mutateInPlace);
+    }
+
+    private void TryRunTwoStepTunnelInPlace(
+        MoveJevJepaModel model,
+        PortfolioCandidateEntry a1,
+        int before,
+        int nodeCap,
+        ref int bestAfter,
+        ref List<SlotTracker>? bestTouched,
+        ref List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestOrig,
+        ref List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestApplied,
+        MoveJevJepaScratch scratch,
+        double deltaScale = 0.0)
+    {
+        // Capture local neighbors BEFORE applying a1 so same-day peers that become
+        // separated by a1's move remain visible as follow-up targets.
+        var preLocalNodes = LocalMoveFeatures.CollectLocalNodes(this, a1.First);
+        var touched1 = CollectTouchedTrackers(a1.First, a1.Blockers);
+        var orig1 = CaptureTouchedSnapshot(touched1);
+        var orig1Eval = CaptureEvalStatesForTrackers(touched1);
+        var orig1Map = new Dictionary<SlotTracker, (SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>(orig1.Count);
+        foreach (var item in orig1)
+            orig1Map[item.Tracker] = item;
+
+        try
+        {
+            if (!TryExecuteEvictChainMoveInPlace(a1.First, a1.Domain, a1.Blockers, nodeCap))
+            {
+                MoveJevJepaModel.RecordTunnelAttempt(false);
+                return;
+            }
+
+            var after1 = Estimate();
+            currentEstimation = after1;
+            if (after1 > before && after1 > bestAfter)
+            {
+                bestAfter = after1;
+                bestTouched = touched1;
+                bestOrig = orig1;
+                bestApplied = CaptureTouchedSnapshot(touched1);
+                MoveJevJepaModel.RecordTunnelAttempt(true);
+                return;
+            }
+            if (after1 < before)
+            {
+                var maxDrop = deltaScale > 0.0
+                    ? Math.Max(200.0, 3.0 * deltaScale)
+                    : Math.Max(500.0, 0.05 * Math.Abs((double)before));
+                if ((before - after1) > maxDrop)
+                {
+                    MoveJevJepaModel.RecordTunnelAttempt(false);
+                    return;
+                }
+            }
+
+            var followUpPool = new List<SlotTracker>(5);
+            var seenFu = new HashSet<(long GsId, int? SeriesId)>
+            {
+                (a1.First.ScheduleSlot.GroupSubject.Id, a1.First.SeriesId)
+            };
+
+            void AddFollowUps(IEnumerable<SlotTracker> candidates, int maxTotal = 5)
+            {
+                foreach (var c in candidates)
+                {
+                    if (followUpPool.Count >= maxTotal)
+                        break;
+                    var ft = LocalConflictQueries.FirstTrackerOfSeries(this, c);
+                    var key = (ft.ScheduleSlot.GroupSubject.Id, ft.SeriesId);
+                    if (!ft.IsAssigned || ft.AvailableDomains.Count <= 1 || !seenFu.Add(key))
+                        continue;
+                    followUpPool.Add(ft);
+                }
+            }
+
+            AddFollowUps(a1.Blockers);
+            var a1DiscId = a1.First.ScheduleSlot.GroupSubject.Subject?.DisciplineId ?? 0;
+            if (a1DiscId != 0 && followUpPool.Count < 5)
+            {
+                var targetDay = a1.First.ScheduleSlot.Date.DayOfWeek;
+                var targetPair = a1.First.ScheduleSlot.PairNumber;
+                var diffCohort = new List<SlotTracker>(3);
+                var sameCohort = new List<SlotTracker>(3);
+                foreach (var ft in FirstTrackers)
+                {
+                    if (!ft.IsAssigned || ft.AvailableDomains.Count <= 1)
+                        continue;
+                    if ((ft.ScheduleSlot.GroupSubject.Subject?.DisciplineId ?? 0) != a1DiscId)
+                        continue;
+                    var key = (ft.ScheduleSlot.GroupSubject.Id, ft.SeriesId);
+                    if (seenFu.Contains(key))
+                        continue;
+                    bool diffSlot = ft.ScheduleSlot.Date.DayOfWeek != targetDay
+                        || ft.ScheduleSlot.PairNumber != targetPair;
+                    if (diffSlot)
+                    {
+                        diffCohort.Add(ft);
+                        if (diffCohort.Count >= 3)
+                            break;
+                    }
+                    else if (sameCohort.Count < 3)
+                    {
+                        sameCohort.Add(ft);
+                    }
+                }
+                int cohortCap = Math.Min(5, followUpPool.Count + 3);
+                AddFollowUps(diffCohort, cohortCap);
+                AddFollowUps(sameCohort, cohortCap);
+            }
+            AddFollowUps(preLocalNodes);
+            AddFollowUps(LocalMoveFeatures.CollectLocalNodes(this, a1.First));
+
+            var step2Candidates = new List<(SlotTracker Fu, DomainValue Dom, List<SlotTracker> Blockers, float Score)>();
+            Span<float> fuScores = stackalloc float[8];
+            foreach (var fu in followUpPool)
+            {
+                var fuRanked = ScreenAndRankEvictDomains(fu, maxEvict: 2);
+                if (fuRanked.Count == 0)
+                    continue;
+                var fuOrdered = fuRanked.OrderBy(x => x.Tier).Take(8).ToList();
+                var (preNodes2, actions2) = LocalMoveFeatures.ExtractForCandidates(this, fu, fuOrdered, trustTierForTwoHop: true);
+                var scSlice = fuScores[..fuOrdered.Count];
+                model.ScoreCandidates(preNodes2, actions2, scratch, useDelta12: false, scSlice);
+                for (var k = 0; k < fuOrdered.Count; k++)
+                    step2Candidates.Add((fu, fuOrdered[k].Domain, fuOrdered[k].Blockers, scSlice[k]));
+            }
+
+            if (step2Candidates.Count == 0)
+            {
+                MoveJevJepaModel.RecordTunnelAttempt(false);
+                return;
+            }
+
+            var maxFollowUps = Math.Clamp(Parameters?.MoveJevJepaTunnelMaxFollowUps ?? 3, 1, 8);
+            var take2 = Math.Min(maxFollowUps, step2Candidates.Count);
+            var used2 = new bool[step2Candidates.Count];
+            var tunnelWon = false;
+
+            for (var p = 0; p < take2; p++)
+            {
+                var pickIdx = -1;
+                var pickScore = float.NegativeInfinity;
+                for (var i = 0; i < step2Candidates.Count; i++)
+                {
+                    if (!used2[i] && step2Candidates[i].Score > pickScore)
+                    {
+                        pickScore = step2Candidates[i].Score;
+                        pickIdx = i;
+                    }
+                }
+                used2[pickIdx] = true;
+                var (fu, dom2, blockers2, _) = step2Candidates[pickIdx];
+
+                var touched2 = CollectTouchedTrackers(fu, blockers2);
+                var orig2 = CaptureTouchedSnapshot(touched2);
+                var orig2Eval = CaptureEvalStatesForTrackers(touched2);
+                try
+                {
+                    if (!TryExecuteEvictChainMoveInPlace(fu, dom2, blockers2, nodeCap))
+                        continue;
+
+                    var after2 = Estimate();
+                    if (after2 > before && after2 > bestAfter)
+                    {
+                        var orig2Map = new Dictionary<SlotTracker, (SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>(orig2.Count);
+                        foreach (var item in orig2)
+                            orig2Map[item.Tracker] = item;
+
+                        var unionSet = new HashSet<SlotTracker>(touched1);
+                        var unionTouched = new List<SlotTracker>(touched1.Count + touched2.Count);
+                        unionTouched.AddRange(touched1);
+                        foreach (var t in touched2)
+                        {
+                            if (unionSet.Add(t))
+                                unionTouched.Add(t);
+                        }
+
+                        var unionOrig = new List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>(unionTouched.Count);
+                        foreach (var t in unionTouched)
+                        {
+                            if (orig1Map.TryGetValue(t, out var s1))
+                                unionOrig.Add(s1);
+                            else if (orig2Map.TryGetValue(t, out var s2))
+                                unionOrig.Add(s2);
+                        }
+
+                        bestAfter = after2;
+                        bestTouched = unionTouched;
+                        bestOrig = unionOrig;
+                        bestApplied = CaptureTouchedSnapshot(unionTouched);
+                        tunnelWon = true;
+                    }
+                }
+                finally
+                {
+                    RestoreTouchedSnapshotAndEval(touched2, orig2, orig2Eval);
+                    currentEstimation = after1;
+                }
+            }
+
+            MoveJevJepaModel.RecordTunnelAttempt(tunnelWon);
+        }
+        finally
+        {
+            RestoreTouchedSnapshotAndEval(touched1, orig1, orig1Eval);
+            currentEstimation = before;
+        }
+    }
+
+    internal Individual? TryLatentGuidedChainPerturb(
+        int maxMilliseconds,
+        int lossBudget,
+        int moves,
+        LatentTabuMemory? tabuMemory,
+        int baseEstimate,
+        OnlineLatentAdapter? onlineAdapter = null)
+    {
+        var model = MoveJevJepaModel.TryLoad(Parameters?.MoveJevJepaModelFile);
+        if (model == null)
+            return null;
+
+        var stopwatch = Stopwatch.StartNew();
+        var work = CloneHelper.clone(this);
+        var startScore = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
+        work.currentEstimation = startScore;
+        if (!work.isInit)
+            work.PreparePrivateGeneticCache();
+
+        var refScore = baseEstimate != 0 ? Math.Abs(baseEstimate) : (startScore != 0 ? Math.Abs(startScore) : 20000);
+        var adaptiveScale = onlineAdapter?.CurrentDeltaScale ?? 0.0;
+        var scaleV = adaptiveScale > 0.0 ? adaptiveScale : Math.Max(1.0, 0.05 * refScore);
+        var alpha = (float)Math.Clamp(Parameters!.MoveJevJepaLatentIlsEscapeWeight, 0.0, 10.0);
+        var beta = (float)Math.Clamp(Parameters.MoveJevJepaLatentIlsUnlockWeight, 0.0, 10.0);
+        var eta = (float)Math.Clamp(Parameters.MoveJevJepaLatentIlsTabuWeight, 0.0, 10.0);
+        var numSeries = Math.Clamp(Parameters.MoveJevJepaLatentIlsCandidates, 2, 24);
+        var capPerSeries = Math.Clamp(Parameters.MoveJevJepaMaxCandidates, 2, 16);
+        var nodeCap = Math.Max(10, Parameters.EvictChainNodeCap);
+
+        var scratch = t_moveJepaScratch ??= new MoveJevJepaScratch();
+        var pScratch = t_portfolioJepaScratch ??= new PortfolioJepaScratch();
+        Span<float> zBasin = stackalloc float[MoveJevJepaModel.DModel];
+        Span<float> zNext = stackalloc float[MoveJevJepaModel.DModel];
+        var kickEntries = new List<(SlotTracker First, DomainValue Domain, List<SlotTracker> Blockers, float KickScore, float EscapeNorm, float TabuCos)>(numSeries * capPerSeries);
+
+        var appliedAny = false;
+        var moveCount = Math.Max(1, moves);
+        for (var step = 0; step < moveCount; step++)
+        {
+            if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
+                break;
+
+            var targets = work.SelectEvictChainPortfolioTargets(numSeries);
+            if (targets.Count == 0)
+                break;
+
+            zBasin.Clear();
+            var basinCount = 0;
+            kickEntries.Clear();
+
+            var remainingLoss = Math.Max(1, lossBudget - Math.Max(0, startScore - work.currentEstimation));
+            var budgetNorm = (float)Math.Asinh(remainingLoss / scaleV);
+
+            // First pass per target series pools z_s into zBasin so step 0 marks the stagnated basin tabu
+            pScratch.QueryCache.Reset(work);
+            var scoredTargets = new List<(SlotTracker First, List<(int Tier, DomainValue Domain, List<SlotTracker> Blockers)> Ordered, float[] ZS, float[] DZFlat, float[] HeadsFlat)>(targets.Count);
+            foreach (var first in targets)
+            {
+                if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
+                    break;
+                pScratch.PreScreenedBlockers.Clear();
+                var ranked = work.ScreenAndRankEvictDomains(first, Parameters.EvictChainMaxClasses, pScratch.QueryCache, pScratch.PreScreenedBlockers);
+                if (ranked.Count == 0)
+                    continue;
+
+                var ordered = ranked.OrderBy(x => x.Tier).Take(capPerSeries).ToList();
+                var kCount = ordered.Count;
+                var (preNodes, actions) = LocalMoveFeatures.ExtractForCandidates(
+                    work,
+                    first,
+                    ordered,
+                    trustTierForTwoHop: true,
+                    queryCache: pScratch.QueryCache,
+                    preScreenedBlockers: pScratch.PreScreenedBlockers);
+
+                var numHeads = model.NumHeads;
+                model.ScoreCandidatesWithLatents(
+                    preNodes,
+                    actions,
+                    scratch,
+                    pScratch.ZS,
+                    pScratch.DZHatFlat.AsSpan(0, kCount * MoveJevJepaModel.DModel),
+                    pScratch.HeadsFlat.AsSpan(0, kCount * numHeads),
+                    out _);
+
+                for (var d = 0; d < MoveJevJepaModel.DModel; d++)
+                    zBasin[d] += pScratch.ZS[d];
+                basinCount++;
+
+                var zSCopy = new float[MoveJevJepaModel.DModel];
+                var dzCopy = new float[kCount * MoveJevJepaModel.DModel];
+                var hCopy = new float[kCount * numHeads];
+                pScratch.ZS.AsSpan().CopyTo(zSCopy);
+                pScratch.DZHatFlat.AsSpan(0, kCount * MoveJevJepaModel.DModel).CopyTo(dzCopy);
+                pScratch.HeadsFlat.AsSpan(0, kCount * numHeads).CopyTo(hCopy);
+                scoredTargets.Add((first, ordered, zSCopy, dzCopy, hCopy));
+            }
+
+            if (scoredTargets.Count == 0)
+                break;
+
+            if (step == 0 && basinCount > 0)
+            {
+                var invB = 1f / basinCount;
+                for (var d = 0; d < MoveJevJepaModel.DModel; d++)
+                    zBasin[d] *= invB;
+                tabuMemory?.Push(zBasin);
+            }
+
+            foreach (var (first, ordered, zS, dzFlat, headsFlat) in scoredTargets)
+            {
+                var kCount = ordered.Count;
+                var numHeads = model.NumHeads;
+                var sumRank12 = 0f;
+                for (var k = 0; k < kCount; k++)
+                    sumRank12 += headsFlat[k * numHeads + 1];
+                var meanRank12 = sumRank12 / kCount;
+
+                for (var k = 0; k < kCount; k++)
+                {
+                    var hK = headsFlat.AsSpan(k * numHeads, numHeads);
+                    var dzK = dzFlat.AsSpan(k * MoveJevJepaModel.DModel, MoveJevJepaModel.DModel);
+                    var escapeNorm = MoveJevJepaModel.ComputeL2Norm(dzK);
+                    for (var d = 0; d < MoveJevJepaModel.DModel; d++)
+                        zNext[d] = zS[d] + dzK[d];
+                    var tabuCos = tabuMemory != null ? tabuMemory.MaxCosineSimilarity(zNext) : 0f;
+                    var pFeas = 1f / (1f + MathF.Exp(-Math.Clamp(hK[4], -20f, 20f)));
+                    var logPFeas = MathF.Log(Math.Clamp(pFeas, 1e-4f, 1f));
+                    var kickScore = MoveJevJepaModel.ComputeLatentKickScore(
+                        escapeNorm, hK[2], hK[3], hK[1] - meanRank12, logPFeas, budgetNorm, tabuCos, alpha, beta, eta);
+                    kickEntries.Add((first, ordered[k].Domain, ordered[k].Blockers, kickScore, escapeNorm, tabuCos));
+                }
+            }
+
+            if (kickEntries.Count == 0)
+                break;
+
+            var tryCount = Math.Min(4, kickEntries.Count);
+            var used = new bool[kickEntries.Count];
+            var stepApplied = false;
+            float topEsc = 0f, topCos = 0f;
+
+            for (var p = 0; p < tryCount; p++)
+            {
+                if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
+                    break;
+                var pickIdx = -1;
+                var pickScore = float.NegativeInfinity;
+                for (var i = 0; i < kickEntries.Count; i++)
+                {
+                    if (!used[i] && kickEntries[i].KickScore > pickScore)
+                    {
+                        pickScore = kickEntries[i].KickScore;
+                        pickIdx = i;
+                    }
+                }
+                used[pickIdx] = true;
+                var ke = kickEntries[pickIdx];
+                if (p == 0)
+                {
+                    topEsc = ke.EscapeNorm;
+                    topCos = ke.TabuCos;
+                }
+
+                var touched = work.CollectTouchedTrackers(ke.First, ke.Blockers);
+                var orig = CaptureTouchedSnapshot(touched);
+                var origEval = work.CaptureEvalStatesForTrackers(touched);
+                var prevEst = work.currentEstimation;
+                try
+                {
+                    if (!work.TryExecuteEvictChainMoveInPlace(ke.First, ke.Domain, ke.Blockers, nodeCap))
+                    {
+                        work.RestoreTouchedSnapshotAndEval(touched, orig, origEval);
+                        work.currentEstimation = prevEst;
+                        continue;
+                    }
+                    var after = work.Estimate();
+                    if (after >= startScore - lossBudget && work.Slots.Values.All(x => x.IsAssigned))
+                    {
+                        work.currentEstimation = after;
+                        appliedAny = true;
+                        stepApplied = true;
+                        tabuMemory?.RecordKick(true, ke.EscapeNorm, ke.TabuCos);
+                        break;
+                    }
+                    work.RestoreTouchedSnapshotAndEval(touched, orig, origEval);
+                    work.currentEstimation = prevEst;
+                }
+                catch
+                {
+                    work.RestoreTouchedSnapshotAndEval(touched, orig, origEval);
+                    work.currentEstimation = prevEst;
+                    throw;
+                }
+            }
+
+            if (!stepApplied)
+            {
+                tabuMemory?.RecordKick(false, topEsc, topCos);
+                break;
+            }
+        }
+
+        return appliedAny ? work : null;
+    }
+
     internal Individual? TryEvictChainMoveHeuristic(
         int maxEvict = 8,
         int? targetSeriesId = null,
-        HashSet<int>? excludedSeriesIds = null)
+        HashSet<int>? excludedSeriesIds = null,
+        bool bypassJepa = false,
+        bool mutateInPlace = false)
     {
         var (first, _) = SelectEvictChainHeuristicTargetWithSource(targetSeriesId, excludedSeriesIds);
         if (first == null || first.AvailableDomains.Count <= 1)
@@ -930,7 +2583,7 @@ public class Individual
         if (ranked.Count == 0)
             return null;
 
-        var topDomains = ranked.OrderBy(x => x.Tier).Take(3).ToList();
+        var topDomains = SelectTopEvictDomainsForSeries(first, ranked, bypassJepa);
         var before = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
 
         var bestAfter = int.MinValue;
@@ -941,12 +2594,13 @@ public class Individual
 
         // ScanVerifyGuard MUST be disposed before cloning the winning move.
         {
-            using var scanGuard = _cheapEngine is null ? null : new ScanVerifyGuard(_cheapEngine);
+            using var scanGuard = BeginScanVerifyGuard();
 
             foreach (var (_, target, blockers) in topDomains)
             {
                 var touched = CollectTouchedTrackers(first, blockers);
                 var trialOrig = CaptureTouchedSnapshot(touched);
+                var trialOrigEval = CaptureEvalStatesForTrackers(touched);
                 try
                 {
                     if (!TryExecuteEvictChainMoveInPlace(first, target, blockers, nodeCap))
@@ -963,28 +2617,13 @@ public class Individual
                 }
                 finally
                 {
-                    RestoreTouchedSnapshot(touched, trialOrig);
+                    RestoreTouchedSnapshotAndEval(touched, trialOrig, trialOrigEval);
                     currentEstimation = before;
                 }
             }
         }
 
-        if (bestApplied == null || bestOrig == null || bestTouched == null)
-            return null;
-
-        try
-        {
-            RestoreTouchedSnapshot(bestTouched, bestApplied);
-            var finalEst = Estimate();
-            var result = CloneHelper.clone(this);
-            result.currentEstimation = finalEst;
-            return result;
-        }
-        finally
-        {
-            RestoreTouchedSnapshot(bestTouched, bestOrig);
-            currentEstimation = before;
-        }
+        return CommitBestTouchedSnapshot(before, bestTouched, bestOrig, bestApplied, mutateInPlace);
     }
 
     internal MoveDecisionGroupRecord? ProbeMoveTransitionGroup(
@@ -1036,19 +2675,28 @@ public class Individual
 
         var outcomes = new List<MoveCandidateOutcomeRecord>(selected.Count);
         var nodeCap = Math.Max(10, Parameters?.EvictChainNodeCap ?? 400);
+        Span<float> fuScores = stackalloc float[8];
+        Span<bool> usedFu = stackalloc bool[8];
 
         {
-            using var scanGuard = _cheapEngine is null ? null : new ScanVerifyGuard(_cheapEngine);
+            using var scanGuard = BeginScanVerifyGuard();
 
             foreach (var (tier, targetDom, blockers) in selected)
             {
                 var action = LocalMoveFeatures.ExtractAction(this, first, targetDom, blockers);
                 var touched = CollectTouchedTrackers(first, blockers);
                 var trialOrig = CaptureTouchedSnapshot(touched);
+                var trialOrigEval = CaptureEvalStatesForTrackers(touched);
 
                 try
                 {
-                    if (!TryExecuteEvictChainMoveInPlace(first, targetDom, blockers, nodeCap))
+                    var rbBefore = IdxRebuildCalls;
+                    var tTrial0 = Stopwatch.GetTimestamp();
+                    var okStep1 = TryExecuteEvictChainMoveInPlace(first, targetDom, blockers, nodeCap, out var rbNodes);
+                    var trialUs = (float)((Stopwatch.GetTimestamp() - tTrial0) * 1_000_000.0 / Stopwatch.Frequency);
+                    var rbDelta = Math.Max(0L, IdxRebuildCalls - rbBefore);
+
+                    if (!okStep1)
                     {
                         outcomes.Add(new MoveCandidateOutcomeRecord
                         {
@@ -1058,6 +2706,9 @@ public class Individual
                             Feasible = false,
                             Delta1 = 0,
                             Delta2 = 0,
+                            RbNodes = rbNodes,
+                            RbCalls = rbDelta,
+                            TrialMicros = trialUs,
                             PostNodes = null,
                         });
                         continue;
@@ -1071,6 +2722,11 @@ public class Individual
 
                     if (computeDelta2)
                     {
+                        var fuModel = Parameters?.MoveJevJepaEnabled == true
+                            ? MoveJevJepaModel.TryLoad(Parameters.MoveJevJepaModelFile)
+                            : null;
+                        var fuScratch = fuModel != null ? (t_moveJepaScratch ??= new MoveJevJepaScratch()) : null;
+
                         var followupPool = new List<SlotTracker>(4);
                         var seenFu = new HashSet<(long GsId, int? SeriesId)>();
                         foreach (var b in blockers)
@@ -1100,21 +2756,60 @@ public class Individual
                             var fuRanked = ScreenAndRankEvictDomains(fu, maxEvict: 1);
                             if (fuRanked.Count == 0)
                                 continue;
-                            var (_, fuDom, fuBlockers) = fuRanked.OrderBy(x => x.Tier).First();
-                            var fuTouched = CollectTouchedTrackers(fu, fuBlockers);
-                            var fuOrig = CaptureTouchedSnapshot(fuTouched);
-                            try
+
+                            List<(int Tier, DomainValue Domain, List<SlotTracker> Blockers)> fuTop;
+                            if (fuModel != null && fuScratch != null && fuRanked.Count > 3)
                             {
-                                if (TryExecuteEvictChainMoveInPlace(fu, fuDom, fuBlockers, nodeCap))
+                                var fuPool = fuRanked.OrderBy(x => x.Tier).Take(8).ToList();
+                                var fuNodes = LocalMoveFeatures.CollectLocalNodes(this, fu);
+                                var fuPre = LocalMoveFeatures.ExtractSubgraph(this, fu, fuNodes);
+                                var fuAct = new float[fuPool.Count][];
+                                for (var fk = 0; fk < fuPool.Count; fk++)
+                                    fuAct[fk] = LocalMoveFeatures.ExtractAction(this, fu, fuPool[fk].Domain, fuPool[fk].Blockers);
+                                var scSlice = fuScores[..fuPool.Count];
+                                fuModel.ScoreCandidates(fuPre, fuAct, fuScratch, useDelta12: false, scSlice);
+                                var takeFu = Math.Min(3, fuPool.Count);
+                                fuTop = new List<(int Tier, DomainValue Domain, List<SlotTracker> Blockers)>(takeFu);
+                                usedFu[..fuPool.Count].Clear();
+                                for (var p = 0; p < takeFu; p++)
                                 {
-                                    var fuAfter = Estimate();
-                                    delta2 = Math.Max(delta2, fuAfter - after);
+                                    var pickFk = -1;
+                                    var pickScore = float.NegativeInfinity;
+                                    for (var fk = 0; fk < fuPool.Count; fk++)
+                                    {
+                                        if (!usedFu[fk] && scSlice[fk] > pickScore)
+                                        {
+                                            pickScore = scSlice[fk];
+                                            pickFk = fk;
+                                        }
+                                    }
+                                    usedFu[pickFk] = true;
+                                    fuTop.Add(fuPool[pickFk]);
                                 }
                             }
-                            finally
+                            else
                             {
-                                RestoreTouchedSnapshot(fuTouched, fuOrig);
-                                currentEstimation = after;
+                                fuTop = fuRanked.OrderBy(x => x.Tier).Take(3).ToList();
+                            }
+
+                            foreach (var (_, fuDom, fuBlockers) in fuTop)
+                            {
+                                var fuTouched = CollectTouchedTrackers(fu, fuBlockers);
+                                var fuOrig = CaptureTouchedSnapshot(fuTouched);
+                                var fuOrigEval = CaptureEvalStatesForTrackers(fuTouched);
+                                try
+                                {
+                                    if (TryExecuteEvictChainMoveInPlace(fu, fuDom, fuBlockers, nodeCap))
+                                    {
+                                        var fuAfter = Estimate();
+                                        delta2 = Math.Max(delta2, fuAfter - after);
+                                    }
+                                }
+                                finally
+                                {
+                                    RestoreTouchedSnapshotAndEval(fuTouched, fuOrig, fuOrigEval);
+                                    currentEstimation = after;
+                                }
                             }
                         }
                     }
@@ -1127,12 +2822,15 @@ public class Individual
                         Feasible = true,
                         Delta1 = delta1,
                         Delta2 = delta2,
+                        RbNodes = rbNodes,
+                        RbCalls = rbDelta,
+                        TrialMicros = trialUs,
                         PostNodes = postNodes,
                     });
                 }
                 finally
                 {
-                    RestoreTouchedSnapshot(touched, trialOrig);
+                    RestoreTouchedSnapshotAndEval(touched, trialOrig, trialOrigEval);
                     currentEstimation = before;
                 }
             }
@@ -1159,7 +2857,9 @@ public class Individual
 
     private List<(int Tier, DomainValue Domain, List<SlotTracker> Blockers)> ScreenAndRankEvictDomains(
         SlotTracker first,
-        int maxEvict)
+        int maxEvict,
+        LocalQueryCache? queryCache = null,
+        Dictionary<(DateTime Date, int Pair), List<SlotTracker>>? preScreenedOut = null)
     {
         var curDate = first.ScheduleSlot.Date.Date;
         var curPair = first.ScheduleSlot.PairNumber;
@@ -1178,13 +2878,16 @@ public class Individual
         foreach (var d in candidateDomains)
         {
             var blockers = new List<SlotTracker>();
-            LocalConflictQueries.FindBlockersForDomain(this, first, d, maxEvict, blockers);
+            LocalConflictQueries.FindBlockersForDomain(this, first, d, maxEvict, blockers, cache: queryCache);
             if (blockers.Count > maxEvict)
                 continue;
 
+            if (blockers.Count <= 8 && preScreenedOut != null)
+                preScreenedOut[(d.Date.Date, d.PairNumber)] = blockers;
+
             int tier;
             if (blockers.Count == 1)
-                tier = LocalConflictQueries.HasTwoHopEscape(this, first, d, blockers[0]) ? 0 : 2;
+                tier = LocalConflictQueries.HasTwoHopEscape(this, first, d, blockers[0], cache: queryCache) ? 0 : 2;
             else if (blockers.Count == 0)
                 tier = 1;
             else
@@ -1287,12 +2990,44 @@ public class Individual
         }
     }
 
+    internal (int ClassIdx, int TimeK, int RoomR)[]? CaptureEvalStatesForTrackers(List<SlotTracker> trackers)
+    {
+        if (_itcEvaluator == null || trackers.Count == 0)
+            return null;
+        var cls = new List<int>(trackers.Count);
+        for (int i = 0; i < trackers.Count; i++)
+        {
+            int ci = trackers[i].ItcClassIdx;
+            if (ci >= 0) cls.Add(ci);
+        }
+        return cls.Count > 0 ? _itcEvaluator.CaptureClassStates(cls) : null;
+    }
+
+    private void RestoreTouchedSnapshotAndEval(
+        List<SlotTracker> trackers,
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)> snap,
+        (int ClassIdx, int TimeK, int RoomR)[]? savedEvalStates)
+    {
+        RestoreTouchedSnapshot(trackers, snap);
+        if (savedEvalStates != null && _itcEvaluator != null)
+            _itcEvaluator.RestoreClassStatesExact(savedEvalStates);
+    }
+
     private bool TryExecuteEvictChainMoveInPlace(
         SlotTracker first,
         DomainValue target,
         IReadOnlyList<SlotTracker> blockers,
-        int nodeCap)
+        int nodeCap) =>
+        TryExecuteEvictChainMoveInPlace(first, target, blockers, nodeCap, out _);
+
+    private bool TryExecuteEvictChainMoveInPlace(
+        SlotTracker first,
+        DomainValue target,
+        IReadOnlyList<SlotTracker> blockers,
+        int nodeCap,
+        out int backtrackNodes)
     {
+        backtrackNodes = 0;
         if (blockers.Count == 0)
         {
             UnassignSeries(first);
@@ -1347,7 +3082,9 @@ public class Individual
             return false;
         }
 
-        return Reinsert(0);
+        var ok = Reinsert(0);
+        backtrackNodes = nodes;
+        return ok;
     }
 
     private SlotTracker? SelectEvictChainHeuristicTarget(int? targetSeriesId, HashSet<int>? excludedSeriesIds)
@@ -1355,7 +3092,8 @@ public class Individual
 
     internal (SlotTracker? Target, string Source) SelectEvictChainHeuristicTargetWithSource(
         int? targetSeriesId,
-        HashSet<int>? excludedSeriesIds)
+        HashSet<int>? excludedSeriesIds,
+        OnlineSeriesMemory? seriesMemory = null)
     {
         if (targetSeriesId.HasValue)
         {
@@ -1379,12 +3117,67 @@ public class Individual
                         continue;
                     if (excludedSeriesIds != null && excludedSeriesIds.Contains(ft.SeriesId.Value))
                         continue;
+                    if (seriesMemory != null && seriesMemory.IsCooledDown(SeriesMemKey(ft)))
+                        continue;
                     if (seen.Add(ft))
                         hotspotPool.Add(ft);
                 }
             }
             if (hotspotPool.Count > 0)
                 return (hotspotPool[_random.Next(hotspotPool.Count)], "hotspot");
+        }
+        else if (_cheapEngine == null &&
+                 Parameters?.MoveJevJepaSlotValueHeatEnabled == true &&
+                 _random.NextDouble() < 0.50)
+        {
+            var slotHotspots = GetSlotValueHotspotTrackers(excludedSeriesIds);
+            if (seriesMemory != null && slotHotspots.Count > 0)
+            {
+                var readyHotspots = new List<SlotTracker>(slotHotspots.Count);
+                foreach (var hs in slotHotspots)
+                {
+                    if (!seriesMemory.IsCooledDown(SeriesMemKey(hs)))
+                        readyHotspots.Add(hs);
+                }
+                slotHotspots = readyHotspots;
+            }
+            if (slotHotspots.Count > 0)
+                return (slotHotspots[_random.Next(slotHotspots.Count)], "slotval_hotspot");
+        }
+
+        if (seriesMemory != null)
+        {
+            var activePool = new List<SlotTracker>();
+            var freshPool = new List<SlotTracker>();
+            var otherReadyPool = new List<SlotTracker>();
+            var fallbackPool = new List<SlotTracker>();
+
+            foreach (var t in FirstTrackers)
+            {
+                if (!t.IsAssigned || !t.SeriesId.HasValue || t.AvailableDomains.Count <= 1)
+                    continue;
+                if (excludedSeriesIds != null && excludedSeriesIds.Contains(t.SeriesId.Value))
+                    continue;
+
+                var key = SeriesMemKey(t);
+                if (seriesMemory.IsCooledDown(key))
+                    fallbackPool.Add(t);
+                else if (seriesMemory.GetActivityScore(key) >= 0.5)
+                    activePool.Add(t);
+                else if (seriesMemory.GetProbes(key) == 0)
+                    freshPool.Add(t);
+                else
+                    otherReadyPool.Add(t);
+            }
+
+            if (activePool.Count > 0 && (_random.NextDouble() < 0.50 || (freshPool.Count == 0 && otherReadyPool.Count == 0)))
+                return (activePool[_random.Next(activePool.Count)], "mem_active");
+            if (freshPool.Count > 0)
+                return (freshPool[_random.Next(freshPool.Count)], "mem_fresh");
+            if (otherReadyPool.Count > 0)
+                return (otherReadyPool[_random.Next(otherReadyPool.Count)], "mem_ready");
+            if (fallbackPool.Count > 0)
+                return (fallbackPool[_random.Next(fallbackPool.Count)], "random");
         }
 
         var generalPool = new List<SlotTracker>();
@@ -1419,6 +3212,29 @@ public class Individual
     /// </summary>
     internal void UndoSeriesPlacement(List<SlotTracker> seriesTrackers, List<DomainValue> cacheDomains)
         => RestoreSeriesPlacement(seriesTrackers, cacheDomains);
+
+    internal void UndoSeriesPlacementExact(
+        List<SlotTracker> seriesTrackers,
+        List<DomainValue> cacheDomains,
+        (int ClassIdx, int TimeK, int RoomR)[]? savedEvalStates,
+        int overrideBlocker = -1,
+        int overridePrevRoom = -1)
+    {
+        var (liveBlocker, livePrevRoom) = _itcEvaluator != null ? _itcEvaluator.CaptureLastShift() : (-1, -1);
+        int sb = overrideBlocker >= 0 ? overrideBlocker : liveBlocker;
+        int spr = overrideBlocker >= 0 ? overridePrevRoom : livePrevRoom;
+
+        RestoreSeriesPlacement(seriesTrackers, cacheDomains);
+        if (savedEvalStates != null && _itcEvaluator != null)
+        {
+            _itcEvaluator.RestoreClassStatesExact(savedEvalStates);
+            _itcEvaluator.TryRevertRoomShift(sb, spr);
+        }
+        else
+        {
+            _itcEvaluator?.FlushAfterUndo(revertLastShift: true, overrideBlocker: overrideBlocker, overridePrevRoom: overridePrevRoom);
+        }
+    }
 
     private SlotTracker? SelectMutationSeries(int minSeriesLength, int maxSeriesLength, HashSet<int> usedSeries,
         bool itcMode = false)
@@ -1993,6 +3809,8 @@ public class Individual
         Slots[slot.ScheduleSlot] = slot; // let's try this?
         slot.SetDomain(val);
         slot.IsAssigned = true;
+        if (slot.ItcEvaluator != null && slot.ItcClassIdx >= 0)
+            slot.ItcEvaluator.NoteDirty(slot.ItcClassIdx);
 
         if (!assignedSlotsByTeacherDate.ContainsKey(slot.ScheduleSlot.GroupSubject.Teacher.Id))
             assignedSlotsByTeacherDate[slot.ScheduleSlot.GroupSubject.Teacher.Id] = new Dictionary<DateTime, HashSet<SlotTracker>>();
@@ -2054,6 +3872,10 @@ public class Individual
 
     internal Services.CheapEval.CheapEvaluationEngine? _cheapEngine;
     private bool _cheapEngineFailed;
+    internal Services.CheapEval.ItcIncrementalEvaluator? _itcEvaluator;
+    private bool _itcEvaluatorFailed;
+    [ThreadStatic]
+    private static MoveJevJepaScratch? t_moveJepaScratch;
 
     // FLAT-дзеркало (фаза 1a — телеметрія): бітсети TRUE-стану генома.
     internal Services.Calc.SeasonFlatTables? flatTables;
@@ -2293,93 +4115,96 @@ public class Individual
         Shuffle(_random, seriesFirsts);
 
         var before = currentEstimation;
-        using var scanGuard = _cheapEngine is null ? null : new ScanVerifyGuard(_cheapEngine);
         int? bestAId = null, bestBId = null;
         DomainValue bestADomain = null, bestVacancy = null;
         var bestScore = before;
         var trials = 0;
 
-        foreach (var a in seriesFirsts)
         {
-            if (trials >= maxTrials || stopwatch.ElapsedMilliseconds >= maxMilliseconds)
-                break;
-            trials++;
+            using var scanGuard = BeginScanVerifyGuard();
 
-            var aOriginal = CacheSeries(this, a.SeriesId!.Value);
-            var aTrackers = aOriginal.Select(x => x.Tracker).ToList();
-            foreach (var tracker in aTrackers)
-                SetSlotUnAssigned(tracker);
-
-            var aDomains = a.AvailableDomains.ToList();
-            Shuffle(_random, aDomains);
-            if (aDomains.Count > 8)
-                aDomains = aDomains.Take(8).ToList();
-            var vacancy = new DomainValue
+            foreach (var a in seriesFirsts)
             {
-                Date = aOriginal[0].Domain.Date,
-                PairNumber = aOriginal[0].Domain.PairNumber
-            };
-            var aTeacher = a.ScheduleSlot.GroupSubject.Teacher.Id;
-            var aGroupIds = a.ScheduleSlot.GroupSubject.Groups.Select(g => g.Id).ToHashSet();
-
-            foreach (var domain in aDomains)
-            {
-                if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
+                if (trials >= maxTrials || stopwatch.ElapsedMilliseconds >= maxMilliseconds)
                     break;
-                if (!ValidateAssignment(a, domain, GetAssignedSlots()))
-                    continue;
+                trials++;
 
-                SetSlotAssignedGenetic(a, domain);
-                if (!ApplySynchronizedDomainPatternGenetic(a, GetAssignedSlots()))
+                var aOriginal = CacheSeries(this, a.SeriesId!.Value);
+                var aTrackers = aOriginal.Select(x => x.Tracker).ToList();
+                foreach (var tracker in aTrackers)
+                    SetSlotUnAssigned(tracker);
+
+                var aDomains = a.AvailableDomains.ToList();
+                Shuffle(_random, aDomains);
+                if (aDomains.Count > 8)
+                    aDomains = aDomains.Take(8).ToList();
+                var vacancy = new DomainValue
                 {
-                    RestoreSeries(this, aOriginal);
-                    continue;
-                }
+                    Date = aOriginal[0].Domain.Date,
+                    PairNumber = aOriginal[0].Domain.PairNumber
+                };
+                var aTeacher = a.ScheduleSlot.GroupSubject.Teacher.Id;
+                var aGroupIds = a.ScheduleSlot.GroupSubject.Groups.Select(g => g.Id).ToHashSet();
 
-                // A-only варіант теж кандидат у переможці
-                var aOnlyScore = Estimate();
-                if (aOnlyScore > bestScore && Slots.Values.All(x => x.IsAssigned))
-                {
-                    bestScore = aOnlyScore;
-                    bestAId = a.SeriesId;
-                    bestADomain = domain;
-                    bestVacancy = vacancy;
-                    bestBId = null;
-                }
-
-                var bCandidates = seriesFirsts
-                    .Where(x => x.SeriesId != a.SeriesId)
-                    .Where(x => x.ScheduleSlot.GroupSubject.Teacher.Id == aTeacher ||
-                                x.ScheduleSlot.GroupSubject.Groups.Any(g => aGroupIds.Contains(g.Id)))
-                    .ToList();
-                Shuffle(_random, bCandidates);
-
-                foreach (var b in bCandidates.Take(2))
+                foreach (var domain in aDomains)
                 {
                     if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
                         break;
+                    if (!ValidateAssignment(a, domain, GetAssignedSlots()))
+                        continue;
 
-                    var bOriginal = CacheSeries(this, b.SeriesId!.Value);
-                    if (ValidateAssignment(b, vacancy, GetAssignedSlots()))
+                    SetSlotAssignedGenetic(a, domain);
+                    if (!ApplySynchronizedDomainPatternGenetic(a, GetAssignedSlots()))
                     {
-                        SetSlotAssignedGenetic(b, vacancy);
-                        if (ApplySynchronizedDomainPatternGenetic(b, GetAssignedSlots()))
+                        RestoreSeries(this, aOriginal);
+                        continue;
+                    }
+
+                    // A-only варіант теж кандидат у переможці
+                    var aOnlyScore = Estimate();
+                    if (aOnlyScore > bestScore && Slots.Values.All(x => x.IsAssigned))
+                    {
+                        bestScore = aOnlyScore;
+                        bestAId = a.SeriesId;
+                        bestADomain = domain;
+                        bestVacancy = vacancy;
+                        bestBId = null;
+                    }
+
+                    var bCandidates = seriesFirsts
+                        .Where(x => x.SeriesId != a.SeriesId)
+                        .Where(x => x.ScheduleSlot.GroupSubject.Teacher.Id == aTeacher ||
+                                    x.ScheduleSlot.GroupSubject.Groups.Any(g => aGroupIds.Contains(g.Id)))
+                        .ToList();
+                    Shuffle(_random, bCandidates);
+
+                    foreach (var b in bCandidates.Take(2))
+                    {
+                        if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
+                            break;
+
+                        var bOriginal = CacheSeries(this, b.SeriesId!.Value);
+                        if (ValidateAssignment(b, vacancy, GetAssignedSlots()))
                         {
-                            var res = Estimate();
-                            if (res > bestScore && Slots.Values.All(x => x.IsAssigned))
+                            SetSlotAssignedGenetic(b, vacancy);
+                            if (ApplySynchronizedDomainPatternGenetic(b, GetAssignedSlots()))
                             {
-                                bestScore = res;
-                                bestAId = a.SeriesId;
-                                bestADomain = domain;
-                                bestVacancy = vacancy;
-                                bestBId = b.SeriesId;
+                                var res = Estimate();
+                                if (res > bestScore && Slots.Values.All(x => x.IsAssigned))
+                                {
+                                    bestScore = res;
+                                    bestAId = a.SeriesId;
+                                    bestADomain = domain;
+                                    bestVacancy = vacancy;
+                                    bestBId = b.SeriesId;
+                                }
                             }
                         }
+                        RestoreSeries(this, bOriginal);
                     }
-                    RestoreSeries(this, bOriginal);
-                }
 
-                RestoreSeries(this, aOriginal);
+                    RestoreSeries(this, aOriginal);
+                }
             }
         }
 
@@ -2467,7 +4292,6 @@ public class Individual
             return null;
 
         var before = currentEstimation;
-        using var scanGuard = _cheapEngine is null ? null : new ScanVerifyGuard(_cheapEngine);
 
         var candidateFirsts = new List<SlotTracker>();
         var seenSeries = new HashSet<int?>();
@@ -2489,46 +4313,50 @@ public class Individual
         DomainValue bestDomain = null;
         var bestScore = before;
 
-        foreach (var first in candidateFirsts)
         {
-            if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
-                break;
+            using var scanGuard = BeginScanVerifyGuard();
 
-            var seriesTrackers = first.ScheduleSlot.GroupSubject.ScheduleSlots
-                .Select(slot => Slots[slot])
-                .Where(t => t.SeriesId == first.SeriesId)
-                .OrderBy(t => t.ScheduleSlot.LessonNumber)
-                .ToList();
-            var cacheDomains = seriesTrackers
-                .Select(t => new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber })
-                .ToList();
-            var freeTrackers = seriesTrackers.Where(t => !t.IsFirstTrackerInSeries).ToList();
-            var aSlots = GetAssignedSlots();
-            var currentDomain = new DomainValue
-            {
-                Date = first.ScheduleSlot.Date,
-                PairNumber = first.ScheduleSlot.PairNumber
-            };
-
-            foreach (var domain in SelectCandidateDomains(first, currentDomain, maxDomainCandidates))
+            foreach (var first in candidateFirsts)
             {
                 if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
                     break;
-                if (!TryPlaceSeries(first, domain, freeTrackers, aSlots, out var res))
+
+                var seriesTrackers = first.ScheduleSlot.GroupSubject.ScheduleSlots
+                    .Select(slot => Slots[slot])
+                    .Where(t => t.SeriesId == first.SeriesId)
+                    .OrderBy(t => t.ScheduleSlot.LessonNumber)
+                    .ToList();
+                var cacheDomains = seriesTrackers
+                    .Select(t => new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber })
+                    .ToList();
+                var freeTrackers = seriesTrackers.Where(t => !t.IsFirstTrackerInSeries).ToList();
+                var aSlots = GetAssignedSlots();
+                var currentDomain = new DomainValue
                 {
+                    Date = first.ScheduleSlot.Date,
+                    PairNumber = first.ScheduleSlot.PairNumber
+                };
+
+                foreach (var domain in SelectCandidateDomains(first, currentDomain, maxDomainCandidates))
+                {
+                    if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
+                        break;
+                    if (!TryPlaceSeries(first, domain, freeTrackers, aSlots, out var res))
+                    {
+                        RestoreSeriesPlacement(seriesTrackers, cacheDomains);
+                        continue;
+                    }
+
+                    var feasible = ForwardCheck(first, first.AssignStep);
+                    if (feasible && res > bestScore)
+                    {
+                        bestScore = res;
+                        bestSeriesId = first.SeriesId;
+                        bestDomain = domain;
+                    }
+
                     RestoreSeriesPlacement(seriesTrackers, cacheDomains);
-                    continue;
                 }
-
-                var feasible = ForwardCheck(first, first.AssignStep);
-                if (feasible && res > bestScore)
-                {
-                    bestScore = res;
-                    bestSeriesId = first.SeriesId;
-                    bestDomain = domain;
-                }
-
-                RestoreSeriesPlacement(seriesTrackers, cacheDomains);
             }
         }
 
@@ -2858,17 +4686,32 @@ public class Individual
     /// застосувань/відкатів пробних станів (док. §7: верифікація транзитів
     /// перманентно вимикає правила → fallback-шторм).
     /// </summary>
+    private ScanVerifyGuard? BeginScanVerifyGuard()
+        => (_cheapEngine != null || _itcEvaluator != null) ? new ScanVerifyGuard(_cheapEngine, _itcEvaluator) : null;
+
     private sealed class ScanVerifyGuard : IDisposable
     {
-        private readonly Services.CheapEval.CheapEvaluationEngine _engine;
+        private readonly Services.CheapEval.CheapEvaluationEngine? _engine;
+        private readonly Services.CheapEval.ItcIncrementalEvaluator? _itcEval;
+        private bool _disposed;
 
-        public ScanVerifyGuard(Services.CheapEval.CheapEvaluationEngine engine)
+        public ScanVerifyGuard(
+            Services.CheapEval.CheapEvaluationEngine? engine,
+            Services.CheapEval.ItcIncrementalEvaluator? itcEval)
         {
             _engine = engine;
-            _engine.BeginTransientScan();
+            _itcEval = itcEval;
+            _engine?.BeginTransientScan();
+            _itcEval?.BeginTransientScan();
         }
 
-        public void Dispose() => _engine.EndTransientScan();
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _engine?.EndTransientScan();
+            _itcEval?.EndTransientScan();
+        }
     }
 
     private static void Shuffle<T>(Random random, List<T> list)
@@ -2887,9 +4730,6 @@ public class Individual
     {
         var stopwatch = Stopwatch.StartNew();
         var candidate = this.clone();
-        using var scanGuard = candidate._cheapEngine is null
-            ? null
-            : new ScanVerifyGuard(candidate._cheapEngine);
 
         var targetSeries = seriesIds
             .Distinct()
@@ -2901,26 +4741,30 @@ public class Individual
         if (targetSeries.Count == 0)
             return null;
 
-        foreach (var firstTracker in targetSeries)
         {
-            if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
-                return null;
+            using var scanGuard = candidate.BeginScanVerifyGuard();
 
-            var seriesTrackers = candidate.FirstTrackers
-                .Where(x => x.SeriesId == firstTracker.SeriesId)
-                .ToList();
-            foreach (var tracker in seriesTrackers)
-                candidate.SetSlotUnAssigned(tracker);
+            foreach (var firstTracker in targetSeries)
+            {
+                if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
+                    return null;
 
-            var assignedSlots = candidate.GetAssignedSlots();
-            if (!candidate.TryAssignSeries(
-                    firstTracker,
-                    seriesTrackers,
-                    assignedSlots,
-                    stopwatch,
-                    maxMilliseconds,
-                    randomized))
-                return null;
+                var seriesTrackers = candidate.FirstTrackers
+                    .Where(x => x.SeriesId == firstTracker.SeriesId)
+                    .ToList();
+                foreach (var tracker in seriesTrackers)
+                    candidate.SetSlotUnAssigned(tracker);
+
+                var assignedSlots = candidate.GetAssignedSlots();
+                if (!candidate.TryAssignSeries(
+                        firstTracker,
+                        seriesTrackers,
+                        assignedSlots,
+                        stopwatch,
+                        maxMilliseconds,
+                        randomized))
+                    return null;
+            }
         }
 
         candidate.currentEstimation = candidate.Estimate();
@@ -2934,9 +4778,6 @@ public class Individual
     {
         var stopwatch = Stopwatch.StartNew();
         var candidate = this.clone();
-        using var scanGuard = candidate._cheapEngine is null
-            ? null
-            : new ScanVerifyGuard(candidate._cheapEngine);
 
         var targets = seriesIds
             .Distinct()
@@ -3014,7 +4855,12 @@ public class Individual
             return false;
         }
 
-        Search(0);
+        {
+            using var scanGuard = candidate.BeginScanVerifyGuard();
+            Search(0);
+        }
+        if (best != null && best._itcEvaluator != null)
+            best.currentEstimation = best.Estimate();
         return best;
     }
 
@@ -3023,9 +4869,6 @@ public class Individual
         var stopwatch = Stopwatch.StartNew();
         var candidate = this.clone();
         // проміжні стани ремонту — транзієнтні; верифікація тільки після
-        using var scanGuard = candidate._cheapEngine is null
-            ? null
-            : new ScanVerifyGuard(candidate._cheapEngine);
         // таргетинг тут ШКОДИТЬ (20260831-045409): pressure-order знаходить
         // ЗАТИСКУВАНІ серії (найкращі кандидати на reshuffle), гарячі —
         // гарячі через структуру, repair їх просто повертає
@@ -3058,20 +4901,24 @@ public class Individual
             .Take(requestedSeriesCount)
             .ToList();
 
-        foreach (var firstTracker in series)
         {
-            if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
-                return null;
+            using var scanGuard = candidate.BeginScanVerifyGuard();
 
-            var seriesTrackers = candidate.FirstTrackers
-                .Where(x => x.SeriesId == firstTracker.SeriesId)
-                .ToList();
-            foreach (var tracker in seriesTrackers)
-                candidate.SetSlotUnAssigned(tracker);
+            foreach (var firstTracker in series)
+            {
+                if (stopwatch.ElapsedMilliseconds >= maxMilliseconds)
+                    return null;
 
-            var assignedSlots = candidate.GetAssignedSlots();
-            if (!candidate.TryAssignSeries(firstTracker, seriesTrackers, assignedSlots, stopwatch, maxMilliseconds, randomized))
-                return null;
+                var seriesTrackers = candidate.FirstTrackers
+                    .Where(x => x.SeriesId == firstTracker.SeriesId)
+                    .ToList();
+                foreach (var tracker in seriesTrackers)
+                    candidate.SetSlotUnAssigned(tracker);
+
+                var assignedSlots = candidate.GetAssignedSlots();
+                if (!candidate.TryAssignSeries(firstTracker, seriesTrackers, assignedSlots, stopwatch, maxMilliseconds, randomized))
+                    return null;
+            }
         }
 
         candidate.currentEstimation = candidate.Estimate();
@@ -3239,6 +5086,8 @@ public class Individual
             flatBits.NoteUnassigned(slot);
 
         slot.IsAssigned = false;
+        if (slot.ItcEvaluator != null && slot.ItcClassIdx >= 0)
+            slot.ItcEvaluator.NoteDirty(slot.ItcClassIdx);
         TicksUnassignMirror += System.Diagnostics.Stopwatch.GetTimestamp() - t2;
 
     }
@@ -3422,6 +5271,866 @@ public class Individual
             : new List<IScheduleSlot>();
         return res2;
     }
-        
+
+    // ── OP:13 Simultaneous Multi-Class Cluster Ruin-and-Repair ───────────────
+
+    private SlotValueHeatTable? GetSlotValueHeatTableForRuin()
+    {
+        if (_cheapEngine != null ||
+            Root == null ||
+            UserFunctions?.SlotValueEstimations is not { Count: > 0 })
+        {
+            return null;
+        }
+        return s_slotValueHeatCache.GetValue(Root, _ => BuildSlotValueHeatTable());
+    }
+
+    /// <summary>
+    /// Fast read-only topology probe for ContextualMetaController: estimates the
+    /// fraction of active movable series with D0 free exits vs D>=2 locked cliques.
+    /// </summary>
+    internal (double D0Frac, double D2Frac) SampleTopologyContext(int sampleCount = 16)
+    {
+        if (!isInit)
+            PreparePrivateGeneticCache();
+        EnsureConflictIndexes();
+
+        var movable = new List<SlotTracker>();
+        foreach (var ft in FirstTrackers)
+        {
+            if (ft.IsAssigned && ft.SeriesId.HasValue && ft.AvailableDomains.Count > 1)
+                movable.Add(ft);
+        }
+        if (movable.Count == 0)
+            return (0.0, 0.0);
+
+        var cache = new LocalQueryCache();
+        cache.Reset(this);
+        var blockerBuf = new List<SlotTracker>(4);
+
+        var target = Math.Min(Math.Max(1, sampleCount), movable.Count);
+        var step = Math.Max(1, movable.Count / target);
+        var checkedSeries = 0;
+        var d0Series = 0;
+        var d2Series = 0;
+
+        for (var i = 0; i < movable.Count && checkedSeries < target; i += step)
+        {
+            var ft = movable[i];
+            checkedSeries++;
+            var curDate = ft.ScheduleSlot.Date.Date;
+            var curPair = ft.ScheduleSlot.PairNumber;
+
+            var doms = ft.AvailableDomains;
+            var domStep = Math.Max(1, doms.Count / 8);
+            var hasD0 = false;
+            var allD2 = true;
+            var probedDoms = 0;
+
+            var dIdx = 0;
+            foreach (var dom in doms)
+            {
+                if (probedDoms >= 8)
+                    break;
+                if ((dIdx++ % domStep) != 0)
+                    continue;
+                if (dom.Date.Date == curDate && dom.PairNumber == curPair)
+                    continue;
+                probedDoms++;
+                LocalConflictQueries.FindBlockersForDomain(this, ft, dom, maxBlockers: 2, blockerBuf, cache: cache);
+                if (blockerBuf.Count == 0)
+                {
+                    hasD0 = true;
+                    allD2 = false;
+                    break;
+                }
+                if (blockerBuf.Count < 2)
+                    allD2 = false;
+            }
+
+            if (hasD0)
+                d0Series++;
+            else if (probedDoms > 0 && allD2)
+                d2Series++;
+        }
+
+        if (checkedSeries == 0)
+            return (0.0, 0.0);
+        return (d0Series / (double)checkedSeries, d2Series / (double)checkedSeries);
+    }
+
+    /// <summary>
+    /// OP:13: Simultaneously unassigns a connected 2..16-series cluster and repairs
+    /// all removed series together using MRV / randomized / regret orderings in-place
+    /// (zero clones on miss, exact rollback, single clone on accepted candidate).
+    /// </summary>
+    internal Individual? TryClusterRuinRepair(
+        int minClasses = 3,
+        int maxClasses = 7,
+        int attempts = 2,
+        int candCap = 32,
+        int familyOverride = -1,
+        OnlineSeriesMemory? seriesMemory = null,
+        int acceptFloor = int.MinValue,
+        ConflictMemory? cbs = null,
+        bool mutateInPlace = false)
+    {
+        if (!isInit)
+            PreparePrivateGeneticCache();
+        EnsureConflictIndexes();
+
+        var movable = new List<SlotTracker>(FirstTrackers.Count);
+        Dictionary<long, List<SlotTracker>>? byDiscipline = null;
+        foreach (var ft in FirstTrackers)
+        {
+            if (!ft.IsAssigned || !ft.SeriesId.HasValue || ft.AvailableDomains.Count <= 1)
+                continue;
+            movable.Add(ft);
+            var discId = ft.ScheduleSlot.GroupSubject.Subject?.DisciplineId ?? 0;
+            if (discId > 0)
+            {
+                byDiscipline ??= new Dictionary<long, List<SlotTracker>>();
+                if (!byDiscipline.TryGetValue(discId, out var list))
+                    byDiscipline[discId] = list = new List<SlotTracker>(4);
+                list.Add(ft);
+            }
+        }
+        if (movable.Count < 2)
+            return null;
+
+        var before = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
+        var allowBarrier = acceptFloor > int.MinValue && acceptFloor < before;
+        var slotValTable = GetSlotValueHeatTableForRuin();
+        var cache = new LocalQueryCache();
+        cache.Reset(this);
+        var blockerBuf = new List<SlotTracker>(16);
+
+        var bestAfter = int.MinValue;
+        var bestStrictWin = false;
+        var bestNeutralWin = false;
+        var bestBarrierAfter = int.MinValue;
+        List<SlotTracker>? bestTouched = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestOrig = null;
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)>? bestApplied = null;
+        var loK = Math.Clamp(minClasses, 2, 12);
+        var hiK = Math.Clamp(maxClasses, loK, 24);
+        var cap = Math.Clamp(candCap, 8, 128);
+
+        void RecordClusterTrial(
+            int after,
+            List<SlotTracker> touched,
+            List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)> trialOrig)
+        {
+            if (!HasClusterTrackerMoved(touched, trialOrig))
+                return;
+
+            if (after > before && after > bestAfter)
+            {
+                bestStrictWin = true;
+                bestNeutralWin = false;
+                bestAfter = after;
+                bestTouched = touched;
+                bestOrig = trialOrig;
+                bestApplied = CaptureTouchedSnapshot(touched);
+            }
+            else if (after == before && !bestStrictWin && !bestNeutralWin)
+            {
+                bestNeutralWin = true;
+                bestAfter = Math.Max(bestAfter, after);
+                bestTouched = touched;
+                bestOrig = trialOrig;
+                bestApplied = CaptureTouchedSnapshot(touched);
+            }
+            else if (allowBarrier &&
+                     !bestStrictWin &&
+                     !bestNeutralWin &&
+                     after >= acceptFloor &&
+                     after < before &&
+                     after > bestBarrierAfter)
+            {
+                bestBarrierAfter = after;
+                bestTouched = touched;
+                bestOrig = trialOrig;
+                bestApplied = CaptureTouchedSnapshot(touched);
+            }
+        }
+
+        // ScanVerifyGuard MUST be disposed before cloning the winning candidate.
+        {
+            using var scanGuard = BeginScanVerifyGuard();
+
+            for (var attempt = 0; attempt < Math.Max(1, attempts); attempt++)
+            {
+                var family = familyOverride >= 0
+                    ? (familyOverride <= 4 ? familyOverride : familyOverride % 5)
+                    : _random.Next(4);
+                var targetK = loK >= hiK ? loK : _random.Next(loK, hiK + 1);
+                var ruinSeries = BuildRuinCluster(
+                    family, targetK, slotValTable, cache, blockerBuf, seriesMemory, movable, byDiscipline, cbs);
+                if (ruinSeries.Count < 2)
+                    continue;
+
+                var touched = CollectTouchedTrackersForCluster(ruinSeries);
+                var trialOrig = CaptureTouchedSnapshot(touched);
+                var trialOrigEval = CaptureEvalStatesForTrackers(touched);
+                var origDomainBySeries = new Dictionary<SlotTracker, (DateTime Date, int Pair)>(ruinSeries.Count);
+                foreach (var f in ruinSeries)
+                    origDomainBySeries[f] = (f.ScheduleSlot.Date.Date, f.ScheduleSlot.PairNumber);
+
+                try
+                {
+                    var numPasses = _cheapEngine != null ? 3 : 2;
+                    for (var pass = 0; pass < numPasses; pass++)
+                    {
+                        if (pass > 0)
+                            RestoreTouchedSnapshotAndEval(touched, trialOrig, trialOrigEval);
+
+                        var order = new List<SlotTracker>(ruinSeries);
+                        if (pass == 0)
+                        {
+                            Shuffle(_random, order);
+                            order.Sort((a, b) => a.AvailableDomains.Count.CompareTo(b.AvailableDomains.Count));
+                        }
+                        else if (pass == 1)
+                        {
+                            Shuffle(_random, order);
+                        }
+                        else
+                        {
+                            order = order
+                                .OrderByDescending(f => EstimateSeriesRegret(f, slotValTable))
+                                .ThenBy(f => f.AvailableDomains.Count)
+                                .ToList();
+                        }
+
+                        foreach (var f in order)
+                            UnassignSeries(f);
+
+                        var ok = true;
+                        for (var idx = 0; idx < order.Count; idx++)
+                        {
+                            var f = order[idx];
+                            origDomainBySeries.TryGetValue(f, out var origDom);
+                            if (!TryPlaceSeriesInClusterRepair(
+                                    f, cap, slotValTable, cache,
+                                    deprioritizeOrig: (pass > 0 || idx == 0), origDom, cbs))
+                            {
+                                ok = false;
+                                break;
+                            }
+                        }
+
+                        if (!ok)
+                            continue;
+
+                        RecordClusterTrial(Estimate(), touched, trialOrig);
+                    }
+
+                    if (family == 4 && ruinSeries.Count >= 3)
+                    {
+                        var cohortOrder = new List<SlotTracker>(ruinSeries);
+                        Shuffle(_random, cohortOrder);
+                        cohortOrder.Sort((a, b) => a.AvailableDomains.Count.CompareTo(b.AvailableDomains.Count));
+                        var anchor = cohortOrder[0];
+                        origDomainBySeries.TryGetValue(anchor, out var anchorOrig);
+                        var anchorCandidates = SelectCohortAnchorDomains(anchor, anchorOrig, slotValTable, cbs, maxAnchors: 4);
+
+                        foreach (var anchorDom in anchorCandidates)
+                        {
+                            RestoreTouchedSnapshotAndEval(touched, trialOrig, trialOrigEval);
+                            foreach (var f in cohortOrder)
+                                UnassignSeries(f);
+
+                            if (!TryPlaceSeriesForEvictChain(anchor, anchorDom))
+                            {
+                                UnassignSeries(anchor);
+                                continue;
+                            }
+
+                            var alignDow = anchorDom.Date.DayOfWeek;
+                            var alignPair = anchorDom.PairNumber;
+                            var ok = true;
+                            for (var idx = 1; idx < cohortOrder.Count; idx++)
+                            {
+                                var f = cohortOrder[idx];
+                                origDomainBySeries.TryGetValue(f, out var origDom);
+                                if (!TryPlaceSeriesInClusterRepair(
+                                        f, cap, slotValTable, cache,
+                                        deprioritizeOrig: false, origDom, cbs, alignDow, alignPair))
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+
+                            if (ok)
+                                RecordClusterTrial(Estimate(), touched, trialOrig);
+                        }
+                    }
+                }
+                finally
+                {
+                    RestoreTouchedSnapshotAndEval(touched, trialOrig, trialOrigEval);
+                    currentEstimation = before;
+                }
+            }
+        }
+
+        if (bestStrictWin)
+        {
+            NotifySeriesMemoryCommit(seriesMemory, bestTouched);
+            if (cbs != null && bestTouched != null)
+            {
+                var seenGs = new HashSet<long>();
+                foreach (var t in bestTouched)
+                {
+                    var gsId = t.ScheduleSlot.GroupSubject.Id;
+                    if (seenGs.Add(gsId))
+                        cbs.RecordImprovement(gsId);
+                }
+            }
+        }
+
+        return CommitBestTouchedSnapshot(before, bestTouched, bestOrig, bestApplied, mutateInPlace);
+    }
+
+    private List<DomainValue> SelectCohortAnchorDomains(
+        SlotTracker anchor,
+        (DateTime Date, int Pair) origDom,
+        SlotValueHeatTable? slotValTable,
+        ConflictMemory? cbs,
+        int maxAnchors)
+    {
+        var doms = new List<DomainValue>(anchor.AvailableDomains.Count);
+        var gsId = anchor.ScheduleSlot.GroupSubject.Id;
+        foreach (var dom in anchor.AvailableDomains)
+        {
+            if (dom.Date.Date == origDom.Date && dom.PairNumber == origDom.Pair)
+                continue;
+            doms.Add(dom);
+        }
+        if (doms.Count == 0)
+            return doms;
+
+        doms = doms
+            .OrderByDescending(d =>
+            {
+                var sc = 0.0;
+                if (slotValTable != null &&
+                    slotValTable.DomainScore.TryGetValue((gsId, d.Date.Date, d.PairNumber), out var s))
+                    sc += s * slotValTable.ScaleFactor;
+                if (cbs != null)
+                    sc -= 15.0 * cbs.GetAssignmentHeat(gsId, d.Date.Date, d.PairNumber);
+                return sc + _random.NextDouble() * 4.0;
+            })
+            .Take(maxAnchors)
+            .ToList();
+        return doms;
+    }
+
+    private double EstimateSeriesRegret(SlotTracker ft, SlotValueHeatTable? slotValTable)
+    {
+        if (slotValTable == null || !ft.IsAssigned)
+            return -ft.AvailableDomains.Count;
+        var gsId = ft.ScheduleSlot.GroupSubject.Id;
+        if (!slotValTable.BestDomainScore.TryGetValue(gsId, out var best) ||
+            !slotValTable.DomainScore.TryGetValue((gsId, ft.ScheduleSlot.Date.Date, ft.ScheduleSlot.PairNumber), out var sc))
+        {
+            return -ft.AvailableDomains.Count;
+        }
+        return sc < -50000.0 ? 1e9 : (best - sc);
+    }
+
+    private List<SlotTracker> CollectTouchedTrackersForCluster(List<SlotTracker> ruinSeries)
+    {
+        var touched = new List<SlotTracker>(ruinSeries.Count * 4);
+        var seen = new HashSet<SlotTracker>();
+        foreach (var f in ruinSeries)
+        {
+            foreach (var tr in SeriesOf(f))
+            {
+                if (seen.Add(tr))
+                    touched.Add(tr);
+            }
+        }
+        return touched;
+    }
+
+    private static bool HasClusterTrackerMoved(
+        List<SlotTracker> touched,
+        List<(SlotTracker Tracker, DomainValue Domain, ClassroomDTO? Classroom)> orig)
+    {
+        var origMap = new Dictionary<SlotTracker, (DateTime Date, int Pair)>(orig.Count);
+        foreach (var (t, d, _) in orig)
+            origMap[t] = (d.Date.Date, d.PairNumber);
+        foreach (var t in touched)
+        {
+            if (t.IsAssigned && origMap.TryGetValue(t, out var od) &&
+                (t.ScheduleSlot.Date.Date != od.Date || t.ScheduleSlot.PairNumber != od.Pair))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool TryPlaceSeriesInClusterRepair(
+        SlotTracker f,
+        int candCap,
+        SlotValueHeatTable? slotValTable,
+        LocalQueryCache cache,
+        bool deprioritizeOrig,
+        (DateTime Date, int Pair) origDom,
+        ConflictMemory? cbs = null,
+        DayOfWeek? alignDow = null,
+        int? alignPair = null)
+    {
+        var doms = f.AvailableDomains;
+        if (doms.Count == 0)
+            return false;
+
+        var probeLimit = Math.Min(doms.Count, Math.Max(candCap * 2, 48));
+        List<DomainValue> candidates;
+        if (doms.Count <= probeLimit)
+        {
+            candidates = new List<DomainValue>(doms);
+            Shuffle(_random, candidates);
+        }
+        else
+        {
+            candidates = new List<DomainValue>(probeLimit);
+            var pool = new List<DomainValue>(doms);
+            Shuffle(_random, pool);
+            for (var i = 0; i < probeLimit; i++)
+                candidates.Add(pool[i]);
+        }
+
+        if (slotValTable != null || cbs != null || alignDow.HasValue || alignPair.HasValue)
+        {
+            var gsId = f.ScheduleSlot.GroupSubject.Id;
+            candidates = candidates
+                .OrderByDescending(d =>
+                {
+                    var sc = 0.0;
+                    if (slotValTable != null &&
+                        slotValTable.DomainScore.TryGetValue((gsId, d.Date.Date, d.PairNumber), out var s))
+                        sc += s * slotValTable.ScaleFactor;
+                    if (cbs != null)
+                        sc -= 15.0 * cbs.GetAssignmentHeat(gsId, d.Date.Date, d.PairNumber);
+                    if (alignDow.HasValue && d.Date.DayOfWeek == alignDow.Value)
+                        sc += 50.0;
+                    if (alignPair.HasValue && d.PairNumber == alignPair.Value)
+                        sc += 50.0;
+                    return sc + _random.NextDouble() * 4.0;
+                })
+                .ToList();
+        }
+
+        var freeDoms = new List<DomainValue>(Math.Min(candCap, candidates.Count));
+        var fallbackDoms = new List<DomainValue>(Math.Min(candCap, candidates.Count));
+        DomainValue? deferredOrig = null;
+
+        foreach (var dom in candidates)
+        {
+            if (deprioritizeOrig && dom.Date.Date == origDom.Date && dom.PairNumber == origDom.Pair)
+            {
+                deferredOrig = dom;
+                continue;
+            }
+            if (LocalConflictQueries.HasZeroBlockers(this, f, dom, cache: cache))
+            {
+                if (freeDoms.Count < candCap)
+                    freeDoms.Add(dom);
+            }
+            else if (fallbackDoms.Count < 8)
+            {
+                fallbackDoms.Add(dom);
+            }
+        }
+
+        foreach (var dom in freeDoms)
+        {
+            if (TryPlaceSeriesForEvictChain(f, dom))
+                return true;
+            UnassignSeries(f);
+        }
+        foreach (var dom in fallbackDoms)
+        {
+            if (TryPlaceSeriesForEvictChain(f, dom))
+                return true;
+            UnassignSeries(f);
+        }
+        if (deferredOrig != null)
+        {
+            if (TryPlaceSeriesForEvictChain(f, deferredOrig))
+                return true;
+            UnassignSeries(f);
+        }
+        cbs?.RecordFailedAttempt(f.ScheduleSlot.GroupSubject.Id, 0.25);
+        return false;
+    }
+
+    private SlotTracker SelectClusterRuinSeed(
+        SlotValueHeatTable? slotValTable,
+        LocalQueryCache cache,
+        OnlineSeriesMemory? seriesMemory,
+        List<SlotTracker> movable,
+        ConflictMemory? cbs = null)
+    {
+        if (cbs != null && cbs.TrackedClasses > 0 && _random.NextDouble() < 0.35)
+        {
+            var topCbs = new List<(double Heat, SlotTracker Ft)>();
+            foreach (var ft in movable)
+            {
+                if (seriesMemory != null && seriesMemory.IsCooledDown(SeriesMemKey(ft)))
+                    continue;
+                var h = cbs.GetClassHeat(ft.ScheduleSlot.GroupSubject.Id);
+                if (h > 0.2)
+                    topCbs.Add((h, ft));
+            }
+            if (topCbs.Count > 0)
+            {
+                topCbs.Sort((a, b) => b.Heat.CompareTo(a.Heat));
+                var take = Math.Min(16, topCbs.Count);
+                return topCbs[_random.Next(take)].Ft;
+            }
+        }
+        if (_cheapEngine != null && _random.NextDouble() < 0.75)
+        {
+            var pool = new List<SlotTracker>();
+            var seen = new HashSet<SlotTracker>();
+            foreach (var (_, slots) in GetHotspotDetails(16))
+            {
+                foreach (var slot in slots)
+                {
+                    if (!Slots.TryGetValue(slot, out var tr) || !tr.IsAssigned)
+                        continue;
+                    var ft = LocalConflictQueries.FirstTrackerOfSeries(this, tr, cache);
+                    if (!ft.IsAssigned || !ft.SeriesId.HasValue || ft.AvailableDomains.Count <= 1)
+                        continue;
+                    if (seriesMemory != null && seriesMemory.IsCooledDown(SeriesMemKey(ft)))
+                        continue;
+                    if (seen.Add(ft))
+                        pool.Add(ft);
+                }
+            }
+            if (pool.Count > 0)
+                return pool[_random.Next(pool.Count)];
+        }
+        else if (slotValTable != null && _random.NextDouble() < 0.65)
+        {
+            var topScored = new List<(double Regret, SlotTracker Ft)>();
+            foreach (var ft in movable)
+            {
+                if (seriesMemory != null && seriesMemory.IsCooledDown(SeriesMemKey(ft)))
+                    continue;
+                var reg = EstimateSeriesRegret(ft, slotValTable);
+                if (reg > 1e-6)
+                    topScored.Add((reg, ft));
+            }
+            if (topScored.Count > 0)
+            {
+                topScored.Sort((a, b) => b.Regret.CompareTo(a.Regret));
+                var take = Math.Min(24, topScored.Count);
+                return topScored[_random.Next(take)].Ft;
+            }
+        }
+        return movable[_random.Next(movable.Count)];
+    }
+
+    private List<SlotTracker> BuildRuinCluster(
+        int family,
+        int targetK,
+        SlotValueHeatTable? slotValTable,
+        LocalQueryCache cache,
+        List<SlotTracker> blockerBuf,
+        OnlineSeriesMemory? seriesMemory,
+        List<SlotTracker> movable,
+        Dictionary<long, List<SlotTracker>>? byDiscipline,
+        ConflictMemory? cbs = null)
+    {
+        var seed = SelectClusterRuinSeed(slotValTable, cache, seriesMemory, movable, cbs);
+        var cluster = new List<SlotTracker>(targetK) { seed };
+        var inCluster = new HashSet<SlotTracker> { seed };
+        var skipTailFill = false;
+
+        bool TryAdd(SlotTracker raw)
+        {
+            if (cluster.Count >= targetK || !raw.IsAssigned)
+                return cluster.Count >= targetK;
+            var ft = LocalConflictQueries.FirstTrackerOfSeries(this, raw, cache);
+            if (ft.IsAssigned && ft.SeriesId.HasValue && ft.AvailableDomains.Count > 1 && inCluster.Add(ft))
+                cluster.Add(ft);
+            return cluster.Count >= targetK;
+        }
+
+        void CollectDomainBlockers(SlotTracker u, int maxDoms)
+        {
+            var doms = new List<DomainValue>(u.AvailableDomains);
+            if (slotValTable != null)
+            {
+                var gsId = u.ScheduleSlot.GroupSubject.Id;
+                doms = doms
+                    .OrderByDescending(d => slotValTable.DomainScore.TryGetValue((gsId, d.Date.Date, d.PairNumber), out var s) ? s : 0.0)
+                    .Take(maxDoms)
+                    .ToList();
+            }
+            else
+            {
+                Shuffle(_random, doms);
+                if (doms.Count > maxDoms)
+                    doms.RemoveRange(maxDoms, doms.Count - maxDoms);
+            }
+            foreach (var d in doms)
+            {
+                if (d.Date.Date == u.ScheduleSlot.Date.Date && d.PairNumber == u.ScheduleSlot.PairNumber)
+                    continue;
+                LocalConflictQueries.FindBlockersForDomain(this, u, d, targetK, blockerBuf, cache: cache);
+                foreach (var b in blockerBuf)
+                {
+                    if (TryAdd(b))
+                        return;
+                }
+            }
+        }
+
+        void CollectSameDayResourcePeers(SlotTracker u, DateTime? filterDate)
+        {
+            var gs = u.ScheduleSlot.GroupSubject;
+            var tId = gs.Teacher?.Id ?? 0;
+            var candPeers = new List<SlotTracker>(16);
+
+            if (tId != 0 && assignedSlotsByTeacherDate.TryGetValue(tId, out var tDates))
+            {
+                if (filterDate.HasValue)
+                {
+                    if (tDates.TryGetValue(filterDate.Value, out var tSet))
+                        candPeers.AddRange(tSet);
+                }
+                else
+                {
+                    foreach (var tSet in tDates.Values)
+                        candPeers.AddRange(tSet);
+                }
+            }
+
+            if (gs.Groups != null)
+            {
+                foreach (var grp in gs.Groups)
+                {
+                    if (ConflictTopologyAnalyzer.IsSyntheticOwnGroup(grp))
+                        continue;
+                    if (!assignedSlotsByGroupDate.TryGetValue(grp.Id, out var gDates))
+                        continue;
+                    if (filterDate.HasValue)
+                    {
+                        if (gDates.TryGetValue(filterDate.Value, out var gSet))
+                            candPeers.AddRange(gSet);
+                    }
+                    else
+                    {
+                        foreach (var gSet in gDates.Values)
+                            candPeers.AddRange(gSet);
+                    }
+                }
+            }
+
+            if (byDiscipline != null && gs.Subject?.DisciplineId > 0 &&
+                byDiscipline.TryGetValue(gs.Subject.DisciplineId, out var discPeers))
+            {
+                foreach (var dp in discPeers)
+                {
+                    if (!filterDate.HasValue || dp.ScheduleSlot.Date.Date == filterDate.Value)
+                        candPeers.Add(dp);
+                }
+            }
+
+            Shuffle(_random, candPeers);
+            foreach (var p in candPeers)
+            {
+                if (TryAdd(p))
+                    return;
+            }
+        }
+
+        switch (family)
+        {
+            case 0: // blocker_pocket
+                CollectDomainBlockers(seed, maxDoms: 6);
+                break;
+
+            case 1: // same_day_hub
+                CollectSameDayResourcePeers(seed, seed.ScheduleSlot.Date.Date);
+                break;
+
+            case 2: // shared_resource_bfs (teacher / groups / ITC discipline multi-day)
+            {
+                var q = new Queue<SlotTracker>();
+                q.Enqueue(seed);
+                while (q.Count > 0 && cluster.Count < targetK)
+                {
+                    var cur = q.Dequeue();
+                    var beforeCnt = cluster.Count;
+                    CollectSameDayResourcePeers(cur, filterDate: null);
+                    for (var idx = beforeCnt; idx < cluster.Count; idx++)
+                        q.Enqueue(cluster[idx]);
+                }
+                break;
+            }
+
+            case 4: // discipline_cohort: coordinated ruin of one split discipline cohort
+                if (TryBuildDisciplineCohortCluster(targetK, cluster, inCluster, byDiscipline, cbs, seriesMemory))
+                {
+                    skipTailFill = true;
+                }
+                else
+                {
+                    var q = new Queue<SlotTracker>();
+                    q.Enqueue(seed);
+                    while (q.Count > 0 && cluster.Count < targetK)
+                    {
+                        var cur = q.Dequeue();
+                        var beforeCnt = cluster.Count;
+                        CollectSameDayResourcePeers(cur, filterDate: null);
+                        for (var idx = beforeCnt; idx < cluster.Count; idx++)
+                            q.Enqueue(cluster[idx]);
+                    }
+                }
+                break;
+
+            default: // hotspot_coupled
+                if (_cheapEngine != null)
+                {
+                    foreach (var (_, slots) in GetHotspotDetails(12))
+                    {
+                        foreach (var s in slots)
+                        {
+                            if (Slots.TryGetValue(s, out var tr) && TryAdd(tr))
+                                break;
+                        }
+                        if (cluster.Count >= targetK)
+                            break;
+                    }
+                }
+                else
+                {
+                    var halfTarget = Math.Max(2, targetK / 2);
+                    var gs = seed.ScheduleSlot.GroupSubject;
+                    if (byDiscipline != null && gs.Subject?.DisciplineId > 0 &&
+                        byDiscipline.TryGetValue(gs.Subject.DisciplineId, out var discPeers))
+                    {
+                        var shuffled = new List<SlotTracker>(discPeers);
+                        Shuffle(_random, shuffled);
+                        foreach (var dp in shuffled)
+                        {
+                            if (cluster.Count >= halfTarget)
+                                break;
+                            TryAdd(dp);
+                        }
+                    }
+                    if (cluster.Count < targetK)
+                        CollectDomainBlockers(seed, maxDoms: 6);
+                }
+                break;
+        }
+
+        if (!skipTailFill && cluster.Count < targetK)
+            CollectSameDayResourcePeers(seed, filterDate: null);
+        if (cluster.Count < 2)
+            CollectDomainBlockers(seed, maxDoms: 8);
+        if (cluster.Count < 2 && movable.Count >= 2)
+        {
+            for (var tries = 0; tries < 8 && cluster.Count < 2; tries++)
+                TryAdd(movable[_random.Next(movable.Count)]);
+        }
+
+        return cluster;
+    }
+
+    private bool TryBuildDisciplineCohortCluster(
+        int targetK,
+        List<SlotTracker> cluster,
+        HashSet<SlotTracker> inCluster,
+        Dictionary<long, List<SlotTracker>>? byDiscipline,
+        ConflictMemory? cbs,
+        OnlineSeriesMemory? seriesMemory)
+    {
+        if (byDiscipline == null || byDiscipline.Count == 0)
+            return false;
+
+        var candidates = new List<(List<SlotTracker> Peers, double Weight)>();
+        var totalWeight = 0.0;
+        var dowMask = new HashSet<DayOfWeek>();
+
+        foreach (var peers in byDiscipline.Values)
+        {
+            if (peers.Count < 3)
+                continue;
+            dowMask.Clear();
+            var sumHeat = 0.0;
+            var anyWarm = false;
+            foreach (var p in peers)
+            {
+                if (p.IsAssigned)
+                    dowMask.Add(p.ScheduleSlot.Date.DayOfWeek);
+                if (cbs != null)
+                    sumHeat += cbs.GetClassHeat(p.ScheduleSlot.GroupSubject.Id);
+                if (seriesMemory == null || !seriesMemory.IsCooledDown(SeriesMemKey(p)))
+                    anyWarm = true;
+            }
+            if (!anyWarm)
+                continue;
+
+            var weight = 1.0 + sumHeat + dowMask.Count * 2.0;
+            candidates.Add((peers, weight));
+            totalWeight += weight;
+        }
+
+        if (candidates.Count == 0 || totalWeight <= 0.0)
+            return false;
+
+        var roll = _random.NextDouble() * totalWeight;
+        var chosenPeers = candidates[^1].Peers;
+        var acc = 0.0;
+        foreach (var c in candidates)
+        {
+            acc += c.Weight;
+            if (roll <= acc)
+            {
+                chosenPeers = c.Peers;
+                break;
+            }
+        }
+
+        var dayCounts = new Dictionary<DayOfWeek, int>(7);
+        foreach (var p in chosenPeers)
+        {
+            if (!p.IsAssigned)
+                continue;
+            var dow = p.ScheduleSlot.Date.DayOfWeek;
+            dayCounts.TryGetValue(dow, out var cnt);
+            dayCounts[dow] = cnt + 1;
+        }
+
+        var ordered = chosenPeers
+            .Where(p => p.IsAssigned && p.SeriesId.HasValue && p.AvailableDomains.Count > 1)
+            .OrderBy(p => dayCounts.TryGetValue(p.ScheduleSlot.Date.DayOfWeek, out var c) ? c : 0)
+            .ThenByDescending(p => cbs?.GetClassHeat(p.ScheduleSlot.GroupSubject.Id) ?? 0.0)
+            .ThenBy(_ => _random.NextDouble())
+            .Take(Math.Max(3, targetK))
+            .ToList();
+        if (ordered.Count < 3)
+            return false;
+
+        cluster.Clear();
+        inCluster.Clear();
+        foreach (var p in ordered)
+        {
+            if (inCluster.Add(p))
+                cluster.Add(p);
+        }
+        return cluster.Count >= 3;
+    }
+
     #endregion
 }

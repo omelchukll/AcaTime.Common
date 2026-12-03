@@ -197,6 +197,7 @@ namespace AcaTime.Algorithm.Genetic.Utils
                 CheapDirty = src.CheapDirty,
                 CheapPrevDate = src.CheapPrevDate,
                 CheapPrevPair = src.CheapPrevPair,
+                ItcClassIdx = src.ItcClassIdx,
                 FlatCode = src.FlatCode,
                 FlatSetSeq = src.FlatSetSeq
             };
@@ -218,6 +219,7 @@ namespace AcaTime.Algorithm.Genetic.Utils
                 SeriesId = src.SeriesId,
                 SeriesLength = src.SeriesLength,
                 WeekShift = src.WeekShift,
+                ItcClassIdx = src.ItcClassIdx,
                 FlatCode = src.FlatCode
             };
 
@@ -360,6 +362,7 @@ namespace AcaTime.Algorithm.Genetic.Utils
             Models.Genetic.Individual.TicksCloneIndexes += System.Diagnostics.Stopwatch.GetTimestamp() - tIdx0;
 
             res._cheapEngine = source._cheapEngine?.CloneFor(res, trackerMap);
+            res._itcEvaluator = source._itcEvaluator?.CloneFor(res, trackerMap);
 
             // FLAT-дзеркало: стан клонa == стан джерела → чистий memcpy рядків
             // бітсетів (масиви ~13KB, мікросекунди). FlatCode трекерів уже

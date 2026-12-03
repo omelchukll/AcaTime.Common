@@ -62,6 +62,14 @@ internal sealed class SeriesOperations : IGeneticOperations
                 // ITC-ROOM-EVICT: batch of room-aware/eviction-chain targets
                 _unit.PopulationRoomAwareEvictChainItc(individual, output);
                 break;
+            case 13:
+                // OP:13 CLUSTER-RUIN-REPAIR: одночасне руйнування і ремонт зв'язаного кластера
+                _unit.PopulationClusterRuinRepair(individual, output);
+                break;
+            case 14:
+                // OP:14 ITC-MACRO-LNS: спрямований ремонт зв'язаних пар і soft-клік поверх ItcIncrementalEvaluator
+                _unit.PopulationItcMacroLns(individual, output);
+                break;
             default:
                 _unit.PopulationChainRelocate(individual, output);
                 break;

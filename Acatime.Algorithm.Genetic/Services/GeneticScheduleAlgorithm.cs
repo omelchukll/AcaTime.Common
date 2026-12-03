@@ -48,6 +48,8 @@ namespace AcaTime.Algorithm.Genetic.Services
             defaultUnit.Setup(root, logger, userFunctions, runParameters);
 
             await Load();
+            Services.CheapEval.ItcIncrementalEvaluator.ResetProfiling();
+            Models.Genetic.Individual.ResetItcLnsProfiling();
 
             // Створюємо джерело токенів скасування, яке можна використовувати для обмеження часу виконання
             using var timeoutCts = new CancellationTokenSource();
@@ -136,7 +138,7 @@ namespace AcaTime.Algorithm.Genetic.Services
                                     savedUnit = unit;
                                 }
 
-                                if (result.TotalEstimation > savedUnit.Estimate())
+                                if (result.TotalEstimation > EvaluateBaselineUnit(savedUnit))
                                 {
                                     savedUnit = unit;
                                 }
@@ -164,7 +166,7 @@ namespace AcaTime.Algorithm.Genetic.Services
             {
                 results.Add(new AlgorithmResultDTO
                 {
-                    TotalEstimation = savedUnit.Estimate(),
+                    TotalEstimation = EvaluateBaselineUnit(savedUnit),
                     ScheduleSlots = savedUnit.Slots.Values.Where(v => v.IsAssigned).Select(x => x.ScheduleSlot).ToList(),
                     Name = "Default"
                 });
@@ -462,6 +464,18 @@ namespace AcaTime.Algorithm.Genetic.Services
             }
             else
                 logger.LogInformation("Delta transfer відхилено");
+        }
+
+        private int EvaluateBaselineUnit(DefaultScheduleAlgorithmUnit baselineUnit)
+        {
+            if (!string.IsNullOrEmpty(RunParameters.ItcMetaFile))
+            {
+                var incScore = Services.CheapEval.ItcIncrementalEvaluator.EvaluateStatic(
+                    baselineUnit.Root, RunParameters.ItcMetaFile, RunParameters.ItcJointRoomEnabled, logger);
+                if (incScore.HasValue)
+                    return incScore.Value;
+            }
+            return baselineUnit.Estimate();
         }
 
         private ScheduleGenome? SelectHgtSeed(out List<long> transferredBlockIds)

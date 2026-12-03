@@ -68,6 +68,15 @@ internal sealed class MoveCandidateOutcomeRecord
     [JsonPropertyName("delta_2")]
     public int Delta2 { get; set; }
 
+    [JsonPropertyName("rb_nodes")]
+    public int RbNodes { get; set; }
+
+    [JsonPropertyName("rb_calls")]
+    public long RbCalls { get; set; }
+
+    [JsonPropertyName("trial_us")]
+    public float TrialMicros { get; set; }
+
     [JsonPropertyName("post_nodes")]
     public float[][]? PostNodes { get; set; }
 }
