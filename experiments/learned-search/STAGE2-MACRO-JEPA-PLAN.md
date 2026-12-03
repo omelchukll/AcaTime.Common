@@ -335,3 +335,30 @@ Update — аналітичний SGD (double, lr=0.05, wd=1e-3, clip 1.0), Scor
 Тести: FD градієнтів Wp/w_e/b_e <1e-4 (в процесі знайдено й виправлено баг: норма raw
 бралась після нормалізації), функціональний (100 оновлень → cosine loss падає, архів
 dedup, JEV вище ранжує новий басейн), швидкість 100 Score+Update <5ms. 91/91 тестів.
+
+### Крок 3 — інтеграція в ILS + 3-arm 60s A/B (data/ab-stage3-escape-v2-60s, v3-60s)
+Параметри (дефолт off, ga_lns_roompolish незмінний): ItcBasinEscapeMode=none|random|jev_jepa,
+ItcBasinEscapePeriod=6, ItcBasinEscapeClusterSize=6, ItcBasinEscapeBeta=0.5.
+Збір пар (moved→evicted) з OP:11/12/14 → кільцевий буфер 64 → coupling.RecordCouplingBatch;
+на старті/фініші ILS-епізоду — basin.Update + AddToArchive; кожен 6-й епізод — кластерний
+ecape (jev_jepa: 14 knn-кластерів навколо гарячих якорів + ScoreCluster + 15% epsilon;
+random: той самий бюджет, випадковий кластер). Безпечний escape — TryClusterEscapePerturb
+(рухає серії лише в zero-blocker домени, hard=0/roomConf=0 перевіряє, двофазний room re-sync).
+Баг fixed: TryRoomPolish переведено на двофазний unassign→assign (інакше "room вже зайнята").
+
+60s A/B, 3 сіди (v2) + 2 сіди (v3, seeds 2/4 після фікса), AC Power, lpm=0, lower=better:
+
+| датасет | метрика | base | rand_escape | jev_jepa |
+|---|---|---|---|---|
+| tg-fal17 (v2, 3 сіди) | direct mean | 6469.3 | 6435.0 | **6423.3 (−0.7%)** |
+| tg-fal17 (v2) | roomopt mean | 6506.0 | 6487.0 | **6486.7 (−0.3%)** |
+| tg-spr18 (v2, 3 сіди) | direct mean | 20122.0 | 20219 (1 crash у v2) | **19338.7 (−3.9%)** |
+| tg-spr18 (v2) | roomopt mean | 20472.0 | 20489 | **19428.7 (−5.1%)** |
+| tg-spr18 (v2+v3, 5 сідів) | direct mean | 20283.2 | — | **19833.2 (−2.2%)** |
+
+Аудит: drifts=0 у всіх прогонах, 0 винятків після фікса (v3), feasible/hard=0/roomConf=0.
+Телеметрія JEV-JEPA (60s): pairs≈107–133k, batches≈1.7–2.1k, basinUpd≈2.2–3.1k,
+escapes≈375–517, escapeWins=0, avgNov≈0.003 (архів швидко покриває плато — novelty-терм
+майже неактивний; виграш дає сам механізм кластерного escape + JEV-ранжування кластерів).
+Рішення: jev_jepa — кращий arm на tg-spr18 (−2.2% direct / −5.1% roomopt на 3 сідах),
+нейтральний на tg-fal17 (−0.3…−0.7%). Приймаємо як новий чемпіон поверх roompolish.

@@ -171,6 +171,15 @@ arm_params() {
       fi
       echo "ExtraItcOperators=6 EvictChainTopologyHeuristic=true EvictChainSingleClone=true ItcMetaFile=$ITC_META ItcJointRoomEnabled=true ItcRoomPolishPeriod=${ITC_ROOM_POLISH_PERIOD:-12} ItcRoomPolishMaxClasses=${ITC_ROOM_POLISH_MAX_CLASSES:-96} ItcRoomPolishBudgetMs=${ITC_ROOM_POLISH_BUDGET_MS:-5}"
       ;;
+    ga_lns_rp_rand_escape|ga_lns_rp_jev_jepa)
+      if [ -z "${ITC_META:-}" ] || [ ! -f "$ITC_META" ]; then
+        echo "$arm requires ITC_META for dataset=$ds" >&2
+        exit 1
+      fi
+      local esc_mode="random"
+      if [ "$arm" = "ga_lns_rp_jev_jepa" ]; then esc_mode="jev_jepa"; fi
+      echo "ExtraItcOperators=6 EvictChainTopologyHeuristic=true EvictChainSingleClone=true ItcMetaFile=$ITC_META ItcJointRoomEnabled=true ItcRoomPolishPeriod=12 ItcRoomPolishMaxClasses=96 ItcRoomPolishBudgetMs=5 ItcBasinEscapeMode=$esc_mode ItcBasinEscapePeriod=${ITC_ESCAPE_PERIOD:-6} ItcBasinEscapeClusterSize=${ITC_ESCAPE_K:-6} ItcBasinEscapeBeta=${ITC_ESCAPE_BETA:-0.5}"
+      ;;
     *)
       echo "Unknown arm=$arm" >&2
       return 1

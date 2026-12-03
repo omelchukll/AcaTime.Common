@@ -3084,11 +3084,20 @@ public partial class Individual
 
         var ok = Reinsert(0);
         backtrackNodes = nodes;
-        if (ok && Diagnostics.BasinDiag.Enabled)
+        if (ok)
         {
             long moved = first.ScheduleSlot.GroupSubject.Id;
-            foreach (var bt in blockers)
-                Diagnostics.BasinDiag.EvictPair(moved, bt.ScheduleSlot.GroupSubject.Id);
+            if (Diagnostics.BasinDiag.Enabled)
+            {
+                foreach (var bt in blockers)
+                    Diagnostics.BasinDiag.EvictPair(moved, bt.ScheduleSlot.GroupSubject.Id);
+            }
+            if (Diagnostics.OnlineBasinEscape.Enabled)
+            {
+                foreach (var bt in blockers)
+                    Diagnostics.OnlineBasinEscape.RecordEvictPair(
+                        _itcEvaluator?.Model, moved, bt.ScheduleSlot.GroupSubject.Id);
+            }
         }
         return ok;
     }
@@ -6136,6 +6145,105 @@ public partial class Individual
                 cluster.Add(p);
         }
         return cluster.Count >= 3;
+    }
+
+    /// <summary>
+    /// Stage 3: безпечний кластерний escape — для кожного класу кластера (до maxMove)
+    /// переставляє серію в інший валідний домен з нульовими hard-блокерами (кращий за
+    /// локальним soft score), з точним відкатом, якщо після ходу є hard violations або
+    /// roomConf. Кімнати не змінює (evaluator перевизначить). Повертає кількість
+    /// переміщених класів.
+    /// </summary>
+    internal int TryClusterEscapePerturb(IReadOnlyList<int> clusterCis, int maxMove)
+    {
+        var eval = _itcEvaluator;
+        if (eval == null || clusterCis == null || clusterCis.Count == 0 || maxMove <= 0)
+            return 0;
+        int moved = 0;
+        var aSlots = GetAssignedSlots();
+        foreach (int ci in clusterCis)
+        {
+            if (moved >= maxMove) break;
+            var trackers = eval.GetClassTrackers(ci)
+                .Where(t => t.IsAssigned)
+                .OrderBy(t => t.ScheduleSlot.LessonNumber)
+                .ToList();
+            if (trackers.Count == 0) continue;
+            var first = trackers[0];
+            var cur = new DomainValue { Date = first.ScheduleSlot.Date, PairNumber = first.ScheduleSlot.PairNumber };
+
+            var cands = new List<(DomainValue Dom, long Score)>(8);
+            foreach (var dom in first.AvailableDomains)
+            {
+                if (dom.Equals(cur)) continue;
+                if (!LocalConflictQueries.HasZeroBlockers(this, first, dom)) continue;
+                int k = eval.Model.FindCandidateForFirstDomain(ci, dom.Date, dom.PairNumber);
+                long sc = k >= 0 ? eval.ComputeCandidateLocalSoftScore(ci, k) : long.MaxValue / 4;
+                cands.Add((dom, sc));
+            }
+            if (cands.Count == 0) continue;
+            cands.Sort((a, b) => a.Score.CompareTo(b.Score));
+
+            var snap = CaptureTouchedSnapshot(trackers);
+            var origEval = CaptureEvalStatesForTrackers(trackers);
+            bool done = false;
+            foreach (var (dom, _) in cands)
+            {
+                try
+                {
+                    foreach (var t in trackers)
+                        SetSlotUnAssigned(t);
+                    SetSlotAssignedGenetic(first, dom);
+                    if (!ApplySynchronizedDomainPatternGenetic(first, aSlots))
+                        break;
+                    _ = eval.Estimate();
+                    if (eval.CurrentHardViolations == 0 && eval.CurrentRoomConflicts == 0)
+                    {
+                        done = true;
+                        break;
+                    }
+                }
+                catch
+                {
+                    // room/DTO конфлікт — відкат і наступний кандидат
+                }
+                RestoreTouchedSnapshotAndEval(trackers, snap, origEval);
+            }
+            if (done)
+            {
+                // Синхронізуємо кімнату з evaluator-ом через DTO-рівень
+                // (assignedClassrooms), інакше наступні SetSlotAssignedGenetic
+                // кинуть "room вже зайнята" через розсинхрон.
+                try
+                {
+                    int r = eval.GetChosenRoom(ci);
+                    var dto = eval.GetRoomDto(r);
+                    foreach (var t in trackers)
+                    {
+                        if (!t.IsAssigned) continue;
+                        var dom = new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber };
+                        SetSlotUnAssigned(t);
+                        t.ScheduleSlot.Classroom = dto;
+                        SetSlotAssignedGenetic(t, dom);
+                    }
+                    _ = eval.Estimate();
+                    if (eval.CurrentHardViolations == 0 && eval.CurrentRoomConflicts == 0)
+                        moved++;
+                    else
+                        RestoreTouchedSnapshotAndEval(trackers, snap, origEval);
+                }
+                catch
+                {
+                    RestoreTouchedSnapshotAndEval(trackers, snap, origEval);
+                }
+            }
+            else
+            {
+                RestoreTouchedSnapshotAndEval(trackers, snap, origEval);
+            }
+        }
+        currentEstimation = Estimate();
+        return moved;
     }
 
     #endregion

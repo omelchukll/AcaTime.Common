@@ -687,6 +687,7 @@ public class GeneticScheduleAlgorithmUnit
             PreparePrivateGeneticCache();
             _snapshotWriter = SnapshotWriter.TryCreate(Parameters, Root, logger);
             Diagnostics.BasinDiag.Init(Parameters.BasinDiagFile);
+            Diagnostics.OnlineBasinEscape.Reset(Parameters);
             _runStopwatch.Restart();
             _trajectoryLastMs = 0;
             _trajectoryWriter = null;
@@ -1059,6 +1060,12 @@ public class GeneticScheduleAlgorithmUnit
                     {
                         ilsActive = false;
                         Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
+                        if (Diagnostics.OnlineBasinEscape.Enabled && population[0]._itcEvaluator != null)
+                            Diagnostics.OnlineBasinEscape.OnIlsEnd(
+                                population[0]._itcEvaluator,
+                                new List<(int ClassIdx, long Regret)>(64),
+                                new List<(int CliqueIdx, long WCost)>(16),
+                                currEstimate, bestEstimate);
                         logger.LogInformation($"ILS: базис відновився вище best: {ilsStartScore} -> {currEstimate}");
                     }
                 }
@@ -1068,6 +1075,12 @@ public class GeneticScheduleAlgorithmUnit
                     stagnation = 0;
                     bestStagnation++;
                     Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
+                    if (Diagnostics.OnlineBasinEscape.Enabled && population[0]._itcEvaluator != null)
+                        Diagnostics.OnlineBasinEscape.OnIlsEnd(
+                            population[0]._itcEvaluator,
+                            new List<(int ClassIdx, long Regret)>(64),
+                            new List<(int CliqueIdx, long WCost)>(16),
+                            currEstimate, bestEstimate);
                     logger.LogInformation($"ILS: базис досяг рівня best ({currEstimate}) — продовжуємо звичайний пошук");
                 }
                 else
@@ -1286,6 +1299,34 @@ public class GeneticScheduleAlgorithmUnit
                             _onlineLatentAdapter);
                         usedLatentKick = damaged != null;
                     }
+                    if (damaged == null && Diagnostics.OnlineBasinEscape.Enabled &&
+                        population[0]._itcEvaluator != null)
+                    {
+                        var escTopClasses = new List<(int ClassIdx, long Regret)>(64);
+                        var escTopCliques = new List<(int CliqueIdx, long WCost)>(16);
+                        int[] escapeCluster = Diagnostics.OnlineBasinEscape.OnIlsStart(
+                            population[0]._itcEvaluator, escTopClasses, escTopCliques,
+                            bestEstimate, _random);
+                        if (escapeCluster.Length >= 2)
+                        {
+                            try
+                            {
+                                int movedEsc = population[0].TryClusterEscapePerturb(
+                                    escapeCluster, Math.Max(2, escapeCluster.Length));
+                                var escEval = population[0]._itcEvaluator;
+                                if (movedEsc >= 2 && escEval != null &&
+                                    escEval.CurrentHardViolations == 0 &&
+                                    escEval.CurrentRoomConflicts == 0)
+                                    damaged = population[0];
+                                else if (movedEsc > 0)
+                                    population[0]._itcEvaluator?.SyncAllFromOwner();
+                            }
+                            catch
+                            {
+                                damaged = null; // fallback на звичайний perturb нижче
+                            }
+                        }
+                    }
                     damaged ??= Parameters.IlsChainKickLoss > 0
                         ? population[0].TryChainPerturb(
                             600,
@@ -1324,6 +1365,12 @@ public class GeneticScheduleAlgorithmUnit
                 {
                     ilsActive = false;
                     Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
+                    if (Diagnostics.OnlineBasinEscape.Enabled && population[0]._itcEvaluator != null)
+                        Diagnostics.OnlineBasinEscape.OnIlsEnd(
+                            population[0]._itcEvaluator,
+                            new List<(int ClassIdx, long Regret)>(64),
+                            new List<(int CliqueIdx, long WCost)>(16),
+                            currEstimate, bestEstimate);
                     var restored = best.clone();
                     restored.currentEstimation = bestEstimate;
                     population = new List<Individual> { restored };
@@ -1418,6 +1465,8 @@ public class GeneticScheduleAlgorithmUnit
             // ДІАГНОСТИКА Stage 2: чому результат не повертається
             logger.LogInformation(
                 $"FINISH-DIAG: bestEstimate={bestEstimate} base={baseEstimate} complete={IsComplete(best)} assigned={best.Slots.Values.Count(x => x.IsAssigned)}/{best.Slots.Count} ilsActive={ilsActive}");
+            if (Diagnostics.OnlineBasinEscape.Enabled)
+                logger.LogInformation(Diagnostics.OnlineBasinEscape.Telemetry());
             if (Parameters.MoveJevJepaEnabled)
             {
                 logger.LogInformation($"MOVE-JEPA: {MoveJevJepaModel.TelemetrySummary()}");

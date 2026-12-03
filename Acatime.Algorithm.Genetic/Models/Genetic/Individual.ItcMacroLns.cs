@@ -2035,22 +2035,41 @@ public partial class Individual
             return false;
         // Застосовуємо зміни кімнат через DTO-рівень (assignedClassrooms),
         // інакше наступні SetSlotAssignedGenetic кинуть "room вже зайнята".
+        // Двофазно: спочатку знімаємо ВСІ змінені класи, потім призначаємо всі з
+        // новими кімнатами — інакше проміжний стан дає конфлікт у assignedClassrooms.
         var seen = new HashSet<int>();
+        var list = new List<int>();
         foreach (int ci in changed)
+            if (seen.Add(ci))
+                list.Add(ci);
+        var trackers = list
+            .SelectMany(ci => eval.GetClassTrackers(ci))
+            .Where(t => t.IsAssigned)
+            .ToList();
+        var slotSnap = CaptureTouchedSnapshot(trackers);
+        var evalSnap = eval.CaptureClassStates(list);
+        try
         {
-            if (!seen.Add(ci))
-                continue;
-            int r = eval.GetChosenRoom(ci);
-            var dto = eval.GetRoomDto(r);
-            foreach (var t in eval.GetClassTrackers(ci))
-            {
-                if (!t.IsAssigned)
-                    continue;
-                var dom = new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber };
+            foreach (var t in trackers)
                 SetSlotUnAssigned(t);
-                t.ScheduleSlot.Classroom = dto;
-                SetSlotAssignedGenetic(t, dom);
+            foreach (int ci in list)
+            {
+                int r = eval.GetChosenRoom(ci);
+                var dto = eval.GetRoomDto(r);
+                foreach (var t in eval.GetClassTrackers(ci))
+                {
+                    var dom = new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber };
+                    t.ScheduleSlot.Classroom = dto;
+                    SetSlotAssignedGenetic(t, dom);
+                }
             }
+        }
+        catch
+        {
+            RestoreTouchedSnapshotAndEval(trackers, slotSnap, evalSnap);
+            int restored = eval.Estimate();
+            currentEstimation = restored;
+            return false;
         }
         int after = eval.Estimate();
         currentEstimation = after;
