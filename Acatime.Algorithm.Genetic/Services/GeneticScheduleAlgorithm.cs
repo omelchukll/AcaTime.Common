@@ -50,6 +50,7 @@ namespace AcaTime.Algorithm.Genetic.Services
             await Load();
             Services.CheapEval.ItcIncrementalEvaluator.ResetProfiling();
             Models.Genetic.Individual.ResetItcLnsProfiling();
+            Models.Genetic.Individual.ItcMoveDiag.Reset();
 
             // Створюємо джерело токенів скасування, яке можна використовувати для обмеження часу виконання
             using var timeoutCts = new CancellationTokenSource();
@@ -239,11 +240,10 @@ namespace AcaTime.Algorithm.Genetic.Services
                 .OrderByDescending(x => x.Fitness ?? int.MinValue)
                 .ToList();
             var bestSeedScore = rankedSeeds.FirstOrDefault()?.Fitness ?? int.MinValue;
-            var minimumBranchScore = bestSeedScore == int.MinValue
-                ? int.MinValue
-                : (int)(bestSeedScore * runParameters.PopulationBranchMinimumScoreRatio);
+            var minimumBranchScore = ComputeMinimumBranchScore(
+                bestSeedScore, runParameters.PopulationBranchMinimumScoreRatio);
             var populationSeeds = rankedSeeds
-                .Where(x => (x.Fitness ?? int.MinValue) >= minimumBranchScore)
+                .Where(x => (long)(x.Fitness ?? int.MinValue) >= minimumBranchScore)
                 .Take(Math.Max(1, runParameters.PopulationBranches))
                 .ToList();
             logger.LogInformation(
@@ -464,6 +464,31 @@ namespace AcaTime.Algorithm.Genetic.Services
             }
             else
                 logger.LogInformation("Delta transfer відхилено");
+        }
+
+        /// <summary>
+        /// Lower bound for a seed to be promoted into a population branch.
+        /// <para>
+        /// <see cref="AlgorithmParams.PopulationBranchMinimumScoreRatio"/> is expressed on a
+        /// positive fitness scale ("a branch may start at most ratio-worse than the best
+        /// seed"). ITC-derived objectives are frequently negative, where a plain multiply
+        /// mirrors the bound around zero and makes it *better* than the best seed: every
+        /// seed is then filtered out and the run executes zero branches. Mirroring the
+        /// ratio for negative scores keeps the meaning ("worse or equal") in both regimes
+        /// and leaves positive-scale runs bit-identical.
+        /// </para>
+        /// </summary>
+        internal static long ComputeMinimumBranchScore(long bestSeedScore, double ratio)
+        {
+            if (bestSeedScore == int.MinValue)
+                return long.MinValue;
+            if (double.IsNaN(ratio) || ratio <= 0d)
+                ratio = 0.85d;
+            if (ratio > 1d)
+                ratio = 1d;
+
+            var mirroredRatio = bestSeedScore >= 0L ? ratio : 2d - ratio;
+            return (long)Math.Floor(bestSeedScore * mirroredRatio);
         }
 
         private int EvaluateBaselineUnit(DefaultScheduleAlgorithmUnit baselineUnit)

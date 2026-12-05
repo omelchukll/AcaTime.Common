@@ -779,10 +779,27 @@ public partial class Individual
         {
             using var scanGuard = BeginScanVerifyGuard();
 
+            var moveDiag = ItcMoveDiag.Enabled;
+            int diagCi = firstTracker.ItcClassIdx;
+            int diagDomainCount = 0;
             foreach (var domain in domains)
             {
+                if (moveDiag) { ItcMoveDiag.Tried(); diagDomainCount++; }
                 if (!TryPlaceSeries(firstTracker, domain, freeTrackers, aSlots, out var res))
                 {
+                    if (moveDiag)
+                    {
+                        // H1 vs H2: was the target time fine and only the room
+                        // blocked, or does the time itself break hard cliques?
+                        int diagK = diagCi >= 0 && _itcEvaluator != null
+                            ? _itcEvaluator.Model.FindCandidateForFirstDomain(
+                                diagCi, domain.Date.Date, domain.PairNumber)
+                            : -1;
+                        if (diagK >= 0 && !_itcEvaluator!.HasFreeRoomExcluding(diagCi, diagK, -1))
+                            ItcMoveDiag.RoomBlocked();
+                        else
+                            ItcMoveDiag.HardBlocked();
+                    }
                     RestoreSeriesPlacement(seriesTrackers, cacheDomains);
                     if (origEval != null)
                         _itcEvaluator?.RestoreClassStatesExact(origEval);
@@ -791,6 +808,15 @@ public partial class Individual
 
                 var feasible = ForwardCheck(firstTracker, firstTracker.AssignStep);
                 if (Parameters.MutationDiagnostics && _diagCount++ < 10) logger?.LogWarning($"MUT-DIAG trial {firstTracker.ScheduleSlot.Date:MM-dd}/{firstTracker.ScheduleSlot.PairNumber} res={res} feas={feasible}");
+                if (moveDiag && _diagMoveSamples < 6)
+                {
+                    _diagMoveSamples++;
+                    var ev = _itcEvaluator;
+                    logger?.LogWarning(
+                        $"MOVE-SAMPLE ci={diagCi} {firstTracker.ScheduleSlot.Date:MM-dd}/{firstTracker.ScheduleSlot.PairNumber}" +
+                        $" -> {domain.Date:MM-dd}/{domain.PairNumber} res={res} prev={prevEstimation} feas={feasible}" +
+                        (ev != null ? $" chosenK={ev.GetChosenTime(diagCi)} | {ev.BreakdownSummary()}" : ""));
+                }
                 if (feasible && res >= prevEstimation)
                 {
                     if (res > bestScore)
@@ -800,11 +826,18 @@ public partial class Individual
                     }
                     bestDomains.Add(domain);
                 }
+                else if (moveDiag)
+                {
+                    ItcMoveDiag.CostRejected();
+                }
 
                 RestoreSeriesPlacement(seriesTrackers, cacheDomains);
                 if (origEval != null)
                     _itcEvaluator?.RestoreClassStatesExact(origEval);
             }
+
+            if (moveDiag && diagDomainCount == 0)
+                ItcMoveDiag.NoDomain();
         }
 
         if (bestDomains.Count == 0)
@@ -840,6 +873,8 @@ public partial class Individual
     }
 
     internal (int ClassIdx, int TimeK, int RoomR)[]? LastAppliedOrigEval { get; private set; }
+
+    private int _diagMoveSamples;
 
     internal bool TryApplySeriesDomainInPlace(
         List<SlotTracker> seriesTrackers,

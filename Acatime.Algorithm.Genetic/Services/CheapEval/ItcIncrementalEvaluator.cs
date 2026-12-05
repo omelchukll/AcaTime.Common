@@ -803,6 +803,10 @@ public sealed class ItcIncrementalEvaluator
     private long _timePen;
     private long _roomPen;
     private long _roomConf;
+    /// <summary>Classes without a matching time candidate on the last owner sync (diagnostics).</summary>
+    internal int LastSyncMissingCandidates { get; private set; }
+    /// <summary>Classes whose seed room could not be kept on the last owner sync (diagnostics).</summary>
+    internal int LastSyncMissingRooms { get; private set; }
     private long _softDistPen;
     private long _hardDistVio;
     private long _hardSameRoomVio;
@@ -1101,7 +1105,10 @@ public sealed class ItcIncrementalEvaluator
         _pendingVirtualDelta = 0L;
 
         int n = _model.ClassCount;
-        bool hasExistingRooms = _jointRooms;
+        int missingCandidates = 0;
+        int rejectedSeedRooms = 0;
+        bool diag = _logger != null && Environment.GetEnvironmentVariable("ITC_DIAG_CONF") == "1";
+        var rejectLog = diag ? new System.Text.StringBuilder() : null;
         for (int ci = 0; ci < n; ci++)
         {
             var trackers = _classTrackers[ci];
@@ -1112,6 +1119,8 @@ public sealed class ItcIncrementalEvaluator
             }
             int k = MatchCandidate(_model, ci, trackers);
             _chosenTime[ci] = k;
+            if (k < 0)
+                missingCandidates++;
 
             if (_jointRooms && k >= 0 && _model.HasRoom[ci])
             {
@@ -1124,7 +1133,20 @@ public sealed class ItcIncrementalEvaluator
                 else
                 {
                     _chosenRoom[ci] = -1;
-                    hasExistingRooms = false;
+                    rejectedSeedRooms++;
+                    if (rejectLog != null && rejectedSeedRooms <= 8)
+                    {
+                        int dtoRoomId = roomObj != null ? (int)roomObj.Id : -1;
+                        bool inAllowedClass = dtoRoomId >= 0 &&
+                            Array.IndexOf(_model.ClassAllowedRooms[ci], _model.RoomIdToIdx.TryGetValue(dtoRoomId, out int dbgR) ? dbgR : -1) >= 0;
+                        rejectLog.Append(" | id=").Append(_model.ClassIds[ci])
+                            .Append(" dtoRoom=").Append(dtoRoomId)
+                            .Append(" k=").Append(k)
+                            .Append(" candRooms=").Append(_model.CandAllowedRooms[k].Length)
+                            .Append(" allowed=").Append(_model.ClassAllowedRooms[ci].Length)
+                            .Append(" inAllowedSet=").Append(inAllowedClass ? 1 : 0)
+                            .Append(" allBlocked=").Append(_model.CandAllRoomsBlocked[k] ? 1 : 0);
+                    }
                 }
             }
             else
@@ -1133,24 +1155,64 @@ public sealed class ItcIncrementalEvaluator
             }
         }
 
+        int missingRooms = 0;
         if (_jointRooms)
         {
-            if (hasExistingRooms)
+            for (int ci = 0; ci < n; ci++)
             {
-                RebuildRoomListsAndTotals();
-                if (_roomConf > 0)
-                    TryRepairConflictingRooms();
+                if (_chosenTime[ci] >= 0 && _model.HasRoom[ci] && _chosenRoom[ci] < 0)
+                    missingRooms++;
             }
-            else
+        }
+
+        LastSyncMissingCandidates = missingCandidates;
+        LastSyncMissingRooms = missingRooms;
+
+        if (_jointRooms)
+        {
+            // Keep every seed room that is still legal for the matched time and rebuild only
+            // the classes that lost theirs. Previously a single unmatched class wiped the
+            // whole (official-quality) seed assignment and a fresh greedy pass reintroduced
+            // room conflicts the seed never had.
+            RebuildRoomListsAndTotals();
+            if (missingRooms > 0)
+                FillMissingRooms();
+            if (_roomConf > 0)
+                TryRepairConflictingRooms();
+
+            // The greedy rebuild is kept as a contender and only replaces the seed rooms when
+            // it is strictly better on the room objective, so instances whose seeds carry no
+            // rooms (or carry worse ones) behave exactly as before.
+            int seedRoomsAssigned = 0;
+            for (int ci = 0; ci < n; ci++)
+                if (_chosenRoom[ci] >= 0) seedRoomsAssigned++;
+
+            if (seedRoomsAssigned > 0)
             {
+                long seedRoomScore = RoomStateScore();
+                var seedRooms = (int[])_chosenRoom.Clone();
                 Array.Fill(_chosenRoom, -1);
                 AssignInitialRooms();
+                RebuildRoomListsAndTotals();
+                if (_roomConf > 0)
+                    TryRepairAllRoomConflictsBfs(maxDepth: 5);
+                long greedyRoomScore = RoomStateScore();
+                if (seedRoomScore <= greedyRoomScore)
+                {
+                    Array.Copy(seedRooms, _chosenRoom, n);
+                    RebuildRoomListsAndTotals();
+                    if (_roomConf > 0)
+                        TryRepairConflictingRooms();
+                }
             }
         }
         else
         {
             RebuildRoomListsAndTotals();
         }
+
+        if (diag && _logger != null)
+            _logger.LogInformation($"ITC-SYNC: {BreakdownSummary()} missingCand={missingCandidates} missingRooms={missingRooms} rejectedSeedRooms={rejectedSeedRooms}{rejectLog}");
     }
 
     internal int Estimate()
@@ -1197,6 +1259,36 @@ public sealed class ItcIncrementalEvaluator
 
     internal string BreakdownSummary()
         => $"score={ComputeScalarScore()} mixed={_nMixed} time={_timePen} room={_roomPen} roomConf={_roomConf} dist={_softDistPen} hardVio={_hardDistVio} hardSR={_hardSameRoomVio} softSR={_softSameRoomPen} mdlSoft={_mdlSoftPen} mdlHard={_mdlHardVio}";
+
+    /// <summary>
+    /// Opt-in (ITC_DIAG_CONF=1) dump of the classes that currently carry a room conflict.
+    /// Diagnostic only: it explains a rejected seed whose official score is clean.
+    /// </summary>
+    internal string ConflictedClassSummary(int max)
+    {
+        if (_roomConf == 0)
+            return "roomConf 0 (none)";
+        var sb = new System.Text.StringBuilder("roomConf=").Append(_roomConf);
+        int shown = 0;
+        for (int ci = 0; ci < _model.ClassCount && shown < max; ci++)
+        {
+            int k = _chosenTime[ci], r = _chosenRoom[ci];
+            if (k < 0 || r < 0) continue;
+            int overlaps = CountRoomOverlaps(ci, k, r, out int blocker);
+            bool allBlocked = _model.CandAllRoomsBlocked[k];
+            if (overlaps == 0 && !allBlocked) continue;
+            sb.Append(" | id=").Append(_model.ClassIds[ci])
+              .Append(" k=").Append(k)
+              .Append(" room=").Append(_model.RoomIds[r])
+              .Append(" start=").Append(_model.CandStart[k])
+              .Append(" len=").Append(_model.CandEnd[k] - _model.CandStart[k])
+              .Append(" overlaps=").Append(overlaps)
+              .Append(" blockerId=").Append(blocker >= 0 ? _model.ClassIds[blocker] : -1)
+              .Append(" allBlocked=").Append(allBlocked ? 1 : 0);
+            shown++;
+        }
+        return sb.ToString();
+    }
 
     internal ItcProblemModel Model => _model;
     internal bool JointRooms => _jointRooms;
@@ -2445,6 +2537,227 @@ public sealed class ItcIncrementalEvaluator
         if (next >= 0) _roomPrev[next] = prev;
         _roomPrev[ci] = -1;
         _roomNext[ci] = -1;
+    }
+
+    /// <summary>
+    /// Places rooms only for the classes that have none (<c>_chosenRoom[ci] &lt; 0</c>) while
+    /// keeping every already accepted assignment and its room lists intact. Used when a seed
+    /// carries rooms for most classes: rebuilding everything would discard a legal seed and
+    /// recreate conflicts that the official scorer does not see.
+    /// </summary>
+    private void FillMissingRooms()
+    {
+        var order = new List<int>();
+        for (int ci = 0; ci < _model.ClassCount; ci++)
+        {
+            if (_chosenTime[ci] >= 0 && _model.HasRoom[ci] && _chosenRoom[ci] < 0)
+                order.Add(ci);
+        }
+        if (order.Count == 0)
+            return;
+
+        // Tightest domain first, then the busiest class: the usual MRV/Fail-First rule.
+        order.Sort((a, b) =>
+        {
+            int la = _model.CandAllowedRooms[_chosenTime[a]].Length;
+            int lb = _model.CandAllowedRooms[_chosenTime[b]].Length;
+            if (la != lb) return la.CompareTo(lb);
+            int ma = _model.ExpectedMeetings[b].CompareTo(_model.ExpectedMeetings[a]);
+            return ma != 0 ? ma : a.CompareTo(b);
+        });
+
+        Span<int> peerRooms = stackalloc int[16];
+        foreach (int ci in order)
+        {
+            // Chain first: a short augmenting path beats a greedy pick that steals a room.
+            if (TryRepairRoomConflictsBfs(ci, 5))
+                continue;
+
+            int k = _chosenTime[ci];
+            var candRooms = _model.CandAllowedRooms[k];
+            int bestR = candRooms.Length > 0 ? candRooms[0] : -1;
+            long bestCost = long.MaxValue;
+
+            // A Hard SameRoom member should join the room its peers already hold.
+            int peerCount = 0;
+            int group = _model.HardSameRoomGroup[ci];
+            if (group >= 0 && group < _model.HardSameRoomMembers.Length)
+            {
+                var members = _model.HardSameRoomMembers[group];
+                for (int mi = 0; mi < members.Length && peerCount < peerRooms.Length; mi++)
+                {
+                    int peer = members[mi];
+                    if (peer == ci) continue;
+                    int pr = _chosenRoom[peer];
+                    if (pr < 0 || Array.IndexOf(candRooms, pr) < 0) continue;
+                    bool known = false;
+                    for (int qi = 0; qi < peerCount; qi++)
+                    {
+                        if (peerRooms[qi] == pr) { known = true; break; }
+                    }
+                    if (!known)
+                        peerRooms[peerCount++] = pr;
+                }
+            }
+
+            if (peerCount > 0)
+            {
+                for (int i = 0; i < peerCount; i++)
+                {
+                    int r = peerRooms[i];
+                    long cost = (long)CountRoomOverlaps(ci, k, r, out _) * 1_000_000L
+                        + _model.WeightRoom * _model.GetClassRoomPen(ci, r)
+                        + EvalRoomChoiceCost(ci, k, r);
+                    if (cost < bestCost)
+                    {
+                        bestCost = cost;
+                        bestR = r;
+                    }
+                }
+            }
+            else
+            {
+                for (int ri = 0; ri < candRooms.Length; ri++)
+                {
+                    int r = candRooms[ri];
+                    int conf = CountRoomOverlaps(ci, k, r, out _);
+                    if (_model.CandAllRoomsBlocked[k]) conf++;
+                    long cost = (long)conf * 1_000_000L
+                        + _model.WeightRoom * _model.GetClassRoomPen(ci, r)
+                        + EvalRoomChoiceCost(ci, k, r);
+                    if (cost < bestCost)
+                    {
+                        bestCost = cost;
+                        bestR = r;
+                    }
+                }
+            }
+
+            if (bestR >= 0)
+                TransitionRoomOnly(ci, bestR);
+        }
+
+        // Whatever the greedy picks left behind gets one more chance through chains.
+        TryRepairAllRoomConflictsBfs(maxDepth: 5);
+    }
+
+    /// <summary>
+    /// Room part of the objective, comparable between two complete assignments: hard and
+    /// SameRoom violations dominate, soft room and SameRoom penalties decide the rest.
+    /// </summary>
+    private long RoomStateScore()
+        => 1_000_000L * (_roomConf + _hardSameRoomVio)
+           + (long)_model.WeightRoom * _roomPen
+           + (long)_model.WeightDist * _softSameRoomPen;
+
+    /// <summary>
+    /// Multi-hop room augmenting-path repair (BFS over "move this blocker into another
+    /// room" links, depth &lt;= <paramref name="maxDepth"/>). A chain ends in a room that is
+    /// free for the last class of the chain, after which every previous class slides one
+    /// step back. Hard SameRoom members are never moved on their own, so cliques stay
+    /// intact. Every step goes through <see cref="TransitionRoomOnly"/> and failed chains
+    /// are rolled back in reverse order, which keeps the incremental totals drift-free.
+    /// </summary>
+    private bool TryRepairRoomConflictsBfs(int ci, int maxDepth)
+    {
+        if (_chosenTime[ci] < 0 || !_model.HasRoom[ci])
+            return false;
+        if (_chosenRoom[ci] >= 0 && CountRoomOverlaps(ci, _chosenTime[ci], _chosenRoom[ci], out _) == 0)
+            return false;
+
+        var visited = new HashSet<int>();
+        var undo = new List<(int Ci, int PrevRoom)>(maxDepth + 1);
+        visited.Add(ci);
+        if (!TryPlaceViaChain(ci, maxDepth, visited, undo))
+            return false;
+        return true;
+    }
+
+    private bool TryPlaceViaChain(int ci, int depth, HashSet<int> visited, List<(int Ci, int PrevRoom)> undo)
+    {
+        int k = _chosenTime[ci];
+        if (k < 0 || !_model.HasRoom[ci] || _model.CandAllRoomsBlocked[k])
+            return false;
+
+        var cand = _model.CandAllowedRooms[k];
+
+        // 1. Direct placement into a free room.
+        for (int ri = 0; ri < cand.Length; ri++)
+        {
+            int r = cand[ri];
+            if (CountRoomOverlaps(ci, k, r, out _) == 0)
+            {
+                undo.Add((ci, _chosenRoom[ci]));
+                TransitionRoomOnly(ci, r);
+                return true;
+            }
+        }
+
+        if (depth <= 0)
+            return false;
+
+        // 2. Evict a single blocker, recursively.
+        var blockers = new List<int>(2);
+        for (int ri = 0; ri < cand.Length; ri++)
+        {
+            int r = cand[ri];
+            if (CountRoomOverlaps(ci, k, r, out _) != 1)
+                continue;
+            GetRoomOverlappingClasses(ci, k, r, blockers);
+            if (blockers.Count != 1)
+                continue;
+
+            int b = blockers[0];
+            if (visited.Contains(b) || _model.HardSameRoomGroup[b] >= 0 || _chosenTime[b] < 0)
+                continue;
+
+            visited.Add(b);
+            int undoStart = undo.Count;
+            if (TryPlaceViaChain(b, depth - 1, visited, undo) &&
+                CountRoomOverlaps(ci, k, r, out _) == 0)
+            {
+                undo.Add((ci, _chosenRoom[ci]));
+                TransitionRoomOnly(ci, r);
+                return true;
+            }
+
+            for (int u = undo.Count - 1; u >= undoStart; u--)
+            {
+                var (uCi, uPrev) = undo[u];
+                undo.RemoveAt(u);
+                TransitionRoomOnly(uCi, uPrev);
+            }
+            visited.Remove(b);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Runs the augmenting-path repair over every class that still conflicts.
+    /// Returns how many conflicts were removed.
+    /// </summary>
+    private long TryRepairAllRoomConflictsBfs(int maxDepth, int maxPasses = 2)
+    {
+        if (!_jointRooms || _roomConf <= 0)
+            return 0;
+        long start = _roomConf;
+        for (int pass = 0; pass < maxPasses && _roomConf > 0; pass++)
+        {
+            bool moved = false;
+            for (int ci = 0; ci < _model.ClassCount && _roomConf > 0; ci++)
+            {
+                int k = _chosenTime[ci];
+                int r = _chosenRoom[ci];
+                if (k < 0 || r < 0 || !_model.HasRoom[ci]) continue;
+                if (CountRoomOverlaps(ci, k, r, out _) == 0) continue;
+                if (TryRepairRoomConflictsBfs(ci, maxDepth))
+                    moved = true;
+            }
+            if (!moved)
+                break;
+        }
+        return start - _roomConf;
     }
 
     private void AssignInitialRooms()

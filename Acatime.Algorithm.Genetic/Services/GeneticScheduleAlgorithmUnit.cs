@@ -499,6 +499,8 @@ public class GeneticScheduleAlgorithmUnit
 
                 var metaAction = _metaController.Actions[metaArmIdx];
                 operation = metaAction.Operation;
+                if (Models.Genetic.Individual.ItcMoveDiag.Enabled)
+                    Models.Genetic.Individual.ItcMoveDiag.OpTag = operation;
                 if (operation == 13)
                     PopulationClusterRuinRepair(individual, output, metaAction.SubFamily, metaAction.MinK, metaAction.MaxK);
                 else
@@ -507,6 +509,8 @@ public class GeneticScheduleAlgorithmUnit
             else
             {
                 operation = ChooseOperation(iteration);
+                if (Models.Genetic.Individual.ItcMoveDiag.Enabled)
+                    Models.Genetic.Individual.ItcMoveDiag.OpTag = operation;
                 _operations.Run(operation, individual, output);
             }
 
@@ -516,6 +520,9 @@ public class GeneticScheduleAlgorithmUnit
                 .Select(x => x.currentEstimation)
                 .DefaultIfEmpty(scoreBeforeOperation)
                 .Max();
+
+            if (Models.Genetic.Individual.ItcMoveDiag.Enabled)
+                Models.Genetic.Individual.ItcMoveDiag.Outcome(scoreAfterOperation - scoreBeforeOperation);
 
             if (metaArmIdx >= 0 && metaContext != null && _metaController != null)
             {
@@ -1471,6 +1478,19 @@ public class GeneticScheduleAlgorithmUnit
             // ДІАГНОСТИКА Stage 2: чому результат не повертається
             logger.LogInformation(
                 $"FINISH-DIAG: bestEstimate={bestEstimate} base={baseEstimate} complete={IsComplete(best)} assigned={best.Slots.Values.Count(x => x.IsAssigned)}/{best.Slots.Count} ilsActive={ilsActive}");
+            // Always dump the ITC breakdown, even when the branch found no improvement:
+            // a rejected branch is exactly the case where the component split explains why.
+            if (best._itcEvaluator != null)
+            {
+                logger.LogInformation($"FINISH-DIAG-ITC: {best._itcEvaluator.BreakdownSummary()}");
+                logger.LogInformation(
+                    $"FINISH-DIAG-SYNC: missingCandidates={best._itcEvaluator.LastSyncMissingCandidates} missingRooms={best._itcEvaluator.LastSyncMissingRooms}");
+                if (Environment.GetEnvironmentVariable("ITC_DIAG_CONF") == "1")
+                {
+                    logger.LogInformation($"FINISH-DIAG-CONF: {best._itcEvaluator.ConflictedClassSummary(24)}");
+                    logger.LogInformation($"ITC-MOVES: {Models.Genetic.Individual.ItcMoveDiag.Summary()}");
+                }
+            }
             if (Diagnostics.OnlineBasinEscape.Enabled)
                 logger.LogInformation(Diagnostics.OnlineBasinEscape.Telemetry());
             if (Parameters.MoveJevJepaEnabled)

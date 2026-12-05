@@ -12,6 +12,124 @@ public partial class Individual
 
     internal static long LnsCalls, LnsUnitWins, LnsCliqueWins, LnsRuinWins, LnsTotalGain, LnsVirtualRejects, LnsTicks;
 
+    /// <summary>
+    /// Opt-in (ITC_DIAG_CONF=1) move-generation counters. They answer the
+    /// H1/H2 question without touching the search itself: how many candidate
+    /// domains an operator really tries, how many die because the time slot is
+    /// fine but no room is free (H1 = room blocking), how many die on hard
+    /// time cliques, and how many die because the move simply does not pay
+    /// (H2 = neighbourhood/cost). Every counter is guarded by
+    /// <see cref="Enabled"/>, so the default path costs one predictable branch.
+    /// </summary>
+    internal static class ItcMoveDiag
+    {
+        internal static readonly bool Enabled =
+            Environment.GetEnvironmentVariable("ITC_DIAG_CONF") == "1";
+
+        private const int OpSlots = 16;
+        private const int UnknownSlot = 15;
+
+        private static readonly long[] TriedArr = new long[OpSlots];
+        private static readonly long[] NoDomainArr = new long[OpSlots];
+        private static readonly long[] RoomBlockedArr = new long[OpSlots];
+        private static readonly long[] HardBlockedArr = new long[OpSlots];
+        private static readonly long[] CostArr = new long[OpSlots];
+        private static readonly long[] ImprovedArr = new long[OpSlots];
+        private static readonly long[] NeutralArr = new long[OpSlots];
+        private static readonly long[] WorseArr = new long[OpSlots];
+
+        [ThreadStatic] private static int _opTag;
+
+        /// <summary>Operator currently running on this thread (set by the OP dispatcher).</summary>
+        internal static int OpTag
+        {
+            get => _opTag;
+            set => _opTag = value;
+        }
+
+        private static int Slot => (_opTag >= 0 && _opTag < OpSlots) ? _opTag : UnknownSlot;
+
+        internal static void Reset()
+        {
+            Array.Clear(TriedArr);
+            Array.Clear(NoDomainArr);
+            Array.Clear(RoomBlockedArr);
+            Array.Clear(HardBlockedArr);
+            Array.Clear(CostArr);
+            Array.Clear(ImprovedArr);
+            Array.Clear(NeutralArr);
+            Array.Clear(WorseArr);
+        }
+
+        internal static void Tried(int n = 1)
+        {
+            if (Enabled) Interlocked.Add(ref TriedArr[Slot], n);
+        }
+
+        internal static void NoDomain(int n = 1)
+        {
+            if (Enabled) Interlocked.Add(ref NoDomainArr[Slot], n);
+        }
+
+        internal static void RoomBlocked(int n = 1)
+        {
+            if (Enabled) Interlocked.Add(ref RoomBlockedArr[Slot], n);
+        }
+
+        internal static void HardBlocked(int n = 1)
+        {
+            if (Enabled) Interlocked.Add(ref HardBlockedArr[Slot], n);
+        }
+
+        internal static void CostRejected(int n = 1)
+        {
+            if (Enabled) Interlocked.Add(ref CostArr[Slot], n);
+        }
+
+        /// <summary>Records the realised outcome of one finished operator call.</summary>
+        internal static void Outcome(int delta)
+        {
+            if (!Enabled) return;
+            int slot = Slot;
+            if (delta > 0) Interlocked.Increment(ref ImprovedArr[slot]);
+            else if (delta < 0) Interlocked.Increment(ref WorseArr[slot]);
+            else Interlocked.Increment(ref NeutralArr[slot]);
+        }
+
+        internal static string Summary()
+        {
+            var sb = new System.Text.StringBuilder(512);
+            long tt = 0, tn = 0, tr = 0, th = 0, tc = 0, ti = 0, tnu = 0, tw = 0;
+            for (int op = 0; op < OpSlots; op++)
+            {
+                long tried = Interlocked.Read(ref TriedArr[op]);
+                long noDom = Interlocked.Read(ref NoDomainArr[op]);
+                long roomB = Interlocked.Read(ref RoomBlockedArr[op]);
+                long hardB = Interlocked.Read(ref HardBlockedArr[op]);
+                long cost = Interlocked.Read(ref CostArr[op]);
+                long imp = Interlocked.Read(ref ImprovedArr[op]);
+                long neu = Interlocked.Read(ref NeutralArr[op]);
+                long wor = Interlocked.Read(ref WorseArr[op]);
+                if ((tried | noDom | roomB | hardB | cost | imp | neu | wor) == 0)
+                    continue;
+                tt += tried; tn += noDom; tr += roomB; th += hardB; tc += cost;
+                ti += imp; tnu += neu; tw += wor;
+                sb.Append($" op{op}:tried={tried},noDomain={noDom},roomBlocked={roomB},hardBlocked={hardB},cost={cost},imp={imp},neu={neu},worse={wor}");
+            }
+            if (sb.Length == 0)
+                return "triedCandidates=0 (no ITC move generation ran)";
+            sb.Append(" | totals:tried=").Append(tt)
+              .Append(",noDomain=").Append(tn)
+              .Append(",roomBlocked=").Append(tr)
+              .Append(",hardBlocked=").Append(th)
+              .Append(",cost=").Append(tc)
+              .Append(",imp=").Append(ti)
+              .Append(",neu=").Append(tnu)
+              .Append(",worse=").Append(tw);
+            return sb.ToString();
+        }
+    }
+
     internal static void ResetItcLnsProfiling()
     {
         Interlocked.Exchange(ref LnsCalls, 0);
@@ -448,34 +566,57 @@ public partial class Individual
         int maxEvict = 12,
         bool penalizeBusyRoomHeavy = false)
     {
-        var curDate = ft.ScheduleSlot.Date.Date;
-        var curPair = ft.ScheduleSlot.PairNumber;
-        var tmp = new List<(int CandK, DomainValue Dom, long Score, int Tie)>(ft.AvailableDomains.Count);
+        int curK = eval.GetChosenTime(ci);
+        int candStart = model.CandOff[ci];
+        int candEnd = model.CandOff[ci + 1];
+        // Iterate the class's OWN candidate list, not the coarse
+        // AvailableDomains grid: 96% of the grid entries have no candidate at
+        // all (ITC-DIAG: noDomain=14744/15301 on lums-fal17), so the grid loop
+        // was spending the whole OP:14 budget on slots that cannot be mapped.
+        var tmp = new List<(int CandK, DomainValue Dom, long Score, int Tie)>
+            (Math.Min(candEnd - candStart, 512));
 
-        foreach (var dom in ft.AvailableDomains)
+        bool diag = ItcMoveDiag.Enabled;
+        for (int k = candStart; k < candEnd; k++)
         {
-            if (dom.Date.Date == curDate && dom.PairNumber == curPair)
+            if (diag) ItcMoveDiag.Tried();
+            if (k == skipCandK || k == curK)
+            {
+                if (diag) ItcMoveDiag.NoDomain();
                 continue;
-            int k = model.FindCandidateForFirstDomain(ci, dom.Date, dom.PairNumber);
-            if (k < 0 || k == skipCandK) continue;
+            }
 
             int hb = 0;
             if (checkHardAgainstStatic)
             {
                 if (!eval.AreHardTimePairsSatisfied(ci, k, unitSet, pendingTimes))
+                {
+                    if (diag) ItcMoveDiag.HardBlocked();
                     continue;
+                }
             }
             else
             {
                 hb = eval.CountHardTimeBlockers(ci, k, unitSet, pendingTimes, maxEvict);
                 if (hb > maxEvict)
+                {
+                    if (diag)
+                    {
+                        // Distinguish "no room is free at this time" (H1) from
+                        // "the time itself breaks a hard clique" (H2).
+                        if (!eval.HasFreeRoomExcluding(ci, k, -1)) ItcMoveDiag.RoomBlocked();
+                        else ItcMoveDiag.HardBlocked();
+                    }
                     continue;
+                }
             }
 
             long sc = eval.ComputeCandidateLocalSoftScore(ci, k, unitSet, pendingTimes, penalizeBusyRoomHeavy)
                 + (checkHardAgainstStatic ? 0L : hb * 150L);
-            tmp.Add((k, dom, sc, _random.Next()));
+            if (diag && sc > 0) ItcMoveDiag.CostRejected();
+            tmp.Add((k, model.GetCandidateFirstDomain(k), sc, _random.Next()));
         }
+        if (diag && tmp.Count == 0) ItcMoveDiag.NoDomain();
 
         tmp.Sort((a, b) =>
         {

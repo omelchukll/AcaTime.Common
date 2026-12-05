@@ -1,4 +1,4 @@
-﻿using AcaTime.Algorithm.Genetic.Models;
+using AcaTime.Algorithm.Genetic.Models;
 using AcaTime.Algorithm.Genetic.Models.Genetic;
 using AcaTime.Algorithm.Genetic.Services;
 using AcaTime.ScheduleCommon.Models.Calc;
@@ -236,6 +236,10 @@ namespace AcaTime.Algorithm.Genetic.Utils
                 PairNumber = src.PairNumber,
                 LessonSeriesLength = src.LessonSeriesLength,
                 LessonSeriesId = src.LessonSeriesId,
+                // A room is part of the placement: dropping it here silently replaces a
+                // legal seed assignment (e.g. an ITC seed that the official scorer accepts)
+                // with a fresh greedy one, which reintroduces room conflicts.
+                Classroom = src.Classroom,
                 GroupSubject = groupSubject
             };
 
@@ -254,6 +258,10 @@ namespace AcaTime.Algorithm.Genetic.Utils
                 PairNumber = src.PairNumber,
                 LessonSeriesLength = src.LessonSeriesLength,
                 LessonSeriesId = src.LessonSeriesId,
+                // A room is part of the placement: dropping it here silently replaces a
+                // legal seed assignment (e.g. an ITC seed that the official scorer accepts)
+                // with a fresh greedy one, which reintroduces room conflicts.
+                Classroom = src.Classroom,
                 GroupSubject = groupSubject
             };
 
