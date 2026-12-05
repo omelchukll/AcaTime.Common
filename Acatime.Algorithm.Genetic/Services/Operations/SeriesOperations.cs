@@ -70,6 +70,16 @@ internal sealed class SeriesOperations : IGeneticOperations
                 // OP:14 ITC-MACRO-LNS: спрямований ремонт зв'язаних пар і soft-клік поверх ItcIncrementalEvaluator
                 _unit.PopulationItcMacroLns(individual, output);
                 break;
+            case 16:
+                // OP:16 ITC-FEASIBILITY-REPAIR (opt-in, ItcFeasibilityRepairEnabled):
+                // лексикографічний ремонт hardVio/roomConf/hardSR на недопустимих розкладах
+                _unit.PopulationItcFeasibilityRepair(individual, output);
+                break;
+            case 15:
+                // OP:15 ITC-TIME-SWAP (opt-in, ItcTimeSwapEnabled): атомарний обмін
+                // часом гарячого класу A з його єдиним hard-блокером B
+                _unit.PopulationItcTimeSwap(individual, output);
+                break;
             default:
                 _unit.PopulationChainRelocate(individual, output);
                 break;

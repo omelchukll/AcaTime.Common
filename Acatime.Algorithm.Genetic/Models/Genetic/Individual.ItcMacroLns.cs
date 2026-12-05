@@ -2217,4 +2217,869 @@ public partial class Individual
         currentEstimation = after;
         return after > before;
     }
+    // ── OP:15 ITC-TIME-SWAP ───────────────────────────────────────────────────
+    //
+    // Why this operator exists. On lums-fal17 the seed saturates the hard time
+    // grid: 2020 hard NotOverlap + 430 hard SameAttendees + SameDays/SameTime
+    // over 502 classes is ~15.6 hard partners per class, so 90.8% of single-class
+    // moves are hard-blocked before cost is even considered (ITC-MOVES diag).
+    // A neighbourhood that only relocates one class cannot leave a feasible seed,
+    // which is why OP:9/11/12/14 returned zero improvements in 60 s.
+    //
+    // The classic remedy is UniTime's TimeSwap: pick a hot class A, pick a
+    // cheaper time for it, and when exactly one class B blocks that time, move B
+    // somewhere else *at the same time*. Doing it one class at a time cannot
+    // work, because the intermediate state breaks hard pairs; the whole pair
+    // (plus each side's hard-sync unit) is removed and re-placed atomically.
+    internal static long ItcSwapCalls, ItcSwapWins, ItcSwapNeutralWins, ItcSwapPairTries, ItcSwapTicks, ItcSwapTotalGain;
+    // Rejection reasons, so the next experiment has data instead of a guess:
+    // how many anchors had no cheaper candidate, how many candidates were blocked
+    // by != 1 class, how many died on rooms, how many on cost.
+    internal static long ItcSwapNoCheaper, ItcSwapMultiBlocker, ItcSwapUnitFail, ItcSwapRoomFail, ItcSwapNoGain,
+        ItcSwapApplyThrow, ItcSwapSyncRoomFail, ItcSwapScored, ItcSwapBestNeg;
+
+    internal static string ItcSwapTelemetry() =>
+        $"swapCalls={Interlocked.Read(ref ItcSwapCalls)} pairTries={Interlocked.Read(ref ItcSwapPairTries)}" +
+        $" wins={Interlocked.Read(ref ItcSwapWins)} neutralWins={Interlocked.Read(ref ItcSwapNeutralWins)}" +
+        $" totalGain={Interlocked.Read(ref ItcSwapTotalGain)}" +
+        $" rej[noCheaper={Interlocked.Read(ref ItcSwapNoCheaper)} multiBlocker={Interlocked.Read(ref ItcSwapMultiBlocker)}" +
+        $" unit={Interlocked.Read(ref ItcSwapUnitFail)} room={Interlocked.Read(ref ItcSwapRoomFail)}" +
+        $" noGain={Interlocked.Read(ref ItcSwapNoGain)}]" +
+        $" scored={Interlocked.Read(ref ItcSwapScored)} bestNegDelta={Interlocked.Read(ref ItcSwapBestNeg)}" +
+        $" applyThrow={Interlocked.Read(ref ItcSwapApplyThrow)} syncRoom={Interlocked.Read(ref ItcSwapSyncRoomFail)}" +
+        $" ms={Interlocked.Read(ref ItcSwapTicks) * 1000.0 / Stopwatch.Frequency:F1}";
+
+    /// <summary>
+    /// One OP:15 attempt: find a single hard blocker B of a cheaper time of a hot
+    /// class A, give B a different (no more expensive) time, and apply both moves
+    /// atomically with fresh conflict-free rooms.
+    /// </summary>
+    /// <param name="budgetMs">Wall-clock cap for this attempt (default 15 ms).</param>
+    /// <param name="hotClassLimit">How many of the hottest classes to try as A.</param>
+    /// <param name="candLimitPerClass">How many candidate times to scan per class.</param>
+    /// <param name="allowNeutral">Accept a score-preserving swap (plateau escape).</param>
+    /// <param name="mutateInPlace">
+    /// Keep the winning swap on <c>this</c> and return <c>this</c> instead of a clone,
+    /// mirroring <see cref="TryItcMacroLns"/>.
+    /// </param>
+    /// <returns>The improved individual, or <c>null</c> when no swap paid off.</returns>
+    internal Individual? TryItcTimeSwap(
+        long budgetMs = 15,
+        int hotClassLimit = 8,
+        int candLimitPerClass = 48,
+        bool allowNeutral = false,
+        bool mutateInPlace = false)
+    {
+        var eval = _itcEvaluator;
+        if (eval == null)
+            return null;
+
+        long t0 = Stopwatch.GetTimestamp();
+        Interlocked.Increment(ref ItcSwapCalls);
+        try
+        {
+            if (!isInit)
+                PreparePrivateGeneticCache();
+            EnsureConflictIndexes();
+
+            var sw = Stopwatch.StartNew();
+            long budget = Math.Max(1L, budgetMs);
+            var model = eval.Model;
+            int before = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
+
+            var topClasses = new List<(int ClassIdx, long Regret)>(128);
+            var topCliques = new List<(int CliqueIdx, long WCost)>(8);
+            eval.CollectLiveHotspots(topClasses, topCliques);
+            if (topClasses.Count == 0)
+                return null;
+
+            var result = TryItcTimeSwapOverHotspots(
+                eval, model, topClasses, before, sw, budget,
+                hotClassLimit, candLimitPerClass, allowNeutral, mutateInPlace);
+
+            if (result != null)
+                return result;
+
+            // Rejected attempt: the pair trial already restored both classes
+            // exactly, so only the cached evaluation needs re-aligning.
+            currentEstimation = before;
+            return null;
+        }
+        finally
+        {
+            Interlocked.Add(ref ItcSwapTicks, Stopwatch.GetTimestamp() - t0);
+        }
+    }
+
+    private Individual? TryItcTimeSwapOverHotspots(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        List<(int ClassIdx, long Regret)> topClasses,
+        int before,
+        Stopwatch sw,
+        long budgetMs,
+        int hotClassLimit,
+        int candLimitPerClass,
+        bool allowNeutral,
+        bool mutateInPlace)
+    {
+        var blockers = new List<int>(4);
+        int aLimit = Math.Min(topClasses.Count, Math.Max(1, hotClassLimit));
+        int candCap = Math.Max(1, candLimitPerClass);
+
+        var sharedPending = new Dictionary<int, int>(8);
+
+        // Pass 1 — placement exchange. An exchange is time-neutral (A takes B's slot
+        // and B takes A's), so it can only win on distribution/room, but it is the
+        // only flavour that stays room-feasible: each side inherits the room the other
+        // side just vacated. On lums the room grid is saturated (97 rooms, 502
+        // classes, 12821 placed meetings) and the relocation flavour died on rooms in
+        // 48095 of 50160 trials.
+        var exchanged = TryItcTimeSwapExchange(
+            eval, model, topClasses, before, sw, budgetMs, aLimit, allowNeutral, mutateInPlace);
+        if (exchanged != null)
+            return exchanged;
+
+        for (int ai = 0; ai < aLimit; ai++)
+        {
+            if (sw.ElapsedMilliseconds >= budgetMs)
+                break;
+
+            int a = topClasses[ai].ClassIdx;
+            int kACur = eval.GetChosenTime(a);
+            if (kACur < 0)
+                continue;
+
+            var unitA = GetHardSyncUnit(model, a);
+            var unitASet = new HashSet<int>(unitA);
+
+            int candStart = model.CandOff[a];
+            int candEnd = model.CandOff[a + 1];
+            int scannedA = 0;
+            // Diagnostics: separates "the anchor has no cheaper time at all" (the lums
+            // time grid already sits at its minimum: timePen is 300 over 502 classes)
+            // from "cheaper times exist but each needs more than one eviction".
+            bool sawCheaper = false;
+
+            // Cheaper-or-equal times only: a swap must never buy time at the cost of
+            // the objective, so the time penalty of the new slot is bounded by the old.
+            for (int kA = candStart; kA < candEnd && scannedA < candCap; kA++)
+            {
+                if (sw.ElapsedMilliseconds >= budgetMs)
+                    return null;
+                if (kA == kACur)
+                    continue;
+                if (model.CandPenalty[kA] > model.CandPenalty[kACur])
+                    continue;
+                if (model.CandAllRoomsBlocked[kA] && UnitNeedsRoom(model, unitA))
+                    continue;
+
+                scannedA++;
+                sawCheaper = true;
+                if (!TryResolveUnitAtCandidate(model, unitA, a, kA, out var kAs))
+                {
+                    Interlocked.Increment(ref ItcSwapUnitFail);
+                    continue;
+                }
+
+                int nb = eval.CollectHardTimeBlockers(a, kA, unitASet, null, 2, blockers);
+                if (nb != 1)
+                {
+                    Interlocked.Increment(ref ItcSwapMultiBlocker);
+                    continue;
+                }
+
+                int b = blockers[0];
+                if (b == a || unitASet.Contains(b))
+                    continue;
+                int kBCur = eval.GetChosenTime(b);
+                if (kBCur < 0)
+                    continue;
+
+                var unitB = GetHardSyncUnit(model, b);
+                bool unitBHasA = false;
+                for (int i = 0; i < unitB.Length; i++)
+                    if (unitASet.Contains(unitB[i])) { unitBHasA = true; break; }
+                if (unitBHasA)
+                    continue;
+
+                int candStartB = model.CandOff[b];
+                int candEndB = model.CandOff[b + 1];
+                int scannedB = 0;
+
+                for (int kB = candStartB; kB < candEndB && scannedB < candCap; kB++)
+                {
+                    if (sw.ElapsedMilliseconds >= budgetMs)
+                        return null;
+                    if (kB == kBCur)
+                        continue;
+                    if (model.CandPenalty[kB] > model.CandPenalty[kBCur])
+                        continue;
+                    if (model.CandAllRoomsBlocked[kB] && UnitNeedsRoom(model, unitB))
+                        continue;
+
+                    scannedB++;
+
+                    // The releaser must not re-collide with the class it unblocks.
+                    if (!eval.AreHardPairCompatibleTwo(a, kA, b, kB))
+                        continue;
+
+                    // B's new position must be compatible with everyone else, where
+                    // A's side already sits at its new time.
+                    sharedPending.Clear();
+                    for (int i = 0; i < unitA.Length; i++)
+                        sharedPending[unitA[i]] = kAs[i];
+                    if (!eval.AreHardTimePairsSatisfied(b, kB, unitASet, sharedPending))
+                        continue;
+
+                    if (!TryResolveUnitAtCandidate(model, unitB, b, kB, out var kBs))
+                        continue;
+
+                    Interlocked.Increment(ref ItcSwapPairTries);
+
+                    var outcome = TryItcTimeSwapApply(
+                        eval, model, unitA, kAs, unitB, kBs, before, allowNeutral, mutateInPlace);
+                    if (outcome != null)
+                        return outcome;
+                }
+            }
+
+            if (!sawCheaper)
+                Interlocked.Increment(ref ItcSwapNoCheaper);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// OP:15 pass 1 — swap the placements (time <em>and</em> room) of a hot class A
+    /// with one of its hard partners B.
+    /// <para>
+    /// The time penalty is invariant under an exchange, so any gain has to come from
+    /// the distribution/room terms. What makes it worth running is feasibility: A takes
+    /// B's room and B takes A's room, so no extra room has to exist. The relocation
+    /// flavour cannot say that on lums, where every (time, room) cell is contested.
+    /// </para>
+    /// </summary>
+    private Individual? TryItcTimeSwapExchange(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        List<(int ClassIdx, long Regret)> topClasses,
+        int before,
+        Stopwatch sw,
+        long budgetMs,
+        int aLimit,
+        bool allowNeutral,
+        bool mutateInPlace)
+    {
+        var pending = new Dictionary<int, int>(8);
+        int partnerBudget = Math.Max(1, aLimit * 6);
+        int partnersSeen = 0;
+
+        for (int ai = 0; ai < aLimit; ai++)
+        {
+            if (sw.ElapsedMilliseconds >= budgetMs)
+                break;
+
+            int a = topClasses[ai].ClassIdx;
+            int kACur = eval.GetChosenTime(a);
+            if (kACur < 0)
+                continue;
+            int rACur = eval.GetChosenRoom(a);
+            var domA = model.GetCandidateFirstDomain(kACur);
+
+            var unitA = GetHardSyncUnit(model, a);
+            var unitASet = new HashSet<int>(unitA);
+
+            var partners = model.HardNonRoomPairsOfClass[a];
+            for (int pi = 0; pi < partners.Length; pi++)
+            {
+                if (sw.ElapsedMilliseconds >= budgetMs)
+                    return null;
+                if (++partnersSeen > partnerBudget)
+                    return null;
+
+                int pIdx = partners[pi];
+                int pa = model.PairA[pIdx];
+                int pb = model.PairB[pIdx];
+                int b = pa == a ? pb : pa;
+                if (b == a || unitASet.Contains(b))
+                    continue;
+
+                int kBCur = eval.GetChosenTime(b);
+                if (kBCur < 0 || kBCur == kACur)
+                    continue;
+
+                var unitB = GetHardSyncUnit(model, b);
+                bool overlap = false;
+                for (int i = 0; i < unitB.Length; i++)
+                    if (unitASet.Contains(unitB[i])) { overlap = true; break; }
+                if (overlap)
+                    continue;
+
+                // Each side re-resolves its own candidate index at the other's time.
+                var domB = model.GetCandidateFirstDomain(kBCur);
+                int kA = model.FindCandidateForFirstDomain(a, domB.Date.Date, domB.PairNumber);
+                int kB = model.FindCandidateForFirstDomain(b, domA.Date.Date, domA.PairNumber);
+                if (kA < 0 || kB < 0)
+                    continue;
+                if (!TryResolveUnitAtCandidate(model, unitA, a, kA, out var kAs))
+                {
+                    Interlocked.Increment(ref ItcSwapUnitFail);
+                    continue;
+                }
+                if (!TryResolveUnitAtCandidate(model, unitB, b, kB, out var kBs))
+                {
+                    Interlocked.Increment(ref ItcSwapUnitFail);
+                    continue;
+                }
+
+                var ignoreBoth = new HashSet<int>(unitASet);
+                for (int i = 0; i < unitB.Length; i++)
+                    ignoreBoth.Add(unitB[i]);
+
+                // A must be hard-clean at B's old time once B's side has moved away,
+                // and vice versa. Both sides are checked with the other side pinned.
+                pending.Clear();
+                for (int i = 0; i < unitB.Length; i++)
+                    pending[unitB[i]] = kBs[i];
+                if (!eval.AreHardTimePairsSatisfied(a, kA, ignoreBoth, pending))
+                    continue;
+
+                pending.Clear();
+                for (int i = 0; i < unitA.Length; i++)
+                    pending[unitA[i]] = kAs[i];
+                if (!eval.AreHardTimePairsSatisfied(b, kB, ignoreBoth, pending))
+                    continue;
+
+                Interlocked.Increment(ref ItcSwapPairTries);
+
+                var preferred = new Dictionary<int, int>(2);
+                if (rACur >= 0) preferred[b] = rACur;
+                int rBCur = eval.GetChosenRoom(b);
+                if (rBCur >= 0) preferred[a] = rBCur;
+
+                var outcome = TryItcTimeSwapApply(
+                    eval, model, unitA, kAs, unitB, kBs, before, allowNeutral, mutateInPlace, preferred);
+                if (outcome != null)
+                    return outcome;
+            }
+        }
+        return null;
+    }
+
+    private static bool UnitNeedsRoom(ItcProblemModel model, int[] unit)
+    {
+        for (int i = 0; i < unit.Length; i++)
+            if (model.HasRoom[unit[i]])
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Maps every member of a hard-sync <paramref name="unit"/> onto the time of
+    /// <paramref name="anchorK"/>, keeping the anchor on exactly that candidate and
+    /// resolving the others through the model's own (date, pair) lookup.
+    /// </summary>
+    private static bool TryResolveUnitAtCandidate(
+        ItcProblemModel model,
+        int[] unit,
+        int anchorClass,
+        int anchorK,
+        out int[] outKs)
+    {
+        outKs = new int[unit.Length];
+        var dom = model.GetCandidateFirstDomain(anchorK);
+        for (int i = 0; i < unit.Length; i++)
+        {
+            int m = unit[i];
+            if (m == anchorClass)
+            {
+                outKs[i] = anchorK;
+                continue;
+            }
+            int k = model.FindCandidateForFirstDomain(m, dom.Date.Date, dom.PairNumber);
+            if (k < 0)
+                return false;
+            outKs[i] = k;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Applies a resolved (A-side, B-side) time swap atomically and keeps it only
+    /// when the exact incremental score improves (or, for a plateau escape, stays
+    /// equal without new hard penalties).
+    /// </summary>
+    private Individual? TryItcTimeSwapApply(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        int[] unitA,
+        int[] kAs,
+        int[] unitB,
+        int[] kBs,
+        int before,
+        bool allowNeutral,
+        bool mutateInPlace,
+        Dictionary<int, int>? preferredRooms = null)
+    {
+        var movedClasses = new List<int>(unitA.Length + unitB.Length);
+        var movedSet = new HashSet<int>();
+        for (int i = 0; i < unitA.Length; i++)
+            if (movedSet.Add(unitA[i])) movedClasses.Add(unitA[i]);
+        for (int i = 0; i < unitB.Length; i++)
+            if (movedSet.Add(unitB[i])) movedClasses.Add(unitB[i]);
+
+        var targetK = new Dictionary<int, int>(movedClasses.Count);
+        var targetR = new Dictionary<int, int>(movedClasses.Count);
+        for (int i = 0; i < unitA.Length; i++) targetK[unitA[i]] = kAs[i];
+        for (int i = 0; i < unitB.Length; i++) targetK[unitB[i]] = kBs[i];
+
+        // Both sides leave at once, so a room freed by A is already available to B
+        // when B's room is chosen (and vice versa).
+        foreach (int ci in movedClasses)
+        {
+            int k = targetK[ci];
+            if (!model.HasRoom[ci])
+            {
+                targetR[ci] = -1;
+                continue;
+            }
+            // Prefer the room handed over by the partner (exchange flavour): it is
+            // already free because the partner leaves at the same instant.
+            if (preferredRooms != null && preferredRooms.TryGetValue(ci, out int pref) &&
+                eval.IsRoomFreeIgnoring(ci, k, pref, movedSet))
+            {
+                targetR[ci] = pref;
+                continue;
+            }
+            int r = eval.FindBestRoomIgnoring(ci, k, movedSet, out int conf);
+            if (r < 0 || conf > 0)
+            {
+                // needs a room eviction chain: out of scope for a 15 ms trial
+                Interlocked.Increment(ref ItcSwapRoomFail);
+                return null;
+            }
+            targetR[ci] = r;
+        }
+        // Also refuse to create a second hard SameRoom violation by giving two
+        // members of one hard-sync group two different rooms.
+        for (int i = 0; i < unitA.Length; i++)
+            if (targetR[unitA[i]] >= 0 && targetR[unitA[i]] != targetR[unitA[0]])
+            {
+                Interlocked.Increment(ref ItcSwapSyncRoomFail);
+                return null;
+            }
+        for (int i = 0; i < unitB.Length; i++)
+            if (targetR[unitB[i]] >= 0 && targetR[unitB[i]] != targetR[unitB[0]])
+            {
+                Interlocked.Increment(ref ItcSwapSyncRoomFail);
+                return null;
+            }
+
+        var trackers = CollectClassTrackersList(eval, movedClasses);
+        if (trackers.Count == 0)
+            return null;
+
+        var slotSnap = CaptureTouchedSnapshot(trackers);
+        var evalSnap = eval.CaptureClassStates(movedClasses);
+        long hardBefore = eval.HardPenaltyTotal;
+        long confBefore = eval.RoomConflicts;
+
+        var newStates = new (int ClassIdx, int TimeK, int RoomR)[movedClasses.Count];
+        // The swap stays on `this` only when the caller asked for in-place mutation;
+        // every other path hands the winning state to a clone and restores the original.
+        bool keepOnThis = false;
+        try
+        {
+            foreach (var t in trackers)
+                SetSlotUnAssigned(t);
+
+            for (int i = 0; i < movedClasses.Count; i++)
+            {
+                int ci = movedClasses[i];
+                int k = targetK[ci];
+                int r = targetR[ci];
+                var dto = r >= 0 ? eval.GetRoomDto(r) : null;
+                var arr = eval.GetClassTrackers(ci);
+                // One (date, pair) per meeting: an ITC class can span several weeks, and
+                // writing the first meeting's date to all trackers double-books the room
+                // in the owner's assignedClassrooms index.
+                var domains = new DomainValue[arr.Length];
+                if (!model.TryGetCandidateDomains(k, domains))
+                    return null;
+                for (int j = 0; j < arr.Length; j++)
+                {
+                    arr[j].ScheduleSlot.Classroom = dto;
+                    SetSlotAssignedGenetic(arr[j], domains[j]);
+                }
+                newStates[i] = (ci, k, r);
+            }
+
+            // No full classroom-index rebuild here: SetSlotUnAssigned /
+            // SetSlotAssignedGenetic already keep assignedClassrooms consistent, and
+            // rebuilding it per trial dominated the 15 ms budget. The winning move
+            // rebuilds once, below.
+            eval.ApplyClassStatesExact(newStates);
+            int after = eval.Estimate();
+
+            bool strict = after > before;
+            bool neutral = !strict && allowNeutral && after == before &&
+                           eval.HardPenaltyTotal <= hardBefore &&
+                           eval.RoomConflicts <= confBefore;
+            Interlocked.Increment(ref ItcSwapScored);
+            if (after - before < Interlocked.Read(ref ItcSwapBestNeg))
+                Interlocked.Exchange(ref ItcSwapBestNeg, after - before);
+            if (!strict && !neutral)
+            {
+                Interlocked.Increment(ref ItcSwapNoGain);
+                return null;
+            }
+
+            if (strict)
+            {
+                Interlocked.Increment(ref ItcSwapWins);
+                Interlocked.Add(ref ItcSwapTotalGain, after - before);
+            }
+            else
+            {
+                Interlocked.Increment(ref ItcSwapNeutralWins);
+            }
+
+            if (mutateInPlace)
+            {
+                RebuildClassroomIndex();
+                currentEstimation = after;
+                keepOnThis = true;
+                return this;
+            }
+
+            // CloneHelper.clone copies the applied placement, so the clone carries the
+            // swapped schedule while `this` is rolled back in the finally block.
+            var clone = CloneHelper.clone(this);
+            clone.currentEstimation = after;
+            return clone;
+        }
+        catch
+        {
+            Interlocked.Increment(ref ItcSwapApplyThrow);
+            return null;
+        }
+        finally
+        {
+            if (!keepOnThis)
+            {
+                RestoreTouchedSnapshotAndEval(trackers, slotSnap, evalSnap);
+                currentEstimation = before;
+            }
+        }
+    }
+
+    // ── FEASIBILITY REPAIR ────────────────────────────────────────────────────
+    //
+    // A hard-infeasible seed (iku-fal17: roomConf 119, hardSR 3, hardVio 4) cannot be
+    // dug out by any improving move: every improving neighbour is measured with a
+    // 1e6-per-unit hard penalty, so the search rejects all of them. The repair below
+    // is lexicographic on (hard violations + room conflicts) first and soft cost
+    // second, and it never makes one worse to improve the other.
+    //
+    // The operator is gated on a non-zero violation count, so a feasible schedule
+    // pays one comparison per call and nothing else.
+    internal static long ItcRepairCalls, ItcRepairWins, ItcRepairTicks, ItcRepairHardGain, ItcRepairConfGain;
+
+    internal static string ItcRepairTelemetry() =>
+        $"repairCalls={Interlocked.Read(ref ItcRepairCalls)} wins={Interlocked.Read(ref ItcRepairWins)}" +
+        $" hardGain={Interlocked.Read(ref ItcRepairHardGain)} confGain={Interlocked.Read(ref ItcRepairConfGain)}" +
+        $" ms={Interlocked.Read(ref ItcRepairTicks) * 1000.0 / Stopwatch.Frequency:F1}";
+
+    /// <summary>
+    /// Lexicographic repair of a hard-infeasible ITC schedule.
+    /// <para>
+    /// Priority: (hard violations + room conflicts) down, then soft cost down. Each
+    /// pass tries hard SameRoom alignment, multi-hop room-conflict repair and
+    /// hard-clean relocation of the classes inside violated hard pairs, and every
+    /// trial is scored with the exact incremental evaluator and rolled back exactly
+    /// when it does not strictly improve the lexicographic key.
+    /// </para>
+    /// </summary>
+    /// <returns><c>true</c> when the schedule changed.</returns>
+    internal bool TryItcFeasibilityRepair(long budgetMs = 40, int maxPasses = 6)
+    {
+        var eval = _itcEvaluator;
+        if (eval == null || !eval.JointRooms)
+            return false;
+        // The whole gate: feasible schedules pay one comparison.
+        if (eval.CurrentHardViolations == 0 && eval.CurrentRoomConflicts == 0)
+            return false;
+
+        long t0 = Stopwatch.GetTimestamp();
+        Interlocked.Increment(ref ItcRepairCalls);
+        try
+        {
+            if (!isInit)
+                PreparePrivateGeneticCache();
+            var sw = Stopwatch.StartNew();
+            long budget = Math.Max(1L, budgetMs);
+            var model = eval.Model;
+
+            long hard0 = eval.CurrentHardViolations;
+            long conf0 = eval.CurrentRoomConflicts;
+            long hardLast = hard0, confLast = conf0;
+
+            // Whole-schedule capture so a repair pass that ends anywhere but strictly
+            // better can be undone exactly. In-place repair without this guard is how
+            // the first version lost 951 hard units and 763 room conflicts instead of
+            // removing them.
+            var allClasses = new int[model.ClassCount];
+            for (int i = 0; i < allClasses.Length; i++)
+                allClasses[i] = i;
+            var evalSnap = eval.CaptureClassStates(allClasses);
+            var roomSnap = new ClassroomDTO?[model.ClassCount];
+            for (int ci = 0; ci < model.ClassCount; ci++)
+            {
+                var arr = eval.GetClassTrackers(ci);
+                roomSnap[ci] = arr.Length > 0 ? arr[0].ScheduleSlot.Classroom : null;
+            }
+
+            bool any = false;
+            for (int pass = 0; pass < maxPasses; pass++)
+            {
+                if (sw.ElapsedMilliseconds >= budget)
+                    break;
+
+                bool moved = false;
+                moved |= AlignHardSameRoomPairs(eval, model);
+                if (eval.CurrentRoomConflicts > 0)
+                    moved |= eval.RunRoomConflictRepairBfs(5, 64) > 0;
+                if (eval.CurrentHardViolations > 0)
+                    moved |= RelocateHardViolatedClasses(eval, model, sw, budget);
+
+                if (!moved)
+                    break;
+
+                long hard = eval.CurrentHardViolations;
+                long conf = eval.CurrentRoomConflicts;
+                // Lexicographic guard: never trade more hard violations for fewer room
+                // conflicts, or the other way round.
+                if (hard > hardLast || (hard == hardLast && conf > confLast))
+                    break;
+                if (hard == hardLast && conf == confLast)
+                    break;
+                any = true;
+                hardLast = hard;
+                confLast = conf;
+                if (hard == 0 && conf == 0)
+                    break;
+            }
+
+            // A pass can improve the key and a later step of the SAME pass can give it
+            // back (the room repair used to re-split a hard SameRoom clique right after
+            // the alignment fixed it). Only a final state that is strictly better than
+            // the starting one may stay; anything else is rolled back in full.
+            long hardEnd = eval.CurrentHardViolations;
+            long confEnd = eval.CurrentRoomConflicts;
+            bool betterOverall = hardEnd < hard0 || (hardEnd == hard0 && confEnd < conf0);
+            if (!any || !betterOverall)
+            {
+                RestoreFeasibilitySnapshot(eval, roomSnap, evalSnap);
+                return false;
+            }
+
+            RebuildClassroomIndex();
+            currentEstimation = eval.Estimate();
+            Interlocked.Increment(ref ItcRepairWins);
+            Interlocked.Add(ref ItcRepairHardGain, hard0 - eval.CurrentHardViolations);
+            Interlocked.Add(ref ItcRepairConfGain, conf0 - eval.CurrentRoomConflicts);
+            return true;
+        }
+        finally
+        {
+            Interlocked.Add(ref ItcRepairTicks, Stopwatch.GetTimestamp() - t0);
+        }
+    }
+
+    /// <summary>
+    /// Gives every violated hard SameRoom pair one shared room, applied atomically to
+    /// the whole clique so the two classes are never momentarily split further.
+    /// </summary>
+    private bool AlignHardSameRoomPairs(ItcIncrementalEvaluator eval, ItcProblemModel model)
+    {
+        var pairs = new List<(int PairIdx, int A, int B)>(8);
+        if (eval.CollectViolatedHardSameRoomPairs(pairs, 8) == 0)
+            return false;
+
+        bool moved = false;
+        foreach (var (_, a, b) in pairs)
+        {
+            int ka = eval.GetChosenTime(a);
+            int kb = eval.GetChosenTime(b);
+            if (ka < 0 || kb < 0)
+                continue;
+
+            // Members of other hard SameRoom cliques must keep their own room, so the
+            // pair only moves together with its own group.
+            var moved2 = new HashSet<int> { a, b };
+            int r = eval.FindCommonFreeRoom(a, ka, b, kb, moved2);
+            if (r < 0)
+                continue;
+
+            if (ApplyRoomOnlyChange(eval, model, a, r) && ApplyRoomOnlyChange(eval, model, b, r))
+                moved = true;
+        }
+        return moved;
+    }
+
+    /// <summary>
+    /// Restores the whole schedule to the snapshot taken at the start of the repair.
+    /// Rooms go back through the owner DTO first, then the evaluator state is placed
+    /// exactly, so both sides agree on the rollback.
+    /// </summary>
+    private void RestoreFeasibilitySnapshot(
+        ItcIncrementalEvaluator eval,
+        ClassroomDTO?[] roomSnap,
+        (int ClassIdx, int TimeK, int RoomR)[] evalSnap)
+    {
+        for (int ci = 0; ci < roomSnap.Length; ci++)
+        {
+            var arr = eval.GetClassTrackers(ci);
+            for (int j = 0; j < arr.Length; j++)
+                arr[j].ScheduleSlot.Classroom = roomSnap[ci];
+        }
+        eval.ApplyClassStatesExact(evalSnap);
+        RebuildClassroomIndex();
+        currentEstimation = eval.Estimate();
+    }
+
+    /// <summary>
+    /// Writes one room through the owner DTO and the incremental evaluator at once.
+    /// The single-class <see cref="ApplyClassStatesExact"/> path is reused so the
+    /// room bookkeeping stays exact.
+    /// </summary>
+    private bool ApplyRoomOnlyChange(ItcIncrementalEvaluator eval, ItcProblemModel model, int ci, int r)
+    {
+        int k = eval.GetChosenTime(ci);
+        if (k < 0)
+            return false;
+        var trackers = CollectClassTrackersList(eval, new[] { ci });
+        if (trackers.Count == 0)
+            return false;
+
+        var dto = r >= 0 ? eval.GetRoomDto(r) : null;
+        foreach (var t in trackers)
+            t.ScheduleSlot.Classroom = dto;
+
+        eval.ApplyClassStatesExact(new[] { (ci, k, r) });
+        return true;
+    }
+
+    /// <summary>
+    /// Moves a class that sits in a violated hard pair to a time where all of its hard
+    /// pairs hold, keeping a conflict-free room. Accepted only on a strict decrease of
+    /// the hard violation count (or of hard + room conflicts together).
+    /// </summary>
+    private bool RelocateHardViolatedClasses(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        Stopwatch sw,
+        long budgetMs)
+    {
+        var classes = new List<int>(8);
+        if (eval.CollectHardDistViolatedClasses(classes, 12) == 0)
+            return false;
+
+        bool moved = false;
+        foreach (int ci in classes)
+        {
+            if (sw.ElapsedMilliseconds >= budgetMs)
+                break;
+
+            var unit = GetHardSyncUnit(model, ci);
+            var unitSet = new HashSet<int>(unit);
+            int curK = eval.GetChosenTime(ci);
+            if (curK < 0)
+                continue;
+
+            int candStart = model.CandOff[ci];
+            int candEnd = model.CandOff[ci + 1];
+            int scanned = 0;
+            for (int k = candStart; k < candEnd && scanned < 64; k++)
+            {
+                if (k == curK)
+                    continue;
+                if (model.CandAllRoomsBlocked[k] && UnitNeedsRoom(model, unit))
+                    continue;
+                scanned++;
+
+                if (!TryResolveUnitAtCandidate(model, unit, ci, k, out var ks))
+                    continue;
+                if (!eval.AreHardTimePairsSatisfied(ci, k, unitSet))
+                    continue;
+
+                int conf = 0;
+                int r = model.HasRoom[ci] ? eval.FindBestRoomIgnoring(ci, k, unitSet, out conf) : -1;
+                if (model.HasRoom[ci] && (r < 0 || conf > 0))
+                    continue;
+
+                long hardBefore = eval.CurrentHardViolations;
+                long confBefore = eval.CurrentRoomConflicts;
+                if (!TryApplyUnitMoveExact(eval, model, unit, ks, out var states))
+                    continue;
+
+                long hardAfter = eval.CurrentHardViolations;
+                long confAfter = eval.CurrentRoomConflicts;
+                bool better = hardAfter < hardBefore ||
+                              (hardAfter == hardBefore && confAfter < confBefore);
+                if (better && TryAssignRoomsExact(eval, unit, ks))
+                {
+                    moved = true;
+                    break;
+                }
+
+                eval.ApplyClassStatesExact(states);
+            }
+        }
+        return moved;
+    }
+
+    /// <summary>Applies a hard-sync unit move (time only, rooms follow) exactly.</summary>
+    private bool TryApplyUnitMoveExact(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        int[] unit,
+        int[] ks,
+        out (int ClassIdx, int TimeK, int RoomR)[] states)
+    {
+        states = new (int, int, int)[unit.Length];
+        for (int i = 0; i < unit.Length; i++)
+            states[i] = (unit[i], ks[i], eval.GetChosenRoom(unit[i]));
+        eval.ApplyClassStatesExact(states);
+        return true;
+    }
+
+    /// <summary>Re-assigns conflict-free rooms to a moved unit and syncs the owner DTO.</summary>
+    private bool TryAssignRoomsExact(ItcIncrementalEvaluator eval, int[] unit, int[] ks)
+    {
+        var movedSet = new HashSet<int>(unit);
+        var states = new (int ClassIdx, int TimeK, int RoomR)[unit.Length];
+        for (int i = 0; i < unit.Length; i++)
+        {
+            int ci = unit[i];
+            int conf = 0;
+            int r = eval.Model.HasRoom[ci]
+                ? eval.FindBestRoomIgnoring(ci, ks[i], movedSet, out conf)
+                : -1;
+            if (eval.Model.HasRoom[ci] && (r < 0 || conf > 0))
+                return false;
+            states[i] = (ci, ks[i], r);
+        }
+
+        foreach (var (ci, _, r) in states)
+        {
+            var arr = eval.GetClassTrackers(ci);
+            var dto = r >= 0 ? eval.GetRoomDto(r) : null;
+            foreach (var t in arr)
+                t.ScheduleSlot.Classroom = dto;
+        }
+        eval.ApplyClassStatesExact(states);
+        return true;
+    }
 }

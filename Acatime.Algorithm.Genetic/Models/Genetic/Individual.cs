@@ -1421,19 +1421,33 @@ public partial class Individual
         var excludedSeries = new HashSet<int>();
         const double cliffCap = 500_000.0;
 
+        // Opt-in wall-clock cap (ITC TimeSwap arm only). ITC-DIAG measured 98 ms
+        // (OP:11) and 172–195 ms (OP:12) per call with zero wins on lums, which
+        // starved OP:14/OP:15 down to 7 calls per 20 s. The cap bounds a call
+        // without changing which neighbourhood is searched.
+        long budgetMs = 0;
+        var budgetSw = default(Stopwatch);
+        if (Parameters?.ItcTimeSwapEnabled == true && Parameters.ItcEvictBudgetMs > 0)
+        {
+            budgetMs = Parameters.ItcEvictBudgetMs;
+            budgetSw = Stopwatch.StartNew();
+        }
+
         // ScanVerifyGuard MUST be disposed before cloning the winning move.
         {
             using var scanGuard = BeginScanVerifyGuard();
 
             for (var i = 0; i < Math.Max(1, attempts); i++)
             {
+                if (budgetSw != null && budgetSw.ElapsedMilliseconds >= budgetMs)
+                    break;
                 var (first, _) = SelectEvictChainHeuristicTargetWithSource(null, excludedSeries, seriesMemory);
                 if (first == null || first.AvailableDomains.Count <= 1)
                     continue;
                 if (first.SeriesId.HasValue)
                     excludedSeries.Add(first.SeriesId.Value);
 
-                var ranked = ScreenAndRankEvictDomains(first, maxEvict);
+                var ranked = ScreenAndRankEvictDomains(first, maxEvict, budgetSw: budgetSw, budgetMs: budgetMs);
                 if (ranked.Count == 0)
                 {
                     cbs?.RecordFailedAttempt(first.ScheduleSlot.GroupSubject.Id, 0.25);
@@ -1449,6 +1463,8 @@ public partial class Individual
                 var topDomains = SelectTopEvictDomainsForSeries(first, ranked, bypassJepa);
                 foreach (var (_, target, blockers) in topDomains)
                 {
+                    if (budgetSw != null && budgetSw.ElapsedMilliseconds >= budgetMs)
+                        break;
                     var touched = CollectTouchedTrackers(first, blockers);
                     var trialOrig = CaptureTouchedSnapshot(touched);
                     var trialOrigEval = CaptureEvalStatesForTrackers(touched);
@@ -2894,7 +2910,9 @@ public partial class Individual
         SlotTracker first,
         int maxEvict,
         LocalQueryCache? queryCache = null,
-        Dictionary<(DateTime Date, int Pair), List<SlotTracker>>? preScreenedOut = null)
+        Dictionary<(DateTime Date, int Pair), List<SlotTracker>>? preScreenedOut = null,
+        Stopwatch? budgetSw = null,
+        long budgetMs = 0)
     {
         var curDate = first.ScheduleSlot.Date.Date;
         var curPair = first.ScheduleSlot.PairNumber;
@@ -2910,8 +2928,17 @@ public partial class Individual
         Shuffle(_random, candidateDomains);
 
         var ranked = new List<(int Tier, DomainValue Domain, List<SlotTracker> Blockers)>(candidateDomains.Count);
+        int screened = 0;
         foreach (var d in candidateDomains)
         {
+            // Opt-in wall-clock cap (ITC TimeSwap arm only). This loop is the dominant
+            // cost of OP:11/OP:12: it runs FindBlockersForDomain over every available
+            // domain, and on lums that is 100+ ms per call with zero wins. The
+            // candidate list was shuffled, so stopping early samples it uniformly.
+            if (budgetSw != null && budgetMs > 0 && (++screened & 15) == 0 &&
+                budgetSw.ElapsedMilliseconds >= budgetMs)
+                break;
+
             var blockers = new List<SlotTracker>();
             LocalConflictQueries.FindBlockersForDomain(this, first, d, maxEvict, blockers, cache: queryCache);
             if (blockers.Count > maxEvict)

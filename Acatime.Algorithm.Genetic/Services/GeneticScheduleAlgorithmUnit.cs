@@ -281,9 +281,11 @@ public class GeneticScheduleAlgorithmUnit
         private bool isInit;
         private Random _random = new(); // non-readonly: restart-if-bad re-seeds it
         private IGeneticOperations _operations;
-        private readonly double[] operationRewards = new double[15];
-        private readonly int[] operationAttempts = new int[15];
-        private readonly long[] operationMilliseconds = new long[15];
+        // One slot per operation id. Ids run 0..15 (15 = opt-in ITC TimeSwap), so the
+        // telemetry arrays must cover 16 entries.
+        private readonly double[] operationRewards = new double[17];
+        private readonly int[] operationAttempts = new int[17];
+        private readonly long[] operationMilliseconds = new long[17];
 
         // ── Dataset collection (learned decision/world models) ────────────
         private SnapshotWriter? _snapshotWriter;
@@ -621,6 +623,15 @@ public class GeneticScheduleAlgorithmUnit
             {
                 if (Parameters.ExtraItcOperators >= 6)
                 {
+                    // OP:16 only runs while the schedule is still hard-infeasible; it
+                    // takes precedence because no improving search can start before
+                    // the hard violations are gone.
+                    if (Parameters.ItcFeasibilityRepairEnabled &&
+                        Parameters.ItcFeasibilityRepairPeriod > 0 &&
+                        iteration % Parameters.ItcFeasibilityRepairPeriod == 0)
+                        return 16;
+                    // OP:14 first: it owns its period (36 by default) and must not be
+                    // preempted by OP:15, whose period (4 by default) divides it.
                     if (iteration % CurrentOp14Period() == 0)
                     {
                         // Крок 2a: skip OP:14 у пізній фазі прогону (де win-rate ~0).
@@ -631,6 +642,13 @@ public class GeneticScheduleAlgorithmUnit
                             return 9 + (iteration % 4);
                         return 14;
                     }
+                    // OP:15 (opt-in) rides on its own period: it is the only operator
+                    // that can move a hard-saturated grid (lums/iku), and it stays
+                    // inside a budget.
+                    if (Parameters.ItcTimeSwapEnabled &&
+                        Parameters.ItcTimeSwapPeriod > 0 &&
+                        iteration % Parameters.ItcTimeSwapPeriod == 0)
+                        return 15;
                     return 9 + (iteration % 4);
                 }
                 var nItc = Math.Clamp(3 + Math.Max(0, Parameters.ExtraItcOperators - 3), 3, 5);
@@ -1489,6 +1507,8 @@ public class GeneticScheduleAlgorithmUnit
                 {
                     logger.LogInformation($"FINISH-DIAG-CONF: {best._itcEvaluator.ConflictedClassSummary(24)}");
                     logger.LogInformation($"ITC-MOVES: {Models.Genetic.Individual.ItcMoveDiag.Summary()}");
+                    logger.LogInformation($"ITC-SWAP: {Models.Genetic.Individual.ItcSwapTelemetry()}");
+                    logger.LogInformation($"ITC-REPAIR: {Models.Genetic.Individual.ItcRepairTelemetry()}");
                 }
             }
             if (Diagnostics.OnlineBasinEscape.Enabled)
@@ -2060,6 +2080,10 @@ public class GeneticScheduleAlgorithmUnit
                     actions.Add(new MetaAction(12, -1, 0, 0, "room_evict"));
                 if (Parameters.ExtraItcOperators >= 6)
                     actions.Add(new MetaAction(14, -1, 0, 0, "itc_lns"));
+                if (Parameters.ItcTimeSwapEnabled)
+                    actions.Add(new MetaAction(15, -1, 0, 0, "time_swap"));
+                if (Parameters.ItcFeasibilityRepairEnabled)
+                    actions.Add(new MetaAction(16, -1, 0, 0, "feas_repair"));
             }
             else
             {
@@ -2142,8 +2166,57 @@ public class GeneticScheduleAlgorithmUnit
                 output.Add(res);
         }
 
-        private ItcMacroLnsTracer? MacroLnsTracer()
+        /// <summary>
+        /// OP:15 ITC-TIME-SWAP. Opt-in via <see cref="AlgorithmParams.ItcTimeSwapEnabled"/>;
+        /// falls back to OP:14 so an unexpected dispatch still runs a legal ITC operator.
+        /// </summary>
+        internal void PopulationItcTimeSwap(Individual individual, List<Individual> output)
         {
+            if (!Parameters.ItcTimeSwapEnabled)
+            {
+                PopulationItcMacroLns(individual, output);
+                return;
+            }
+            var acceptFloor = CurrentAcceptFloor(individual);
+            // A neutral swap is the whole point on a saturated plateau (lums): the
+            // score cannot improve until some class leaves a blocked time, and every
+            // improving neighbour is exhausted. Only allow it once we are stuck.
+            bool allowNeutral = Parameters.ItcTimeSwapNeutralMinStagnation > 0 &&
+                                _liveStagnation >= Parameters.ItcTimeSwapNeutralMinStagnation;
+            var res = individual.TryItcTimeSwap(
+                Parameters.ItcTimeSwapBudgetMs,
+                Parameters.ItcTimeSwapHotClasses,
+                Parameters.ItcTimeSwapCandLimit,
+                allowNeutral,
+                mutateInPlace: _canMutateInPlace);
+            if (res == null)
+                return;
+            if (res.currentEstimation >= acceptFloor)
+                output.Add(res);
+        }
+
+        /// <summary>
+        /// OP:16 ITC-FEASIBILITY-REPAIR. Opt-in; only does work while the schedule is
+        /// hard-infeasible, so a feasible run pays one comparison per call.
+        /// </summary>
+        internal void PopulationItcFeasibilityRepair(Individual individual, List<Individual> output)
+        {
+            if (!Parameters.ItcFeasibilityRepairEnabled)
+            {
+                PopulationItcMacroLns(individual, output);
+                return;
+            }
+            var acceptFloor = CurrentAcceptFloor(individual);
+            // The repair mutates the individual in place: it is a state transition on a
+            // hard-infeasible schedule, not a proposal that can be re-scored later.
+            bool changed = individual.TryItcFeasibilityRepair(Parameters.ItcFeasibilityRepairBudgetMs);
+            if (!changed)
+                return;
+            if (individual.currentEstimation >= acceptFloor)
+                output.Add(_canMutateInPlace ? individual : CloneHelper.clone(individual));
+        }
+
+        private ItcMacroLnsTracer? MacroLnsTracer()        {
             if (_macroLnsTracerInit)
                 return _macroLnsTracer;
             _macroLnsTracerInit = true;

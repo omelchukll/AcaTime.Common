@@ -2012,4 +2012,352 @@ public class ItcIncrementalEvaluatorTests
                 File.Delete(metaPath);
         }
     }
+
+    // ── OP:15 / OP:16 regression tests ────────────────────────────────────────
+    //
+    // These three pin the operators that exist specifically because a hard-saturated
+    // ITC seed cannot be moved by single-class steps:
+    //   (a) multi-hop room repair (depth >= 3) and the indivisibility of a hard
+    //       SameRoom clique,
+    //   (b) the atomic A<->B time swap where neither single move is legal,
+    //   (c) the lexicographic feasibility repair.
+
+    [Fact]
+    public void RoomConflictRepairBfs_DepthThreeChain_EmptiesConflicts_WithZeroDrift()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-bfs-{Guid.NewGuid():N}.json");
+        try
+        {
+            // Four classes share one time cell, so all four overlap each other.
+            // A may only use room 1; B {1,2}; C {2,3}; D {3,4}. With A and B both in
+            // room 1 the only repair is the chain B->2, C->3, D->4: three hops, and no
+            // single-class move can do it because A has no second room and B's target
+            // room is occupied by C.
+            var metaObj = new
+            {
+                instance = "bfs-room-test",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 1, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["3"] = new { id = 3, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["4"] = new { id = 4, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 1, penalty = 0 } },
+                        times = new[] { new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 } }
+                    },
+                    new
+                    {
+                        classId = 2, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 0 } },
+                        times = new[] { new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 } }
+                    },
+                    new
+                    {
+                        classId = 3, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 2, penalty = 0 }, new { id = 3, penalty = 0 } },
+                        times = new[] { new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 } }
+                    },
+                    new
+                    {
+                        classId = 4, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 3, penalty = 0 }, new { id = 4, penalty = 0 } },
+                        times = new[] { new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 } }
+                    },
+                },
+                distributions = Array.Empty<object>()
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind2, byClass2) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon, 1) }),
+                (3L, new[] { (BaseMon, 1) }),
+                (4L, new[] { (BaseMon, 1) }),
+            });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+            });
+            ind2.Setup(ind2.Root, NullLogger.Instance, ind2.UserFunctions, parameters);
+            foreach (var arr in byClass2.Values)
+                foreach (var t in arr)
+                    ind2.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+
+            _ = ind2.Estimate();
+            var eval2 = ind2._itcEvaluator!;
+            Assert.NotNull(eval2);
+            Assert.Equal(0, eval2.CurrentRoomConflicts);
+
+            // Force A and B into room 1, C into room 2, D into room 3.
+            int k = eval2.GetChosenTime(0);
+            int k2 = eval2.GetChosenTime(1);
+            int k3 = eval2.GetChosenTime(2);
+            int k4 = eval2.GetChosenTime(3);
+            eval2.ApplyClassStatesExact(new[]
+            {
+                (0, k, 0),
+                (1, k2, 0),
+                (2, k3, 1),
+                (3, k4, 2),
+            });
+            _ = ind2.Estimate();
+            Assert.True(eval2.CurrentRoomConflicts > 0, "test setup must start from a room conflict");
+
+            long removed = eval2.RunRoomConflictRepairBfs(5, 64);
+            _ = ind2.Estimate();
+
+            var dbg = string.Join(",", Enumerable.Range(0, 4).Select(ci =>
+                $"{ci}:k{eval2.GetChosenTime(ci)}:r{eval2.GetChosenRoom(ci)}"));
+            Assert.True(removed > 0, $"chain repair must remove at least one conflict; conf={eval2.CurrentRoomConflicts} rooms=[{dbg}]");
+            Assert.Equal(0, eval2.CurrentRoomConflicts);
+            // The three-hop result: A keeps room 1, B gets 2, C gets 3, D gets 4.
+            Assert.Equal(0, eval2.GetChosenRoom(0));
+            Assert.Equal(1, eval2.GetChosenRoom(1));
+            Assert.Equal(2, eval2.GetChosenRoom(2));
+            Assert.Equal(3, eval2.GetChosenRoom(3));
+            Assert.True(eval2.VerifyAgainstFull(out var bfsErr), bfsErr);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void ItcTimeSwap_SwapsMutuallyHardBlockedPair_Atomically_WithZeroDrift()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-swap-{Guid.NewGuid():N}.json");
+        try
+        {
+            // A (class 1) sits on Mon with time penalty 5 and would rather be on Tue
+            // (penalty 0); B (class 2) sits on Tue. Hard NotOverlap forbids A and B on
+            // the same time, so neither single move is legal: A->Tue breaks the pair,
+            // B->Mon breaks the pair. Only moving both at once works, and it pays back
+            // the 5-unit time penalty.
+            var metaObj = new
+            {
+                instance = "swap-test",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 2, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>(),
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1, meetings = 1, hasRoom = false, rooms = Array.Empty<object>(),
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 5 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2, meetings = 1, hasRoom = false, rooms = Array.Empty<object>(),
+                        times = new[]
+                        {
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                },
+                distributions = new object[]
+                {
+                    new { type = "NotOverlap", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind3, byClass3) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 1) }),
+            });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ItcTimeSwapEnabled"] = "true",
+            });
+            ind3.Setup(ind3.Root, NullLogger.Instance, ind3.UserFunctions, parameters);
+            foreach (var arr in byClass3.Values)
+                foreach (var t in arr)
+                    ind3.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+
+            int before = ind3.Estimate();
+            ind3.currentEstimation = before;
+            var eval3 = ind3._itcEvaluator!;
+            Assert.Equal(0, eval3.CurrentHardViolations);
+            var model3 = eval3.Model;
+            var dayA0 = model3.GetCandidateFirstDomain(eval3.GetChosenTime(0)).Date.Date;
+            var dayB0 = model3.GetCandidateFirstDomain(eval3.GetChosenTime(1)).Date.Date;
+            Assert.NotEqual(dayA0, dayB0);
+
+            var swapped = ind3.TryItcTimeSwap(budgetMs: 500, hotClassLimit: 8, candLimitPerClass: 48,
+                allowNeutral: false, mutateInPlace: true);
+
+            Assert.NotNull(swapped);
+            int after = ind3.Estimate();
+            Assert.True(after > before, $"swap must improve: {before} -> {after}");
+            // A took B's old day and B took A's: the exchange really happened.
+            var dayA1 = model3.GetCandidateFirstDomain(eval3.GetChosenTime(0)).Date.Date;
+            var dayB1 = model3.GetCandidateFirstDomain(eval3.GetChosenTime(1)).Date.Date;
+            Assert.Equal(dayB0, dayA1);
+            Assert.Equal(dayA0, dayB1);
+            // The hard pair is still satisfied and nothing drifted.
+            Assert.Equal(0, eval3.CurrentHardViolations);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+            Assert.True(eval3.VerifyAgainstFull(out var swapErr), swapErr);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void ItcFeasibilityRepair_TurnsHardSameRoomAndRoomConflictsIntoFeasible_WithZeroDrift()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-repair-{Guid.NewGuid():N}.json");
+        try
+        {
+            // Classes 1 and 2 are a hard SameRoom pair and sit on different days, which
+            // is what the constraint means in practice: share a room, never the time.
+            // Class 3 overlaps class 1 on Monday. Three rooms, so a feasible assignment
+            // exists and the repair has to find it from a deliberately broken state.
+            var metaObj = new
+            {
+                instance = "repair-test",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 1, room = 1, distribution = 10, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["3"] = new { id = 3, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 0 }, new { id = 3, penalty = 0 } },
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 0 }, new { id = 3, penalty = 0 } },
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 3, meetings = 1, hasRoom = true,
+                        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 0 }, new { id = 3, penalty = 0 } },
+                        times = new[] { new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 } }
+                    },
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameRoom", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind4, byClass4) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 1) }),
+                (3L, new[] { (BaseMon, 1) }),
+            });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ItcFeasibilityRepairEnabled"] = "true",
+            });
+            ind4.Setup(ind4.Root, NullLogger.Instance, ind4.UserFunctions, parameters);
+            foreach (var arr in byClass4.Values)
+                foreach (var t in arr)
+                    ind4.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+
+            _ = ind4.Estimate();
+            var eval4 = ind4._itcEvaluator!;
+            Assert.NotNull(eval4);
+
+            // Broken state: the SameRoom pair lands in different rooms, and class 3 is
+            // dropped into the class-1 room so a second (room) conflict appears.
+            int k1 = eval4.GetChosenTime(0);
+            int k2 = eval4.GetChosenTime(1);
+            int k3 = eval4.GetChosenTime(2);
+            eval4.ApplyClassStatesExact(new[]
+            {
+                (0, k1, 0),
+                (1, k2, 1),
+                (2, k3, 0),
+            });
+            _ = ind4.Estimate();
+            Assert.True(eval4.CurrentHardViolations > 0, "setup must split the hard SameRoom pair");
+            Assert.True(eval4.CurrentRoomConflicts > 0, "setup must start from a room conflict");
+
+            bool repaired = ind4.TryItcFeasibilityRepair(budgetMs: 500, maxPasses: 6);
+            _ = ind4.Estimate();
+
+            string state = $"hard={eval4.CurrentHardViolations} conf={eval4.CurrentRoomConflicts}" +
+                           $" rooms=[{eval4.GetChosenRoom(0)},{eval4.GetChosenRoom(1)},{eval4.GetChosenRoom(2)}]";
+            Assert.True(repaired, $"the repair must report a change; {state}");
+            Assert.True(eval4.CurrentHardViolations == 0, state);
+            Assert.True(eval4.CurrentRoomConflicts == 0, state);
+            // Indivisibility of the hard SameRoom clique: both members end in ONE room.
+            Assert.True(eval4.GetChosenRoom(0) == eval4.GetChosenRoom(1), state);
+            Assert.True(eval4.VerifyAgainstFull(out var repErr), repErr);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+            // A feasible schedule is a no-op for the operator: the gate must short-circuit.
+            Assert.False(ind4.TryItcFeasibilityRepair(budgetMs: 500, maxPasses: 6));
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
 }

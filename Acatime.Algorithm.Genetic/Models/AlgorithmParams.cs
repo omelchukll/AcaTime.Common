@@ -375,6 +375,56 @@ namespace AcaTime.Algorithm.Genetic.Models
         public long ItcRoomPolishBudgetMs { get; set; } = 5;
 
         /// <summary>
+        /// Opt-in OP:15 (ITC TimeSwap): swap a hot class against the single hard
+        /// blocker of a cheaper time. Off by default so that
+        /// <c>ga_lns_roompolish</c> on tg-fal17/tg-spr18 keeps its exact portfolio.
+        /// Turning it on also lets OP:11/OP:12 run under
+        /// <see cref="ItcEvictBudgetMs"/> instead of spending ~100–200 ms per call
+        /// on a neighbourhood that cannot move a saturated hard grid at all.
+        /// </summary>
+        public bool ItcTimeSwapEnabled { get; set; }
+
+        /// <summary>Period of OP:15 in the itc portfolio (every N-th iteration; 0 = disabled).</summary>
+        public int ItcTimeSwapPeriod { get; set; } = 4;
+
+        /// <summary>Wall-clock cap of a single OP:15 attempt, ms.</summary>
+        public long ItcTimeSwapBudgetMs { get; set; } = 15;
+
+        /// <summary>How many of the hottest classes OP:15 considers as the swap anchor.</summary>
+        public int ItcTimeSwapHotClasses { get; set; } = 8;
+
+        /// <summary>How many candidate times OP:15 scans per side of the swap.</summary>
+        public int ItcTimeSwapCandLimit { get; set; } = 48;
+
+        /// <summary>
+        /// Let OP:15 accept a score-neutral swap (plateau unlock) once the run has
+        /// stagnated for at least this many iterations. 0 disables neutral swaps.
+        /// </summary>
+        public int ItcTimeSwapNeutralMinStagnation { get; set; } = 10;
+
+        /// <summary>
+        /// Opt-in lexicographic feasibility repair for hard-infeasible ITC schedules
+        /// (iku-fal17: roomConf 119, hardSR 3, hardVio 4). The operator returns
+        /// immediately when the schedule has no hard violation and no room conflict,
+        /// so feasible instances pay nothing.
+        /// </summary>
+        public bool ItcFeasibilityRepairEnabled { get; set; }
+
+        /// <summary>Period of the feasibility repair in the itc portfolio (0 = disabled).</summary>
+        public int ItcFeasibilityRepairPeriod { get; set; } = 3;
+
+        /// <summary>Wall-clock cap of one feasibility-repair call, ms.</summary>
+        public long ItcFeasibilityRepairBudgetMs { get; set; } = 40;
+
+        /// <summary>
+        /// Only honoured when <see cref="ItcTimeSwapEnabled"/> is on: per-call wall-clock
+        /// budget of the eviction-chain operators (OP:11/OP:12). 0 = keep the historical
+        /// unbounded behaviour. The ITC diag showed 98–195 ms per call with zero wins on
+        /// lums, which starved OP:14/OP:15 down to 7 calls per 20 s.
+        /// </summary>
+        public long ItcEvictBudgetMs { get; set; } = 8;
+
+        /// <summary>
         /// FLAT-дзеркало генома: бітсети (teacher/group × day,pair), фаза 1a —
         /// телеметрія (диференціал з словниками, нуль змін поведінки).
         /// </summary>
@@ -948,6 +998,34 @@ namespace AcaTime.Algorithm.Genetic.Models
             ItcRoomPolishBudgetMs = parameters.TryGetValue("ItcRoomPolishBudgetMs", out var rpMs)
                 ? Math.Clamp(long.Parse(rpMs), 0, 60000)
                 : 5;
+            ItcTimeSwapEnabled = parameters.ContainsKey("ItcTimeSwapEnabled")
+                && bool.Parse(parameters["ItcTimeSwapEnabled"]);
+            ItcTimeSwapPeriod = parameters.TryGetValue("ItcTimeSwapPeriod", out var tsPer)
+                ? Math.Clamp(int.Parse(tsPer), 0, 100000)
+                : 4;
+            ItcTimeSwapBudgetMs = parameters.TryGetValue("ItcTimeSwapBudgetMs", out var tsMs)
+                ? Math.Clamp(long.Parse(tsMs), 1, 60000)
+                : 15;
+            ItcTimeSwapHotClasses = parameters.TryGetValue("ItcTimeSwapHotClasses", out var tsHot)
+                ? Math.Clamp(int.Parse(tsHot), 1, 256)
+                : 8;
+            ItcTimeSwapCandLimit = parameters.TryGetValue("ItcTimeSwapCandLimit", out var tsCand)
+                ? Math.Clamp(int.Parse(tsCand), 1, 4096)
+                : 48;
+            ItcTimeSwapNeutralMinStagnation = parameters.TryGetValue("ItcTimeSwapNeutralMinStagnation", out var tsNeutral)
+                ? Math.Clamp(int.Parse(tsNeutral), 0, 100000)
+                : 10;
+            ItcFeasibilityRepairEnabled = parameters.ContainsKey("ItcFeasibilityRepairEnabled")
+                && bool.Parse(parameters["ItcFeasibilityRepairEnabled"]);
+            ItcFeasibilityRepairPeriod = parameters.TryGetValue("ItcFeasibilityRepairPeriod", out var frPer)
+                ? Math.Clamp(int.Parse(frPer), 0, 100000)
+                : 3;
+            ItcFeasibilityRepairBudgetMs = parameters.TryGetValue("ItcFeasibilityRepairBudgetMs", out var frMs)
+                ? Math.Clamp(long.Parse(frMs), 1, 600000)
+                : 40;
+            ItcEvictBudgetMs = parameters.TryGetValue("ItcEvictBudgetMs", out var evMs)
+                ? Math.Clamp(long.Parse(evMs), 0, 60000)
+                : 8;
             FlatIndex = parameters.ContainsKey("FlatIndex") ? bool.Parse(parameters["FlatIndex"]) : false;
             FlatIndexPrecheck = parameters.ContainsKey("FlatIndexPrecheck") ? bool.Parse(parameters["FlatIndexPrecheck"]) : false;
 

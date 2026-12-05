@@ -165,6 +165,26 @@ internal sealed class ItcProblemModel
         return -1;
     }
 
+    /// <summary>
+    /// Expands candidate <paramref name="k"/> into one (date, pair) domain per
+    /// meeting. An ITC class may span several weeks, so a time move has to write a
+    /// distinct date to every tracker: handing all of them the first meeting's date
+    /// makes the owner's <c>assignedClassrooms</c> index see the same room twice and
+    /// throw "room already taken".
+    /// </summary>
+    internal bool TryGetCandidateDomains(int k, Span<DomainValue> outDomains)
+    {
+        if (k < 0 || k >= CandPair.Length)
+            return false;
+        var md = CandMeetingDays[k];
+        if (md.Length != outDomains.Length)
+            return false;
+        int pair = CandPair[k];
+        for (int i = 0; i < md.Length; i++)
+            outDomains[i] = new DomainValue { Date = BaseDate.AddDays(md[i]), PairNumber = pair };
+        return true;
+    }
+
     internal DomainValue GetCandidateFirstDomain(int k)
         => new DomainValue
         {
@@ -1261,6 +1281,17 @@ public sealed class ItcIncrementalEvaluator
         => $"score={ComputeScalarScore()} mixed={_nMixed} time={_timePen} room={_roomPen} roomConf={_roomConf} dist={_softDistPen} hardVio={_hardDistVio} hardSR={_hardSameRoomVio} softSR={_softSameRoomPen} mdlSoft={_mdlSoftPen} mdlHard={_mdlHardVio}";
 
     /// <summary>
+    /// Sum of the components whose weight is 1e6 or 1e7 in
+    /// <see cref="ComputeScalarScore"/>: unassigned classes, hard dist violations and
+    /// hard SameRoom violations. A neutral (score-preserving) move is only worth
+    /// keeping when this did not grow.
+    /// </summary>
+    internal long HardPenaltyTotal => _nMixed + _hardDistVio + _hardSameRoomVio;
+
+    /// <summary>Live room-conflict count (0 for a room-feasible schedule).</summary>
+    internal long RoomConflicts => _roomConf;
+
+    /// <summary>
     /// Opt-in (ITC_DIAG_CONF=1) dump of the classes that currently carry a room conflict.
     /// Diagnostic only: it explains a rejected seed whose official score is clean.
     /// </summary>
@@ -1399,6 +1430,310 @@ public sealed class ItcIncrementalEvaluator
             var (ci, origK, origR) = saved[i];
             PlaceClassStateExact(ci, origK, origR);
         }
+    }
+
+    /// <summary>
+    /// Atomic multi-class <c>(time, room)</c> transition: every class in
+    /// <paramref name="states"/> is removed from the incremental structures
+    /// <em>before</em> any of them is re-placed.
+    /// <para>
+    /// This is the primitive a pairwise time swap needs. Removing and
+    /// re-placing one class at a time would expose an intermediate state where
+    /// A already moved and B has not, which (a) inflates the transient hard
+    /// penalty and (b) makes the room-overlap bookkeeping see a conflict that
+    /// the final configuration does not have. Both phases only touch the
+    /// classes in <paramref name="states"/>, so the running totals stay
+    /// drift-free (<c>drifts=0</c>) exactly like
+    /// <see cref="RestoreClassStatesExact"/>.
+    /// </para>
+    /// <para>
+    /// Pending dirty flags of the same classes are dropped instead of processed: the
+    /// caller has already decided the exact landing state, and letting
+    /// <c>ProcessDirty</c> re-derive it would let <see cref="PlaceClassState"/> pick a
+    /// different room than the one written to the owner DTO.
+    /// </para>
+    /// </summary>
+    internal void ApplyClassStatesExact(ReadOnlySpan<(int ClassIdx, int TimeK, int RoomR)> states)
+    {
+        if (states.Length == 0)
+            return;
+
+        DropPendingDirty(states);
+
+        _pendingVirtualDelta = 0L;
+        _lastShiftBlocker = -1;
+        _lastShiftPrevRoom = -1;
+
+        for (int i = 0; i < states.Length; i++)
+        {
+            int ci = states[i].ClassIdx;
+            RemoveClassState(ci, _chosenTime[ci], _chosenRoom[ci]);
+        }
+
+        for (int i = 0; i < states.Length; i++)
+            PlaceClassStateExact(states[i].ClassIdx, states[i].TimeK, states[i].RoomR);
+    }
+
+    /// <summary>
+    /// Removes the given classes from the pending-dirty queue (they are about to be
+    /// placed explicitly) and flushes whatever else was queued.
+    /// </summary>
+    private void DropPendingDirty(ReadOnlySpan<(int ClassIdx, int TimeK, int RoomR)> states)
+    {
+        if (_dirtyCount == 0)
+            return;
+
+        int write = 0;
+        for (int i = 0; i < _dirtyCount; i++)
+        {
+            int ci = _dirtyList[i];
+            bool drop = false;
+            for (int j = 0; j < states.Length; j++)
+            {
+                if (states[j].ClassIdx == ci)
+                {
+                    drop = true;
+                    break;
+                }
+            }
+            if (drop)
+                _dirtyFlags[ci] = false;
+            else
+                _dirtyList[write++] = ci;
+        }
+        for (int i = write; i < _dirtyCount; i++)
+            _dirtyList[i] = 0;
+        _dirtyCount = write;
+
+        if (_dirtyCount > 0)
+            ProcessDirty();
+    }
+
+    /// <summary>
+    /// Picks the room with the fewest overlapping classes at <paramref name="k"/>
+    /// while treating every class in <paramref name="ignored"/> as already moved
+    /// away. Returns <c>-1</c> when the class needs no room or has no allowed
+    /// room left; <paramref name="conflicts"/> is the overlap count of the
+    /// returned room (<c>int.MaxValue</c> when nothing is placeable).
+    /// </summary>
+    internal int FindBestRoomIgnoring(int ci, int k, HashSet<int>? ignored, out int conflicts)
+    {
+        conflicts = int.MaxValue;
+        if (k < 0 || !_jointRooms || !_model.HasRoom[ci])
+            return -1;
+        if (_model.CandAllRoomsBlocked[k])
+            return -1;
+
+        var rooms = _model.CandAllowedRooms[k];
+        int best = -1;
+        long bestTie = long.MaxValue;
+        for (int i = 0; i < rooms.Length; i++)
+        {
+            int r = rooms[i];
+            int conf = CountRoomOverlapsExcluding(ci, k, r, ignored, out _);
+            long tie = _model.WeightRoom * _model.GetClassRoomPen(ci, r) + EvalRoomChoiceCost(ci, k, r);
+            if (conf < conflicts || (conf == conflicts && tie < bestTie))
+            {
+                conflicts = conf;
+                best = r;
+                bestTie = tie;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Converts hard SameRoom pairs into a room assignment the schedule can actually
+    /// satisfy: for every violated hard SameRoom pair, returns the two class indices
+    /// and the pair index. Used only by the feasibility repair, which is gated on a
+    /// non-empty violation count.
+    /// </summary>
+    internal int CollectViolatedHardSameRoomPairs(List<(int PairIdx, int A, int B)> outPairs, int cap)
+    {
+        outPairs.Clear();
+        if (_dirtyCount > 0)
+            ProcessDirty();
+        for (int pIdx = 0; pIdx < _model.PairType.Length; pIdx++)
+        {
+            if (_model.PairType[pIdx] != ItcPairType.SameRoom || !_model.PairHard[pIdx])
+                continue;
+            int a = _model.PairA[pIdx];
+            int b = _model.PairB[pIdx];
+            if (_chosenTime[a] < 0 || _chosenTime[b] < 0)
+                continue;
+            if (!IsPairViolated(pIdx, _chosenTime[a], _chosenTime[b], _chosenRoom[a], _chosenRoom[b]))
+                continue;
+            outPairs.Add((pIdx, a, b));
+            if (outPairs.Count >= cap)
+                break;
+        }
+        return outPairs.Count;
+    }
+
+    /// <summary>
+    /// Room that is allowed for both classes at their chosen times and free of classes
+    /// outside <paramref name="ignored"/>. Returns <c>-1</c> when the two allowed-room
+    /// sets do not intersect on anything free.
+    /// </summary>
+    internal int FindCommonFreeRoom(int ci, int ki, int cj, int kj, HashSet<int>? ignored)
+    {
+        if (!_jointRooms || ki < 0 || kj < 0)
+            return -1;
+        if (_model.CandAllRoomsBlocked[ki] || _model.CandAllRoomsBlocked[kj])
+            return -1;
+
+        var ra = _model.CandAllowedRooms[ki];
+        var rb = _model.CandAllowedRooms[kj];
+        if (ra.Length > rb.Length)
+        {
+            (ra, rb) = (rb, ra);
+        }
+
+        int best = -1;
+        long bestTie = long.MaxValue;
+        for (int i = 0; i < ra.Length; i++)
+        {
+            int r = ra[i];
+            bool inOther = false;
+            for (int j = 0; j < rb.Length; j++)
+            {
+                if (rb[j] == r)
+                {
+                    inOther = true;
+                    break;
+                }
+            }
+            if (!inOther)
+                continue;
+            if (CountRoomOverlapsExcluding(ci, ki, r, ignored, out _) != 0)
+                continue;
+            if (CountRoomOverlapsExcluding(cj, kj, r, ignored, out _) != 0)
+                continue;
+            long tie = _model.WeightRoom * (_model.GetClassRoomPen(ci, r) + _model.GetClassRoomPen(cj, r))
+                       + EvalRoomChoiceCost(ci, ki, r) + EvalRoomChoiceCost(cj, kj, r);
+            if (tie < bestTie)
+            {
+                bestTie = tie;
+                best = r;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Classes that take part in at least one violated hard (non SameRoom) pair.
+    /// </summary>
+    internal int CollectHardDistViolatedClasses(List<int> outClasses, int cap)
+    {
+        outClasses.Clear();
+        if (_dirtyCount > 0)
+            ProcessDirty();
+        for (int pIdx = 0; pIdx < _model.PairType.Length; pIdx++)
+        {
+            if (!_model.PairHard[pIdx] || _model.PairType[pIdx] == ItcPairType.SameRoom)
+                continue;
+            int a = _model.PairA[pIdx];
+            int b = _model.PairB[pIdx];
+            if (_chosenTime[a] < 0 || _chosenTime[b] < 0)
+                continue;
+            if (!IsPairViolated(pIdx, _chosenTime[a], _chosenTime[b], _chosenRoom[a], _chosenRoom[b]))
+                continue;
+            if (!outClasses.Contains(a)) outClasses.Add(a);
+            if (!outClasses.Contains(b)) outClasses.Add(b);
+            if (outClasses.Count >= cap)
+                break;
+        }
+        return outClasses.Count;
+    }
+
+    /// <summary>
+    /// Public entry point of the multi-hop room augmenting-path repair, so the
+    /// feasibility operator can run it with a larger pass budget than the in-search
+    /// polish. Every step goes through <see cref="TransitionRoomOnly"/>, so the
+    /// running room totals stay exact.
+    /// </summary>
+    internal long RunRoomConflictRepairBfs(int maxDepth = 5, int maxPasses = 64)
+        => TryRepairAllRoomConflictsBfs(maxDepth, maxPasses);
+
+    /// <summary>
+    /// True when <paramref name="r"/> is an allowed room for <paramref name="ci"/> at
+    /// <paramref name="k"/> and no class outside <paramref name="ignored"/> occupies it
+    /// in an overlapping time. Used by the OP:15 exchange, which hands each side the
+    /// room the other one just vacated: that is the only way to stay room-feasible on
+    /// a grid where nearly every (time, room) pair is already taken.
+    /// </summary>
+    internal bool IsRoomFreeIgnoring(int ci, int k, int r, HashSet<int>? ignored)
+    {
+        if (!_jointRooms || !_model.HasRoom[ci] || k < 0 || r < 0)
+            return false;
+        if (_model.CandAllRoomsBlocked[k])
+            return false;
+
+        bool allowed = false;
+        var rooms = _model.CandAllowedRooms[k];
+        for (int i = 0; i < rooms.Length; i++)
+        {
+            if (rooms[i] == r)
+            {
+                allowed = true;
+                break;
+            }
+        }
+        if (!allowed)
+            return false;
+
+        return CountRoomOverlapsExcluding(ci, k, r, ignored, out _) == 0;
+    }
+
+    /// <summary>
+    /// Blocking classes of <paramref name="candK"/> on <paramref name="ci"/>'s hard
+    /// non-room pairs, capped at <paramref name="cap"/>. The listing counterpart of
+    /// <see cref="CountHardTimeBlockers"/>: a swap needs the blocker identity, not
+    /// just how many there are.
+    /// </summary>
+    internal int CollectHardTimeBlockers(
+        int ci,
+        int candK,
+        HashSet<int>? ignoreClasses,
+        Dictionary<int, int>? pendingTimes,
+        int cap,
+        List<int> outBlockers)
+    {
+        outBlockers.Clear();
+        if (candK < 0 || cap <= 0)
+            return 0;
+
+        var pairs = _model.HardNonRoomPairsOfClass[ci];
+        for (int i = 0; i < pairs.Length; i++)
+        {
+            int pIdx = pairs[i];
+            int a = _model.PairA[pIdx];
+            int b = _model.PairB[pIdx];
+            int other = a == ci ? b : a;
+
+            int ko;
+            if (pendingTimes != null && pendingTimes.TryGetValue(other, out int pk))
+                ko = pk;
+            else if (ignoreClasses != null && ignoreClasses.Contains(other))
+                continue;
+            else
+                ko = _chosenTime[other];
+            if (ko < 0)
+                continue;
+
+            int ka = a == ci ? candK : ko;
+            int kb = b == ci ? candK : ko;
+            if (!IsHardPairTimeConflict(pIdx, ka, kb))
+                continue;
+
+            if (!outBlockers.Contains(other))
+            {
+                outBlockers.Add(other);
+                if (outBlockers.Count >= cap)
+                    return outBlockers.Count;
+            }
+        }
+        return outBlockers.Count;
     }
 
     private void PlaceClassStateExact(int ci, int origK, int origR)
@@ -2678,16 +3013,29 @@ public sealed class ItcIncrementalEvaluator
         int k = _chosenTime[ci];
         if (k < 0 || !_model.HasRoom[ci] || _model.CandAllRoomsBlocked[k])
             return false;
+        // A single-class chain move must never split a hard SameRoom clique: moving one
+        // member alone turns a room conflict into a hard violation, which costs 1e6 and
+        // is strictly worse for the instance. Cliques are aligned as a whole by the
+        // caller instead.
+        if (_model.HardSameRoomGroup[ci] >= 0)
+            return false;
 
         var cand = _model.CandAllowedRooms[k];
+        // The room the class already sits in is not a placement: CountRoomOverlaps
+        // skips the class itself, so it would report that room as free and this call
+        // would "succeed" without vacating anything. The caller then re-checks the room
+        // it wanted freed, finds it still occupied, and the whole chain collapses.
+        int ownRoom = _chosenRoom[ci];
 
         // 1. Direct placement into a free room.
         for (int ri = 0; ri < cand.Length; ri++)
         {
             int r = cand[ri];
+            if (r == ownRoom)
+                continue;
             if (CountRoomOverlaps(ci, k, r, out _) == 0)
             {
-                undo.Add((ci, _chosenRoom[ci]));
+                undo.Add((ci, ownRoom));
                 TransitionRoomOnly(ci, r);
                 return true;
             }
@@ -2701,6 +3049,8 @@ public sealed class ItcIncrementalEvaluator
         for (int ri = 0; ri < cand.Length; ri++)
         {
             int r = cand[ri];
+            if (r == ownRoom)
+                continue;
             if (CountRoomOverlaps(ci, k, r, out _) != 1)
                 continue;
             GetRoomOverlappingClasses(ci, k, r, blockers);
