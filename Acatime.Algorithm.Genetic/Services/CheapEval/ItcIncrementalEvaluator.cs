@@ -1288,6 +1288,13 @@ public sealed class ItcIncrementalEvaluator
     /// </summary>
     internal long HardPenaltyTotal => _nMixed + _hardDistVio + _hardSameRoomVio;
 
+    /// <summary>
+    /// Soft non-room (distribution) penalty, exactly the term
+    /// <c>weights.distribution</c> multiplies. Exposed so a test can pin our
+    /// Precedence verdicts against tools/score.py without parsing log strings.
+    /// </summary>
+    internal long SoftDistPenalty => _softDistPen;
+
     /// <summary>Live room-conflict count (0 for a room-feasible schedule).</summary>
     internal long RoomConflicts => _roomConf;
 

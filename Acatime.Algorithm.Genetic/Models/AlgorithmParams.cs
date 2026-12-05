@@ -403,6 +403,32 @@ namespace AcaTime.Algorithm.Genetic.Models
         public int ItcTimeSwapNeutralMinStagnation { get; set; } = 10;
 
         /// <summary>
+        /// Opt-in non-monotone acceptance for the ITC plateau operators (OP:15 TimeSwap,
+        /// OP:14 MacroLNS, and the in-search room polish). A move may lose up to the
+        /// current slack and still be kept, which lets the search cross the local optimum
+        /// that all three lums seeds hit at an identical cost. The slack cools linearly to
+        /// zero over the run and hard violations are never allowed to grow, so the final
+        /// state is never worse than the incumbent on the hard key.
+        /// <para>
+        /// Off by default: <c>ga_lns_roompolish</c> on tg-fal17/tg-spr18 keeps its exact
+        /// monotone behaviour.
+        /// </para>
+        /// </summary>
+        public bool ItcPlateauAcceptEnabled { get; set; }
+
+        /// <summary>Initial slack of the plateau acceptance, in ITC score units (cooled to 0).</summary>
+        public int ItcPlateauSlackStart { get; set; } = 150;
+
+        /// <summary>Keep score-neutral moves while the plateau acceptance is on.</summary>
+        public bool ItcPlateauNeutralAlways { get; set; } = true;
+
+        /// <summary>
+        /// Fraction of the run after which the slack is already zero (1 = cool to the very
+        /// end, 0.5 = half the run accepts worsening moves). 0 disables cooling.
+        /// </summary>
+        public double ItcPlateauCoolFrac { get; set; } = 0.8;
+
+        /// <summary>
         /// Opt-in lexicographic feasibility repair for hard-infeasible ITC schedules
         /// (iku-fal17: roomConf 119, hardSR 3, hardVio 4). The operator returns
         /// immediately when the schedule has no hard violation and no room conflict,
@@ -1015,6 +1041,16 @@ namespace AcaTime.Algorithm.Genetic.Models
             ItcTimeSwapNeutralMinStagnation = parameters.TryGetValue("ItcTimeSwapNeutralMinStagnation", out var tsNeutral)
                 ? Math.Clamp(int.Parse(tsNeutral), 0, 100000)
                 : 10;
+            ItcPlateauAcceptEnabled = parameters.ContainsKey("ItcPlateauAcceptEnabled")
+                && bool.Parse(parameters["ItcPlateauAcceptEnabled"]);
+            ItcPlateauSlackStart = parameters.TryGetValue("ItcPlateauSlackStart", out var plSlack)
+                ? Math.Clamp(int.Parse(plSlack), 0, 10_000_000)
+                : 150;
+            ItcPlateauNeutralAlways = !parameters.TryGetValue("ItcPlateauNeutralAlways", out var plNeu)
+                || bool.Parse(plNeu);
+            ItcPlateauCoolFrac = parameters.TryGetValue("ItcPlateauCoolFrac", out var plCool)
+                ? Math.Clamp(double.Parse(plCool, System.Globalization.CultureInfo.InvariantCulture), 0.0, 1.0)
+                : 0.8;
             ItcFeasibilityRepairEnabled = parameters.ContainsKey("ItcFeasibilityRepairEnabled")
                 && bool.Parse(parameters["ItcFeasibilityRepairEnabled"]);
             ItcFeasibilityRepairPeriod = parameters.TryGetValue("ItcFeasibilityRepairPeriod", out var frPer)

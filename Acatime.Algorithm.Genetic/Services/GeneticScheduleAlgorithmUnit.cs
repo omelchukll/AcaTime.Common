@@ -472,7 +472,10 @@ public class GeneticScheduleAlgorithmUnit
                 Parameters.ItcRoomPolishPeriod > 0 &&
                 iteration % Parameters.ItcRoomPolishPeriod == 0)
             {
-                individual.TryRoomPolish(Parameters.ItcRoomPolishMaxClasses, Parameters.ItcRoomPolishBudgetMs);
+                individual.TryRoomPolish(
+                    Parameters.ItcRoomPolishMaxClasses,
+                    Parameters.ItcRoomPolishBudgetMs,
+                    CurrentPlateauSlack());
             }
 
             int operation;
@@ -1992,6 +1995,29 @@ public class GeneticScheduleAlgorithmUnit
         /// без фільтра IsLowDaysDanger, який в ITC-кодуванні (1-заняттєві серії)
         /// відсікав усі класи. Старі оператори не змінюються.
         /// </summary>
+        /// <summary>
+        /// Current non-monotone slack for the plateau operators (OP:15, OP:14, room polish).
+        /// Zero unless <see cref="AlgorithmParams.ItcPlateauAcceptEnabled"/> is on; otherwise
+        /// it cools linearly from <see cref="AlgorithmParams.ItcPlateauSlackStart"/> to zero
+        /// over <see cref="AlgorithmParams.ItcPlateauCoolFrac"/> of the run, so late steps are
+        /// monotone again and the incumbent cannot be left worse than the monotone result.
+        /// </summary>
+        private int CurrentPlateauSlack()
+        {
+            if (!Parameters.ItcPlateauAcceptEnabled || Parameters.ItcPlateauSlackStart <= 0)
+                return 0;
+            if (Parameters.TimeoutInSeconds <= 0)
+                return 0;
+            double coolFrac = Parameters.ItcPlateauCoolFrac;
+            if (coolFrac <= 0d)
+                return Parameters.ItcPlateauSlackStart;
+            double frac = _runStopwatch.Elapsed.TotalSeconds / Math.Max(1.0, Parameters.TimeoutInSeconds);
+            if (frac >= coolFrac)
+                return 0;
+            double cooled = 1.0 - frac / coolFrac;
+            return (int)Math.Round(Parameters.ItcPlateauSlackStart * cooled);
+        }
+
         private int CurrentAcceptFloor(Individual individual) =>
             _barrierAcceptance != null
                 ? _barrierAcceptance.GetAcceptFloor(individual.currentEstimation, _liveBestEstimate, _liveStagnation)
@@ -2132,6 +2158,15 @@ public class GeneticScheduleAlgorithmUnit
                                     _traceIteration - since < Op14TargetCooldownIters;
                 triedTargets = new List<long>();
             }
+            // OP:14 already supports a barrier floor; reuse it for the plateau slack so a
+            // temporarily worse macro move can unlock a joint time+room rebuild.
+            int plateauSlack14 = CurrentPlateauSlack();
+            if (plateauSlack14 > 0)
+            {
+                int widened = individual.currentEstimation - plateauSlack14;
+                if (widened > acceptFloor)
+                    acceptFloor = widened;
+            }
             var res = individual.TryItcMacroLns(
                 Math.Max(12, Parameters.EvictChainMaxClasses + 4),
                 acceptFloor,
@@ -2180,18 +2215,24 @@ public class GeneticScheduleAlgorithmUnit
             var acceptFloor = CurrentAcceptFloor(individual);
             // A neutral swap is the whole point on a saturated plateau (lums): the
             // score cannot improve until some class leaves a blocked time, and every
-            // improving neighbour is exhausted. Only allow it once we are stuck.
-            bool allowNeutral = Parameters.ItcTimeSwapNeutralMinStagnation > 0 &&
-                                _liveStagnation >= Parameters.ItcTimeSwapNeutralMinStagnation;
+            // improving neighbour is exhausted. Only allow it once we are stuck, or
+            // always when the plateau acceptance is on.
+            int plateauSlack = CurrentPlateauSlack();
+            bool allowNeutral = (Parameters.ItcPlateauAcceptEnabled && Parameters.ItcPlateauNeutralAlways) ||
+                                (Parameters.ItcTimeSwapNeutralMinStagnation > 0 &&
+                                 _liveStagnation >= Parameters.ItcTimeSwapNeutralMinStagnation);
             var res = individual.TryItcTimeSwap(
                 Parameters.ItcTimeSwapBudgetMs,
                 Parameters.ItcTimeSwapHotClasses,
                 Parameters.ItcTimeSwapCandLimit,
                 allowNeutral,
-                mutateInPlace: _canMutateInPlace);
+                mutateInPlace: _canMutateInPlace,
+                acceptSlack: plateauSlack);
             if (res == null)
                 return;
-            if (res.currentEstimation >= acceptFloor)
+            // Under plateau acceptance a temporarily worse offspring is exactly the point,
+            // so the population floor must open up by the same slack.
+            if (res.currentEstimation >= acceptFloor - plateauSlack)
                 output.Add(res);
         }
 

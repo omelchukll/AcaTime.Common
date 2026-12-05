@@ -2164,7 +2164,7 @@ public partial class Individual
     /// hard SameRoom не порушуються). In-place: після успіху синхронізує кімнати
     /// в слоти owner-а і оновлює currentEstimation. Повертає true, якщо скор виріс.
     /// </summary>
-    internal bool TryRoomPolish(int maxClasses, long budgetMs)
+    internal bool TryRoomPolish(int maxClasses, long budgetMs, int acceptSlack = 0)
     {
         var eval = _itcEvaluator;
         if (eval == null || !eval.JointRooms)
@@ -2215,7 +2215,11 @@ public partial class Individual
         RebuildClassroomIndex();
         int after = eval.Estimate();
         currentEstimation = after;
-        return after > before;
+        // Non-monotone room polish: a slightly worse room assignment can free the rooms a
+        // later swap needs. Hard violations and room conflicts must never grow.
+        if (after > before)
+            return true;
+        return acceptSlack > 0 && after >= before - acceptSlack;
     }
     // ── OP:15 ITC-TIME-SWAP ───────────────────────────────────────────────────
     //
@@ -2235,12 +2239,14 @@ public partial class Individual
     // Rejection reasons, so the next experiment has data instead of a guess:
     // how many anchors had no cheaper candidate, how many candidates were blocked
     // by != 1 class, how many died on rooms, how many on cost.
+    internal static long ItcSwapSlackWins;
     internal static long ItcSwapNoCheaper, ItcSwapMultiBlocker, ItcSwapUnitFail, ItcSwapRoomFail, ItcSwapNoGain,
         ItcSwapApplyThrow, ItcSwapSyncRoomFail, ItcSwapScored, ItcSwapBestNeg;
 
     internal static string ItcSwapTelemetry() =>
         $"swapCalls={Interlocked.Read(ref ItcSwapCalls)} pairTries={Interlocked.Read(ref ItcSwapPairTries)}" +
         $" wins={Interlocked.Read(ref ItcSwapWins)} neutralWins={Interlocked.Read(ref ItcSwapNeutralWins)}" +
+        $" slackWins={Interlocked.Read(ref ItcSwapSlackWins)}" +
         $" totalGain={Interlocked.Read(ref ItcSwapTotalGain)}" +
         $" rej[noCheaper={Interlocked.Read(ref ItcSwapNoCheaper)} multiBlocker={Interlocked.Read(ref ItcSwapMultiBlocker)}" +
         $" unit={Interlocked.Read(ref ItcSwapUnitFail)} room={Interlocked.Read(ref ItcSwapRoomFail)}" +
@@ -2268,7 +2274,8 @@ public partial class Individual
         int hotClassLimit = 8,
         int candLimitPerClass = 48,
         bool allowNeutral = false,
-        bool mutateInPlace = false)
+        bool mutateInPlace = false,
+        int acceptSlack = 0)
     {
         var eval = _itcEvaluator;
         if (eval == null)
@@ -2295,7 +2302,7 @@ public partial class Individual
 
             var result = TryItcTimeSwapOverHotspots(
                 eval, model, topClasses, before, sw, budget,
-                hotClassLimit, candLimitPerClass, allowNeutral, mutateInPlace);
+                hotClassLimit, candLimitPerClass, allowNeutral, mutateInPlace, acceptSlack);
 
             if (result != null)
                 return result;
@@ -2321,7 +2328,8 @@ public partial class Individual
         int hotClassLimit,
         int candLimitPerClass,
         bool allowNeutral,
-        bool mutateInPlace)
+        bool mutateInPlace,
+        int acceptSlack)
     {
         var blockers = new List<int>(4);
         int aLimit = Math.Min(topClasses.Count, Math.Max(1, hotClassLimit));
@@ -2336,9 +2344,19 @@ public partial class Individual
         // classes, 12821 placed meetings) and the relocation flavour died on rooms in
         // 48095 of 50160 trials.
         var exchanged = TryItcTimeSwapExchange(
-            eval, model, topClasses, before, sw, budgetMs, aLimit, allowNeutral, mutateInPlace);
+            eval, model, topClasses, before, sw, budgetMs, aLimit, allowNeutral, mutateInPlace, acceptSlack);
         if (exchanged != null)
             return exchanged;
+
+        // Pass 2 - room relief. A class can be stuck in an expensive room purely because
+        // of the time it sits in; on lums the room term (459) is the largest single
+        // component and room polish is already at its 2-opt optimum, so the only way to a
+        // cheaper room is to change time. Time penalty is bounded by the current one.
+        var relieved = TryItcTimeSwapRoomRelief(
+            eval, model, topClasses, before, sw, budgetMs, aLimit, candLimitPerClass,
+            allowNeutral, mutateInPlace, acceptSlack);
+        if (relieved != null)
+            return relieved;
 
         for (int ai = 0; ai < aLimit; ai++)
         {
@@ -2438,7 +2456,7 @@ public partial class Individual
                     Interlocked.Increment(ref ItcSwapPairTries);
 
                     var outcome = TryItcTimeSwapApply(
-                        eval, model, unitA, kAs, unitB, kBs, before, allowNeutral, mutateInPlace);
+                        eval, model, unitA, kAs, unitB, kBs, before, allowNeutral, mutateInPlace, null, acceptSlack);
                     if (outcome != null)
                         return outcome;
                 }
@@ -2469,7 +2487,8 @@ public partial class Individual
         long budgetMs,
         int aLimit,
         bool allowNeutral,
-        bool mutateInPlace)
+        bool mutateInPlace,
+        int acceptSlack)
     {
         var pending = new Dictionary<int, int>(8);
         int partnerBudget = Math.Max(1, aLimit * 6);
@@ -2567,6 +2586,174 @@ public partial class Individual
         return null;
     }
 
+    /// <summary>
+    /// OP:15 pass 2 — move a class whose room is expensive (or absent) to a time where a
+    /// cheaper room for it is free. The time penalty may never increase, so the pass only
+    /// trades a room gain for nothing.
+    /// </summary>
+    private Individual? TryItcTimeSwapRoomRelief(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        List<(int ClassIdx, long Regret)> topClasses,
+        int before,
+        Stopwatch sw,
+        long budgetMs,
+        int aLimit,
+        int candLimitPerClass,
+        bool allowNeutral,
+        bool mutateInPlace,
+        int acceptSlack)
+    {
+        if (!eval.JointRooms)
+            return null;
+        int candCap = Math.Max(1, candLimitPerClass);
+
+        for (int ai = 0; ai < aLimit; ai++)
+        {
+            if (sw.ElapsedMilliseconds >= budgetMs)
+                break;
+
+            int a = topClasses[ai].ClassIdx;
+            if (!model.HasRoom[a])
+                continue;
+            int kCur = eval.GetChosenTime(a);
+            if (kCur < 0)
+                continue;
+            int rCur = eval.GetChosenRoom(a);
+            int penCur = rCur >= 0 ? model.GetClassRoomPen(a, rCur) : int.MaxValue;
+            if (penCur <= model.MinRoomPen[a])
+                continue;
+
+            var unit = GetHardSyncUnit(model, a);
+            if (unit.Length > 1)
+                continue; // a room gain is not worth dragging a whole sync unit through
+            var unitSet = new HashSet<int> { a };
+
+            int candStart = model.CandOff[a];
+            int candEnd = model.CandOff[a + 1];
+            int scanned = 0;
+            for (int k = candStart; k < candEnd && scanned < candCap; k++)
+            {
+                if (sw.ElapsedMilliseconds >= budgetMs)
+                    return null;
+                if (k == kCur)
+                    continue;
+                if (model.CandPenalty[k] > model.CandPenalty[kCur])
+                    continue;
+                if (model.CandAllRoomsBlocked[k])
+                    continue;
+                scanned++;
+
+                int r = eval.FindBestRoomIgnoring(a, k, unitSet, out int conf);
+                if (r < 0 || conf > 0)
+                    continue;
+                if (model.GetClassRoomPen(a, r) >= penCur)
+                    continue; // no room gain at all
+                if (!eval.AreHardTimePairsSatisfied(a, k, unitSet))
+                    continue;
+
+                var applied = ApplySingleClassTimeRoom(
+                    eval, model, a, k, r, before, allowNeutral, mutateInPlace, acceptSlack);
+                if (applied != null)
+                    return applied;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Applies one class at (time, room) with the same exact score check and exact rollback
+    /// the pairwise swap uses. Incomplete room or time changes are never left behind.
+    /// </summary>
+    private Individual? ApplySingleClassTimeRoom(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        int ci,
+        int k,
+        int r,
+        int before,
+        bool allowNeutral,
+        bool mutateInPlace,
+        int acceptSlack)
+    {
+        var trackers = CollectClassTrackersList(eval, new[] { ci });
+        if (trackers.Count == 0)
+            return null;
+
+        var slotSnap = CaptureTouchedSnapshot(trackers);
+        var evalSnap = eval.CaptureClassStates(new[] { ci });
+        long hardBefore = eval.HardPenaltyTotal;
+        long confBefore = eval.RoomConflicts;
+        bool keepOnThis = false;
+        try
+        {
+            var domains = new DomainValue[trackers.Count];
+            if (!model.TryGetCandidateDomains(k, domains))
+                return null;
+            var dto = r >= 0 ? eval.GetRoomDto(r) : null;
+
+            foreach (var t in trackers)
+                SetSlotUnAssigned(t);
+            for (int i = 0; i < trackers.Count; i++)
+            {
+                trackers[i].ScheduleSlot.Classroom = dto;
+                SetSlotAssignedGenetic(trackers[i], domains[i]);
+            }
+
+            eval.ApplyClassStatesExact(new[] { (ci, k, r) });
+            int after = eval.Estimate();
+
+            bool strict = after > before;
+            bool neutral = !strict && allowNeutral && after == before &&
+                           eval.HardPenaltyTotal <= hardBefore &&
+                           eval.RoomConflicts <= confBefore;
+            bool slackStep = !strict && !neutral && acceptSlack > 0 &&
+                             after >= before - acceptSlack &&
+                             eval.HardPenaltyTotal <= hardBefore &&
+                             eval.RoomConflicts <= confBefore;
+            if (!strict && !neutral && !slackStep)
+                return null;
+
+            if (strict)
+            {
+                Interlocked.Increment(ref ItcSwapWins);
+                Interlocked.Add(ref ItcSwapTotalGain, after - before);
+            }
+            else if (neutral)
+            {
+                Interlocked.Increment(ref ItcSwapNeutralWins);
+            }
+            else
+            {
+                Interlocked.Increment(ref ItcSwapSlackWins);
+            }
+
+            if (mutateInPlace)
+            {
+                RebuildClassroomIndex();
+                currentEstimation = after;
+                keepOnThis = true;
+                return this;
+            }
+
+            var clone = CloneHelper.clone(this);
+            clone.currentEstimation = after;
+            return clone;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (!keepOnThis)
+            {
+                RestoreTouchedSnapshotAndEval(trackers, slotSnap, evalSnap);
+                currentEstimation = before;
+            }
+        }
+    }
+
     private static bool UnitNeedsRoom(ItcProblemModel model, int[] unit)
     {
         for (int i = 0; i < unit.Length; i++)
@@ -2620,7 +2807,8 @@ public partial class Individual
         int before,
         bool allowNeutral,
         bool mutateInPlace,
-        Dictionary<int, int>? preferredRooms = null)
+        Dictionary<int, int>? preferredRooms = null,
+        int acceptSlack = 0)
     {
         var movedClasses = new List<int>(unitA.Length + unitB.Length);
         var movedSet = new HashSet<int>();

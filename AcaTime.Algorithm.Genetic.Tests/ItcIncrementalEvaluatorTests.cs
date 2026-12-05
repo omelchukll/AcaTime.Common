@@ -2360,4 +2360,125 @@ public class ItcIncrementalEvaluatorTests
                 File.Delete(metaPath);
         }
     }
+
+    /// <summary>
+    /// Pins our <c>Precedence</c> semantics against the reference formula in
+    /// <c>itc2019-benchmark/tools/score.py</c> (pair_violated, branch "Precedence"):
+    ///
+    ///   wa = first set week bit of A, wb = first set week bit of B
+    ///   if wa != wb: violated = not (wa &lt; wb)
+    ///   else da/db = first set day bit; if da != db: violated = not (da &lt; db)
+    ///   else violated = not (A.start + A.length &lt;= B.start)
+    ///
+    /// This matters because iku-fal17 reports 155 Precedence hits in the official
+    /// scorer; if our model disagreed here, the ITC objective would be optimising a
+    /// different instance than the one being scored.
+    /// </summary>
+    [Fact]
+    public void Precedence_MatchesScorePyFormula_ForHardAndSoft()
+    {
+        foreach (var required in new[] { true, false })
+        {
+            ItcIncrementalEvaluator.ResetProfiling();
+            var metaPath = Path.Combine(Path.GetTempPath(), $"itc-prec-{Guid.NewGuid():N}.json");
+            try
+            {
+                const int penalty = 7;
+                var metaObj = new
+                {
+                    instance = "precedence-test",
+                    nrDays = 7,
+                    nrWeeks = 1,
+                    slotsPerDay = 288,
+                    baseDate = new[] { 2026, 9, 7 },
+                    starts = new[] { 100, 120 },
+                    weights = new { time = 1, room = 1, distribution = 3, student = 0 },
+                    rooms = new Dictionary<string, object>(),
+                    classes = new object[]
+                    {
+                        new
+                        {
+                            classId = 1, meetings = 1, hasRoom = false, rooms = Array.Empty<object>(),
+                            times = new[]
+                            {
+                                new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                                new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            }
+                        },
+                        new
+                        {
+                            classId = 2, meetings = 1, hasRoom = false, rooms = Array.Empty<object>(),
+                            times = new[]
+                            {
+                                new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                                new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                                new { days = "1000000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                            }
+                        },
+                    },
+                    distributions = new object[]
+                    {
+                        new { type = "Precedence", param = 0, required, penalty, classes = new[] { 1, 2 } },
+                    }
+                };
+                File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+                var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+                {
+                    (1L, new[] { (BaseMon, 1) }),
+                    (2L, new[] { (BaseMon.AddDays(1), 1) }),
+                });
+
+                var parameters = new AlgorithmParams(new Dictionary<string, string>
+                {
+                    ["ItcMetaFile"] = metaPath,
+                    ["ItcJointRoomEnabled"] = "false",
+                });
+                ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+                foreach (var arr in byClass.Values)
+                    foreach (var t in arr)
+                        ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+
+                _ = ind.Estimate();
+                var eval = ind._itcEvaluator!;
+                var model = eval.Model;
+                Assert.NotNull(eval);
+
+                int kMon1 = model.FindCandidateForFirstDomain(0, BaseMon, 1);
+                int kTue1 = model.FindCandidateForFirstDomain(0, BaseMon.AddDays(1), 1);
+                int kMon2 = model.FindCandidateForFirstDomain(1, BaseMon, 1);
+                int kTue2 = model.FindCandidateForFirstDomain(1, BaseMon.AddDays(1), 1);
+                int kMon2Late = model.FindCandidateForFirstDomain(1, BaseMon, 2);
+                Assert.True(kMon1 >= 0 && kTue1 >= 0 && kMon2 >= 0 && kTue2 >= 0 && kMon2Late >= 0);
+
+                // score.py evaluates the pair on (week, then day, then start).
+                int Violations(int k1, int k2)
+                {
+                    eval.ApplyClassStatesExact(new[] { (0, k1, -1), (1, k2, -1) });
+                    _ = ind.Estimate();
+                    return required
+                        ? (int)eval.HardPenaltyTotal
+                        : (int)(eval.SoftDistPenalty / penalty);
+                }
+
+                // Branch 3 (same week, same day): A ends before B starts -> not violated.
+                Assert.Equal(0, Violations(kMon1, kMon2Late));
+                // Branch 3, A and B start together so A does not end before B -> violated.
+                Assert.Equal(1, Violations(kMon1, kMon2));
+                // Branch 2 (same week, different day): Mon(0) < Tue(1) -> fine,
+                // Tue(1) < Mon(0) is false -> violated.
+                Assert.Equal(0, Violations(kMon1, kTue2));
+                Assert.Equal(1, Violations(kTue1, kMon2));
+                // Branch 1 (different weeks) is not exercised here: nrWeeks = 1.
+
+                Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+                Assert.True(eval.VerifyAgainstFull(out var err), err);
+            }
+            finally
+            {
+                if (File.Exists(metaPath))
+                    File.Delete(metaPath);
+            }
+        }
+    }
 }
