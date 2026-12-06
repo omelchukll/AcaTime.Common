@@ -3190,6 +3190,13 @@ public partial class Individual
                     Diagnostics.OnlineBasinEscape.RecordEvictPair(
                         _itcEvaluator?.Model, moved, bt.ScheduleSlot.GroupSubject.Id);
             }
+            // Фаза 1A: реальні пари витіснень годуютъ coupling-модель для JEPA-ruin.
+            if (Diagnostics.OnlineRuinJepa.Enabled)
+            {
+                foreach (var bt in blockers)
+                    Diagnostics.OnlineRuinJepa.RecordPair(
+                        _itcEvaluator?.Model, first.ItcClassIdx, bt.ItcClassIdx);
+            }
         }
         return ok;
     }

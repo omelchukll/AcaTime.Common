@@ -852,6 +852,7 @@ public class GeneticScheduleAlgorithmUnit
             _snapshotWriter = SnapshotWriter.TryCreate(Parameters, Root, logger);
             Diagnostics.BasinDiag.Init(Parameters.BasinDiagFile);
             Diagnostics.OnlineBasinEscape.Reset(Parameters);
+            Diagnostics.OnlineRuinJepa.Reset(Parameters);
             _runStopwatch.Restart();
             if (Parameters.ItcDeterministicEnabled)
                 _random = new Random(Parameters.RandomSeed != 0 ? Parameters.RandomSeed : 12345);
@@ -1710,9 +1711,17 @@ public class GeneticScheduleAlgorithmUnit
                         $" zeroIters={Interlocked.Read(ref _plateauSlackZeroIters)}" +
                         $" maxSlack={Interlocked.Read(ref _plateauSlackMax)}");
                     logger.LogInformation($"ITC-CONSISTENCY: {Models.Genetic.Individual.ItcConsistency.Summary()}");
+                }
+                // Ruin telemetry is not OP:15-specific: the tg profile runs ruin without OP:15,
+                // and gating the counters on the plateau acceptance is how the first 1A sweep
+                // ended up with "—" in every tg row.
+                if (Parameters.ItcRuinRecreateEnabled)
+                {
                     logger.LogInformation($"ITC-RUIN: {Models.Genetic.Individual.ItcRuinTelemetry()}" +
                         (Models.Genetic.Individual.ItcRuinLastError.Length > 0
                             ? $" lastError={Models.Genetic.Individual.ItcRuinLastError}" : ""));
+                    if (Diagnostics.OnlineRuinJepa.Enabled)
+                        logger.LogInformation($"JEPA-RUIN: {Diagnostics.OnlineRuinJepa.Telemetry()}");
                 }
                 if (Environment.GetEnvironmentVariable("ITC_DIAG_CONF") == "1")
                 {

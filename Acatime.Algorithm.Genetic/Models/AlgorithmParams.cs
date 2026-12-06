@@ -470,6 +470,21 @@ namespace AcaTime.Algorithm.Genetic.Models
         public int ItcRuinRecreateMax { get; set; } = 12;
 
         /// <summary>
+        /// Фаза 1A: обирати кластер ruin через онлайн JEV-JEPA (P_feas * JEV) замість
+        /// випадкового якоря. Дефолт false — random ruin лишається біт-в-біт як був.
+        /// </summary>
+        public bool ItcJepaRuinEnabled { get; set; }
+
+        /// <summary>
+        /// Авто-скіп ruin: після 20 оновлень, якщо максимальна P_feas по всіх кандидатах
+        /// нижча за цей поріг, спроба пропускається (з 10% exploration, щоб гейт не заклинило).
+        /// </summary>
+        public double ItcJepaRuinSkipThreshold { get; set; } = 0.15;
+
+        /// <summary>Вага новизни в JEV-частині оцінки кластера для ruin (дефолт 0.5).</summary>
+        public double ItcJepaRuinBeta { get; set; } = 0.5;
+
+        /// <summary>
         /// Opt-in: stop spending runs on operations that cannot pay. OP:16 is skipped when the
         /// schedule is already feasible, and any of OP:10/OP:11/OP:12 that returned zero
         /// reward over the first <see cref="ItcUselessOpProbeCalls"/> calls is dropped from the
@@ -1121,6 +1136,14 @@ namespace AcaTime.Algorithm.Genetic.Models
             ItcBasinEscapeClusterSize = parameters.TryGetValue("ItcBasinEscapeClusterSize", out var escK)
                 ? Math.Clamp(int.Parse(escK), 2, 12)
                 : 6;
+            ItcJepaRuinEnabled = parameters.ContainsKey("ItcJepaRuinEnabled")
+                && bool.Parse(parameters["ItcJepaRuinEnabled"]);
+            ItcJepaRuinSkipThreshold = parameters.TryGetValue("ItcJepaRuinSkipThreshold", out var jrTau)
+                ? Math.Clamp(double.Parse(jrTau, System.Globalization.CultureInfo.InvariantCulture), 0.0, 1.0)
+                : 0.15;
+            ItcJepaRuinBeta = parameters.TryGetValue("ItcJepaRuinBeta", out var jrBeta)
+                ? Math.Clamp(double.Parse(jrBeta, System.Globalization.CultureInfo.InvariantCulture), 0.0, 5.0)
+                : 0.5;
             ItcBasinEscapeBeta = parameters.TryGetValue("ItcBasinEscapeBeta", out var escBeta)
                 ? Math.Clamp(double.Parse(escBeta, System.Globalization.CultureInfo.InvariantCulture), 0.0, 5.0)
                 : 0.5;
@@ -1177,10 +1200,10 @@ namespace AcaTime.Algorithm.Genetic.Models
                 && bool.Parse(parameters["ItcRuinRecreateEnabled"]);
             ItcRuinRecreateMin = parameters.TryGetValue("ItcRuinRecreateMin", out var rrMin)
                 ? Math.Clamp(int.Parse(rrMin), 1, 4096)
-                : 10;
+                : 6;
             ItcRuinRecreateMax = parameters.TryGetValue("ItcRuinRecreateMax", out var rrMax)
                 ? Math.Clamp(int.Parse(rrMax), 1, 4096)
-                : 30;
+                : 12;
             ItcSkipUselessOps = parameters.ContainsKey("ItcSkipUselessOps")
                 && bool.Parse(parameters["ItcSkipUselessOps"]);
             ItcUselessOpProbeCalls = parameters.TryGetValue("ItcUselessOpProbeCalls", out var uselessProbe)

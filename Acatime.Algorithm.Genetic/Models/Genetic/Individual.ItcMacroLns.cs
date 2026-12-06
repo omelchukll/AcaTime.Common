@@ -1959,15 +1959,33 @@ public partial class Individual
 
         // Expand with hard pair neighbors, soft clique peers, and time/room neighbors.
         int anchorK = eval.GetChosenTime(anchor);
+        var roomOverlaps = new List<int>(4);
         if (anchorK >= 0 && model.HasRoom[anchor] && eval.GetChosenRoom(anchor) >= 0)
         {
-            var rBlockers = new List<int>(4);
-            eval.GetRoomOverlappingClasses(anchor, anchorK, eval.GetChosenRoom(anchor), rBlockers);
-            foreach (int b in rBlockers)
+            eval.GetRoomOverlappingClasses(anchor, anchorK, eval.GetChosenRoom(anchor), roomOverlaps);
+            foreach (int b in roomOverlaps)
             {
                 if (clusterSet.Count >= targetK) break;
                 AddUnit(b);
             }
+        }
+
+        // Фаза 1A: замість статичних 1-хоп сусідів — латентно найближчі класи з того ж
+        // пулу (кімнатні перетини + hard-партнери). Модель ще не прогріта → стара логіка.
+        if (Diagnostics.OnlineRuinJepa.Enabled && Diagnostics.OnlineRuinJepa.Warm)
+        {
+            var pool = new List<int>(clusterSet);
+            pool.AddRange(roomOverlaps);
+            var partners = model.HardNonRoomPairsOfClass[anchor];
+            for (int i = 0; i < partners.Length && pool.Count < 64; i++)
+            {
+                int pIdx = partners[i];
+                pool.Add(model.PairA[pIdx] == anchor ? model.PairB[pIdx] : model.PairA[pIdx]);
+            }
+            Span<int> lat = stackalloc int[16];
+            int cnt = Diagnostics.OnlineRuinJepa.FillLatentCluster(anchor, targetK, pool.ToArray(), lat);
+            for (int i = 0; i < cnt && clusterSet.Count < targetK + 1; i++)
+                AddUnit(lat[i]);
         }
 
         for (int fi = 0; fi < frontier.Count && clusterSet.Count < targetK; fi++)
@@ -2093,6 +2111,19 @@ public partial class Individual
                 {
                     int after = Estimate();
                     recordCandidate(3, after, touched, trialOrig, savedEvalStates);
+                    // Фаза 1A: Mode 3 теж годує онлайн-модель (кластер із латентних сусідів).
+                    if (Diagnostics.OnlineRuinJepa.Enabled && Diagnostics.OnlineRuinJepa.Warm)
+                    {
+                        try
+                        {
+                            Diagnostics.OnlineRuinJepa.NoteMode3Outcome(
+                                eval, model, clusterList, reinsertOk: true, before, after);
+                        }
+                        catch
+                        {
+                            // Модель не має ламати пошук.
+                        }
+                    }
                 }
             }
         }
@@ -3017,20 +3048,44 @@ public partial class Individual
             return null;
 
         int pool = Math.Min(hot.Count, Math.Max(2, 16));
-        int anchor = hot[rng.Next(pool)].ClassIdx;
-        int anchorRoom = eval.GetChosenRoom(anchor);
+        int anchor;
+        int anchorRoom;
         int cap = Math.Max(2, maxClasses);
 
         var ruin = new List<int>(cap);
         var seen = new HashSet<int>();
-        if (anchorRoom >= 0)
-            eval.CollectClassesInRoom(anchorRoom, ruin, seen, cap);
-        if (seen.Add(anchor))
-            ruin.Add(anchor);
-        // Top up with the anchor's hard partners only in the roomless flavour. The
+
+        // Фаза 1A: кластер обирає онлайн JEV-JEPA (P_feas * JEV по 12–16 гарячих якорях)
+        // замість випадкового якоря. Random ruin лишається незмінним, коли прапорець off.
+        var jepaProposal = default(Diagnostics.OnlineRuinJepa.Proposal);
+        bool jepaMode = Diagnostics.OnlineRuinJepa.Enabled && Diagnostics.OnlineRuinJepa.Warm;
+        if (jepaMode)
+        {
+            jepaProposal = Diagnostics.OnlineRuinJepa.SelectCluster(eval, model, hot, cap, rng);
+            if (jepaProposal.Skipped)
+                return null;
+            if (!jepaProposal.Valid || jepaProposal.Cluster == null || jepaProposal.Cluster.Length < 2)
+                return null;
+            Diagnostics.OnlineRuinJepa.NoteExec();
+            anchor = jepaProposal.Anchor;
+            anchorRoom = eval.GetChosenRoom(anchor);
+            foreach (int ci in jepaProposal.Cluster)
+                if (seen.Add(ci))
+                    ruin.Add(ci);
+        }
+        else
+        {
+            anchor = hot[rng.Next(pool)].ClassIdx;
+            anchorRoom = eval.GetChosenRoom(anchor);
+            if (anchorRoom >= 0)
+                eval.CollectClassesInRoom(anchorRoom, ruin, seen, cap);
+            if (seen.Add(anchor))
+                ruin.Add(anchor);
+        }
+        // Top up with the anchor's hard partners only in the roomless random flavour. The
         // room-preserving flavour below keeps the cluster inside the room it came from, and a
         // partner that cannot take that room at all would poison the whole re-placement.
-        if (anchorRoom < 0)
+        if (anchorRoom < 0 && !jepaMode)
         {
             var partners = model.HardNonRoomPairsOfClass[anchor];
             for (int i = 0; i < partners.Length && ruin.Count < cap; i++)
@@ -3126,6 +3181,7 @@ public partial class Individual
                     // every attempt into `hard 0->1 / conf 0->3`.
                     Interlocked.Increment(ref ItcRuinNoPlacement);
                     Interlocked.Increment(ref ItcRuinRolledBack);
+                    NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: false, accepted: false, before, before);
                     return null;
                 }
                 states.Clear();
@@ -3141,6 +3197,7 @@ public partial class Individual
                     {
                         Interlocked.Increment(ref ItcRuinNoPlacement);
                         Interlocked.Increment(ref ItcRuinRolledBack);
+                        NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: false, accepted: false, before, before);
                         return null;
                     }
                 }
@@ -3159,6 +3216,7 @@ public partial class Individual
                 {
                     Interlocked.Increment(ref ItcRuinNoPlacement);
                     Interlocked.Increment(ref ItcRuinRolledBack);
+                    NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: false, accepted: false, before, before);
                     return null;
                 }
                 for (int j = 0; j < arr.Length; j++)
@@ -3168,11 +3226,26 @@ public partial class Individual
                 }
             }
             eval.ApplyClassStatesExact(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(states));
+
+            // Фаза 1A: кластер, який реально переставили, — найсильніший сигнал зв'язності
+            // («ці класи рухаються разом»). Пишеться до гейта прийняття: відкинутий за
+            // ціною, але feasible ruin теж каже, що клас рухається разом з якорем.
+            if (Diagnostics.OnlineRuinJepa.Enabled)
+            {
+                int links = 0;
+                foreach (int ci in ruin)
+                {
+                    if (links++ >= 8) break;
+                    Diagnostics.OnlineRuinJepa.RecordPair(model, anchor, ci);
+                }
+            }
             if (eval.RoomConflicts > confBefore)
                 eval.RunRoomConflictRepairBfs(maxDepth: 5, maxPasses: 64);
             int after = eval.Estimate();
             Interlocked.Increment(ref ItcRuinReinsertOk);
             Interlocked.Add(ref ItcRuinClassesRemoved, ruin.Count);
+
+
 
             bool ok = after >= before - maxLoss &&
                       eval.HardPenaltyTotal <= hardBefore &&
@@ -3188,6 +3261,7 @@ public partial class Individual
                 ItcRuinLastError = $"loss={before - after} maxLoss={maxLoss} hard={hardBefore}->{eval.HardPenaltyTotal}" +
                                    $" conf={confBefore}->{eval.RoomConflicts} size={ruin.Count}";
                 Interlocked.Increment(ref ItcRuinRejected);
+                NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: true, accepted: false, before, after);
                 return null;
             }
 
@@ -3217,6 +3291,7 @@ public partial class Individual
             currentEstimation = after;
             keep = true;
             Interlocked.Increment(ref ItcRuinAccepted);
+            NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: true, accepted: true, before, after);
             if (after < before)
                 Interlocked.Add(ref ItcRuinMagnitude, before - after);
             return this;
@@ -3237,6 +3312,32 @@ public partial class Individual
                 RebuildClassroomIndex();
                 currentEstimation = before;
             }
+        }
+    }
+
+    /// <summary>
+    /// Дзеркалить результат спроби ruin в онлайн-модель (P_feas + JEPA + cooldown).
+    /// No-op, коли JEPA-режим вимкнений або кластер не з JEPA.
+    /// </summary>
+    private static void NotifyRuinOutcome(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        Diagnostics.OnlineRuinJepa.Proposal proposal,
+        bool reinsertOk,
+        bool accepted,
+        int beforeEst,
+        int afterEst)
+    {
+        if (!proposal.Valid)
+            return;
+        try
+        {
+            Diagnostics.OnlineRuinJepa.OnRuinOutcome(
+                eval, model, proposal, reinsertOk, accepted, beforeEst, afterEst);
+        }
+        catch
+        {
+            // Модель ніколи не має ламати пошук.
         }
     }
 
@@ -3799,6 +3900,13 @@ public partial class Individual
             {
                 Interlocked.Increment(ref ItcSwapSlackWins);
                 ItcSwapPassStats.OnSlack();
+            }
+
+            // Фаза 1A: прийнятий обмін A↔B — реальна пара зв'язності для JEPA
+            // (coupling-модель вчиться на тому, кого саме витісняють/обмінюють).
+            if (Diagnostics.OnlineRuinJepa.Enabled && movedClasses.Count >= 2)
+            {
+                Diagnostics.OnlineRuinJepa.RecordPair(model, movedClasses[0], movedClasses[1]);
             }
 
             if (mutateInPlace)

@@ -148,6 +148,114 @@ public class OnlineBasinJevModelTests
     }
 
     [Fact]
+    public void FeasHead_Gradients_Wf_Bf_MatchFiniteDifference()
+    {
+        const int dim = OnlineBasinJevModel.Dim, udim = OnlineBasinJevModel.UDim;
+        var model = new OnlineBasinJevModel();
+        var rng = new Random(5);
+        for (int j = 0; j < model.Wf.Length; j++) model.Wf[j] = (float)(rng.NextDouble() - 0.5) * 0.4f;
+        model.Bf = 0.2f;
+
+        var zB = UnitVec(dim, 41);
+        var zC = UnitVec(dim, 42);
+
+        foreach (double y in new[] { 1.0, 0.0 })
+        {
+            Span<float> gWf = stackalloc float[udim];
+            model.ComputeFeasGradients(zB, zC, y, gWf, out float gBf);
+
+            const float eps = 1e-3f;
+            for (int j = 0; j < udim; j++)
+            {
+                float old = model.Wf[j];
+                model.Wf[j] = old + eps;
+                double lp = model.ComputeFeasLoss(zB, zC, y);
+                model.Wf[j] = old - eps;
+                double lm = model.ComputeFeasLoss(zB, zC, y);
+                model.Wf[j] = old;
+                double numeric = (lp - lm) / (2.0 * eps);
+                Assert.True(Math.Abs(numeric - gWf[j]) < 1e-4,
+                    $"Wf[{j}] y={y}: analytic={gWf[j]} numeric={numeric}");
+            }
+            {
+                float old = model.Bf;
+                model.Bf = old + eps;
+                double lp = model.ComputeFeasLoss(zB, zC, y);
+                model.Bf = old - eps;
+                double lm = model.ComputeFeasLoss(zB, zC, y);
+                model.Bf = old;
+                double numeric = (lp - lm) / (2.0 * eps);
+                Assert.True(Math.Abs(numeric - gBf) < 1e-4,
+                    $"Bf y={y}: analytic={gBf} numeric={numeric}");
+            }
+        }
+    }
+
+    [Fact]
+    public void FeasHead_LearnsWhichClusterCanBeReinserted_AndScoreRuinPrefersIt()
+    {
+        const int dim = OnlineBasinJevModel.Dim;
+        var coupling = MakeCoupling();
+        // Вищий lr: тест про роздільність голови, а не про швидкість навчання в прогоні.
+        var model = new OnlineBasinJevModel(lr: 0.3f);
+
+        const int n = 60;
+        var clusterA = Enumerable.Range(0, 8).ToArray();   // завжди переставляється
+        var zA0 = new float[dim];
+        model.ComputeClusterEmbedding(coupling, clusterA, zA0);
+        // B — класи, протилежні A у латентному просторі, інакше cos(zcA, zcB) ≈ 0.99 і
+        // жодна голова не розділить їх (перевірено: випадкові кластери дають 0.986).
+        var ordered = Enumerable.Range(0, n)
+            .Where(c => !clusterA.Contains(c))
+            .OrderBy(c =>
+            {
+                var e = coupling.Embedding(c);
+                double dot = 0;
+                for (int d = 0; d < dim; d++) dot += (double)zA0[d] * e[d];
+                return dot;
+            })
+            .ToArray();
+        var clusterB = ordered.Take(8).ToArray();          // завжди валиться на перевставці
+        var zAfterA = UnitVec(dim, 51);
+        var zNone = new float[dim];
+        var zS = UnitVec(dim, 52);
+
+        Span<float> zcA = stackalloc float[dim];
+        Span<float> zcB = stackalloc float[dim];
+        model.ComputeClusterEmbedding(coupling, clusterA, zcA);
+        model.ComputeClusterEmbedding(coupling, clusterB, zcB);
+
+        float pFeasA0 = model.PredictFeasFor(zS, zcA);
+        float pFeasB0 = model.PredictFeasFor(zS, zcB);
+        Assert.Equal(0.5f, pFeasA0, 3); // старт: нулі → 0.5
+        Assert.Equal(0.5f, pFeasB0, 3);
+
+        var trace = new System.Text.StringBuilder();
+        for (int step = 0; step < 60; step++)
+        {
+            model.UpdateRuinOutcome(zS, zcA, zAfterA, reinsertOk: true, deltaEstNorm: 0.8);
+            model.UpdateRuinOutcome(zS, zcB, zNone, reinsertOk: false, deltaEstNorm: 0.0);
+            if (step % 10 == 9)
+                trace.Append($"[{step + 1}] A={model.PredictFeasFor(zS, zcA):F3} B={model.PredictFeasFor(zS, zcB):F3} ");
+        }
+
+        float pFeasA = model.PredictFeasFor(zS, zcA);
+        float pFeasB = model.PredictFeasFor(zS, zcB);
+        Assert.True(pFeasA > 0.75f, $"P_feas(A)={pFeasA:F3} має бути > 0.75 | {trace}");
+        Assert.True(pFeasB < 0.25f, $"P_feas(B)={pFeasB:F3} має бути < 0.25");
+
+        double scoreA = model.ScoreRuinCluster(zS, zcA, beta: 0.5, cooldownPenalty: 0.0, out float sA);
+        double scoreB = model.ScoreRuinCluster(zS, zcB, beta: 0.5, cooldownPenalty: 0.0, out float sB);
+        Assert.Equal(pFeasA, sA, 3);
+        Assert.Equal(pFeasB, sB, 3);
+        Assert.True(scoreA > scoreB, $"ScoreRuinCluster(A)={scoreA:F4} має бути > (B)={scoreB:F4}");
+
+        // Cooldown справді віднімається (а не множиться): провалений якір не виграє.
+        double cooledA = model.ScoreRuinCluster(zS, zcA, beta: 0.5, cooldownPenalty: 5.0, out _);
+        Assert.True(cooledA < scoreA, $"cooldown не діє: {cooledA:F4} vs {scoreA:F4}");
+    }
+
+    [Fact]
     public void Speed_100ScorePlusUpdate_Under5ms_Release()
     {
         const int dim = OnlineBasinJevModel.Dim;

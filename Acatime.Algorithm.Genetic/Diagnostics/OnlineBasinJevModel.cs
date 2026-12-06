@@ -20,16 +20,27 @@ internal sealed class OnlineBasinJevModel
     private readonly float[] _wp = new float[Dim * UDim]; // старт 0
     private readonly float[] _we = new float[UDim];        // старт 0
     private float _be;                                     // старт 0
+    // Голова допустимості перевставки: P_feas = sigmoid(w_f·[Z_hat; z_cluster] + b_f).
+    // Окрема від value-голови, бо «чи вдасться взагалі переставити» і «наскільки стане
+    // краще» — різні питання: перший на lums відповідає «ні» у 58% спроб.
+    private readonly float[] _wf = new float[UDim];        // старт 0 → P_feas = 0.5
+    private float _bf;
     private readonly float[] _archive = new float[ArchiveCap * Dim];
     private int _archCount;
     private int _archNext; // кільцевий індекс
     private readonly float _lr;
     private readonly float _weightDecay;
+    // Голова допустимості бачить ОДИН лейбл на спробу ruin (десятки за прогін), а не тисячі
+    // пар, як coupling-модель. Зі швидкістю JEPA-голови вона не встигає нічого вивчити за
+    // 60-секундний прогін, тому крок окремий і великий: одне спостереження зсуває логіт
+    // до ~1.4, BCE-градієнт сам гасить крок у міру впевненості.
+    private readonly float _lrFeas;
 
-    public OnlineBasinJevModel(float lr = 0.05f, float weightDecay = 1e-3f)
+    public OnlineBasinJevModel(float lr = 0.05f, float weightDecay = 1e-3f, float lrFeas = 2.0f)
     {
         _lr = lr;
         _weightDecay = weightDecay;
+        _lrFeas = lrFeas;
     }
 
     public int ArchiveCount => _archCount;
@@ -38,6 +49,8 @@ internal sealed class OnlineBasinJevModel
     internal Span<float> Wp => _wp.AsSpan();
     internal Span<float> We => _we.AsSpan();
     internal ref float Be => ref _be;
+    internal Span<float> Wf => _wf.AsSpan();
+    internal ref float Bf => ref _bf;
 
     private static void L2Normalize(Span<float> v)
     {
@@ -285,6 +298,124 @@ internal sealed class OnlineBasinJevModel
         }
         float gb = Math.Clamp(gBe, -clip, clip);
         _be -= _lr * gb;
+    }
+
+    private static double Sigmoid(double s)
+    {
+        if (s >= 0)
+            return 1.0 / (1.0 + Math.Exp(-s));
+        double e = Math.Exp(s);
+        return e / (1.0 + e);
+    }
+
+    /// <summary>P(перевставка вдасться) за вже порахованим Z_hat і ембеддингом кластера.</summary>
+    public float PredictFeas(ReadOnlySpan<float> zHat, ReadOnlySpan<float> zCluster)
+    {
+        double s = _bf;
+        for (int j = 0; j < UDim; j++)
+        {
+            float u2 = j < Dim ? zHat[j] : zCluster[j - Dim];
+            s += (double)_wf[j] * u2;
+        }
+        return (float)Sigmoid(s);
+    }
+
+    /// <summary>P_feas для пари (стан, кластер): рахує Z_hat тим самим предиктором.</summary>
+    public float PredictFeasFor(ReadOnlySpan<float> zS, ReadOnlySpan<float> zCluster)
+    {
+        Span<float> zHat = stackalloc float[Dim];
+        Span<float> u = stackalloc float[UDim];
+        Predict(zS, zCluster, zHat, u, out _, out _);
+        return PredictFeas(zHat, zCluster);
+    }
+
+    /// <summary>
+    /// BCE допустимості (Z_hat трактується як константа — це голова поверх замороженого
+    /// предиктора), плюс epsilon під логарифмом.
+    /// </summary>
+    internal double ComputeFeasLoss(ReadOnlySpan<float> zBefore, ReadOnlySpan<float> zCluster, double y)
+    {
+        Span<float> zHat = stackalloc float[Dim];
+        Span<float> u = stackalloc float[UDim];
+        Predict(zBefore, zCluster, zHat, u, out _, out _);
+        double p = Math.Clamp(PredictFeas(zHat, zCluster), 1e-6, 1.0 - 1e-6);
+        return -(y * Math.Log(p) + (1.0 - y) * Math.Log(1.0 - p));
+    }
+
+    /// <summary>Градієнти BCE по w_f, b_f (для FD-тесту і для SGD-кроку).</summary>
+    internal void ComputeFeasGradients(
+        ReadOnlySpan<float> zBefore,
+        ReadOnlySpan<float> zCluster,
+        double y,
+        Span<float> gWf,
+        out float gBf)
+    {
+        Span<float> zHat = stackalloc float[Dim];
+        Span<float> u = stackalloc float[UDim];
+        Predict(zBefore, zCluster, zHat, u, out _, out _);
+        double p = PredictFeas(zHat, zCluster);
+        double d = p - y;
+        for (int j = 0; j < UDim; j++)
+        {
+            float u2 = j < Dim ? zHat[j] : zCluster[j - Dim];
+            gWf[j] = (float)(d * u2);
+        }
+        gBf = (float)d;
+    }
+
+    /// <summary>
+    /// Повне онлайн-оновлення після спроби ruin: голова допустимості вчиться завжди,
+    /// JEPA-предиктор і value-голова — лише коли є що вчити (перевставка вдалась або
+    /// існує Z_after).
+    /// </summary>
+    public void UpdateRuinOutcome(
+        ReadOnlySpan<float> zBefore,
+        ReadOnlySpan<float> zCluster,
+        ReadOnlySpan<float> zAfter,
+        bool reinsertOk,
+        double deltaEstNorm)
+    {
+        // Порядок важливий: спершу JEPA-крок, потім BCE на вже оновленому предикторі.
+        // Інакше голова допустимості вчиться на застарілому Z_hat, який тут-таки зсувається
+        // (виміряно: P_feas(A) падала до 0.27 на 10-му оновленні й повзла назад).
+        if (reinsertOk || Norm(zAfter) > 0)
+        {
+            Update(zBefore, zCluster, zAfter, deltaEstNorm);
+            if (Norm(zAfter) > 0)
+                AddToArchive(zAfter);
+        }
+
+        Span<float> gWf = stackalloc float[UDim];
+        ComputeFeasGradients(zBefore, zCluster, reinsertOk ? 1.0 : 0.0, gWf, out float gBf);
+        const float clip = 1.0f;
+        for (int j = 0; j < _wf.Length; j++)
+        {
+            float g = Math.Clamp(gWf[j], -clip, clip) + _weightDecay * _wf[j];
+            _wf[j] -= _lrFeas * g;
+        }
+        _bf -= _lrFeas * Math.Clamp(gBf, -clip, clip);
+    }
+
+    /// <summary>
+    /// Оцінка кластера для ruin: P_feas * max(0.05, JEV) − cooldown. Множення на
+    /// допустимість, а не додавання: на насиченій сітці lums кластер із гарним JEV, який
+    /// неможливо переставити, коштує 15 мс і нічого не дає.
+    /// </summary>
+    public double ScoreRuinCluster(
+        ReadOnlySpan<float> zS,
+        ReadOnlySpan<float> zCluster,
+        double beta,
+        double cooldownPenalty,
+        out float outPFeas)
+    {
+        Span<float> zHat = stackalloc float[Dim];
+        Span<float> u = stackalloc float[UDim];
+        Predict(zS, zCluster, zHat, u, out double dE, out _);
+        float pFeas = PredictFeas(zHat, zCluster);
+        float nov = ComputeNovelty(zHat);
+        outPFeas = pFeas;
+        double jev = dE + beta * nov;
+        return pFeas * Math.Max(0.05, jev) - cooldownPenalty;
     }
 
     /// <summary>deltaEstNorm = clamp((afterEst − beforeEst)/scale, −2, +2).</summary>

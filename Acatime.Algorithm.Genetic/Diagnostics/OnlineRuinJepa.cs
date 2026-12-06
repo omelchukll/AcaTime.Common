@@ -1,0 +1,458 @@
+using AcaTime.Algorithm.Genetic.Models;
+using AcaTime.Algorithm.Genetic.Services.CheapEval;
+
+namespace AcaTime.Algorithm.Genetic.Diagnostics;
+
+/// <summary>
+/// Фаза 1A: онлайн JEV-JEPA для Cluster Ruin-and-Recreate.
+/// <para>
+/// Дві речі, яких не було в random ruin: (1) кластер обирається не випадковим якорем, а
+/// оцінкою <c>P_feas * JEV</c> по 12–16 гарячих якорях — на lums 58 % спроб помирають саме
+/// на перевставці, тож множник допустимості важливіший за саму оцінку покращення;
+/// (2) латентний простір <see cref="OnlineJepaCouplingModel"/> годується реальними парами
+/// витіснень (moved→evicted) і парами обміну OP:15 (A↔B), а не статичними ознаками.
+/// </para>
+/// Весь стан під lock (пари приходять із різних лінійок), гарячий шлях — без алокацій,
+/// крім одного int[cap] на пропозицію. Дефолт <c>ItcJepaRuinEnabled=false</c> → нульовий вплив.
+/// </summary>
+internal static class OnlineRuinJepa
+{
+    private const int Dim = OnlineBasinJevModel.Dim;
+    private const int RingCap = 64;
+    // 256 пар — це ~35 с на lums (виміряно 146 пар за 20 с), тобто половина 60-секундного
+    // прогону. 128 (два InfoNCE-батчі по 64) уже дають осмислені ембеддинги, тому гріємось
+    // раніше і встигаємо реально попрацювати в межах бюджету.
+    private const int WarmupPairs = 128;
+    private const int MaxCandidates = 16;
+    private const int MinCandidates = 12;
+    private const int HotStateClasses = 16;
+    private const double EpsilonExplore = 0.10;
+    private const float CooldownStep = 0.25f;
+    private const float CooldownDecay = 0.85f;
+    private const int AutoSkipMinUpdates = 20;
+
+    private static readonly object _lock = new();
+    private static AlgorithmParams? _params;
+    private static ItcProblemModel? _model;
+    private static OnlineJepaCouplingModel? _coupling;
+    private static OnlineBasinJevModel? _basin;
+
+    private static readonly (int Moved, int Evicted)[] _ring = new (int, int)[RingCap];
+    private static int _ringCount;
+    private static int _ringHead;
+
+    // Cooldown на якір кластера: якір, чия перевставка щойно провалилась, не має
+    // вигравати наступні 3–5 викликів лише через високий JEV.
+    private static float[] _cooldown = Array.Empty<float>();
+
+    private static readonly float[] _zS = new float[Dim];
+    private static readonly float[] _zCluster = new float[Dim];
+    private static readonly float[] _zAfter = new float[Dim];
+
+    // телеметрія
+    private static long _pairs, _batches, _scored, _skipped, _exec, _reinsertOk, _accept, _strict, _updates, _mode3;
+    private static double _pFeasSum;
+    private static long _swTicks;
+    // Реальна вартість моделі (а не «час від Reset»): тіки, проведені всередині lock-ів
+    // SelectCluster / OnRuinOutcome / NoteMode3Outcome / RecordPair.
+    private static long _modelTicks;
+
+    /// <summary>Пропозиція кластера: сам кластер, Z_before на момент оцінки, оцінка й якір.</summary>
+    internal struct Proposal
+    {
+        public int[] Cluster;
+        public float[] ZBefore;
+        public float PFeas;
+        public double Score;
+        public int Anchor;
+        public bool Valid;
+        public bool Skipped;
+    }
+
+    internal static bool Enabled => _params != null && _params.ItcJepaRuinEnabled;
+
+    /// <summary>Після прогріву coupling-моделі реальними парами витіснень.</summary>
+    internal static bool Warm => Enabled && _pairs >= WarmupPairs;
+
+    internal static long Updates
+    {
+        get { lock (_lock) return _updates; }
+    }
+
+    internal static void Reset(AlgorithmParams p)
+    {
+        lock (_lock)
+        {
+            _params = p;
+            _model = null;
+            _coupling = null;
+            _basin = null;
+            _ringCount = 0;
+            _ringHead = 0;
+            _cooldown = Array.Empty<float>();
+            _pairs = _batches = _scored = _skipped = _exec = _reinsertOk = _accept = _strict = _updates = _mode3 = 0;
+            _pFeasSum = 0;
+            _modelTicks = 0;
+            _swTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+    }
+
+    private static void EnsureInit(ItcProblemModel model)
+    {
+        if (_coupling != null || _params == null || !_params.ItcJepaRuinEnabled) return;
+        _model = model;
+        int n = model.ClassCount;
+        const int feat = 6;
+        var f = new float[n * feat];
+        for (int ci = 0; ci < n; ci++)
+        {
+            int domCount = model.CandOff[ci + 1] - model.CandOff[ci];
+            int hard = model.HardNonRoomPairsOfClass[ci].Length;
+            if (model.HardSyncGroup[ci] >= 0)
+                hard += model.HardSyncMembers[model.HardSyncGroup[ci]].Length;
+            if (model.HardSameRoomGroup[ci] >= 0)
+                hard += model.HardSameRoomMembers[model.HardSameRoomGroup[ci]].Length;
+            int soft = model.RoomAdjOff[ci + 1] - model.RoomAdjOff[ci] + model.MdlOfClass[ci].Length;
+            int hasSA = model.HardSyncGroup[ci] >= 0 ? 1 : 0;
+            int rooms = model.ClassAllowedRooms[ci]?.Length ?? 0;
+            int meetings = model.ExpectedMeetings[ci];
+            f[ci * feat + 0] = (float)Math.Log(1.0 + domCount);
+            f[ci * feat + 1] = hard;
+            f[ci * feat + 2] = soft;
+            f[ci * feat + 3] = hasSA;
+            f[ci * feat + 4] = (float)Math.Log(1.0 + rooms);
+            f[ci * feat + 5] = meetings;
+        }
+        for (int k = 0; k < feat; k++)
+        {
+            float mx = 1e-6f;
+            for (int ci = 0; ci < n; ci++)
+                mx = Math.Max(mx, f[ci * feat + k]);
+            for (int ci = 0; ci < n; ci++)
+                f[ci * feat + k] /= mx;
+        }
+        _coupling = new OnlineJepaCouplingModel(n, f, feat, dim: Dim, seed: 20260901);
+        _basin = new OnlineBasinJevModel();
+        _cooldown = new float[n];
+    }
+
+    /// <summary>
+    /// Реальна пара витіснення (OP:11/12/14) або обміну (OP:15, A↔B). Кожні 64 пари —
+    /// один InfoNCE-батч. Накладні: два lookup + запис у кільце.
+    /// </summary>
+    internal static void RecordPair(ItcProblemModel? model, int movedCi, int evictedCi)
+    {
+        if (!Enabled || model == null || movedCi == evictedCi || movedCi < 0 || evictedCi < 0)
+            return;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            EnsureInit(model);
+            if (_coupling == null) return;
+            _ring[_ringHead] = (movedCi, evictedCi);
+            _ringHead = (_ringHead + 1) % RingCap;
+            if (_ringCount < RingCap) _ringCount++;
+            _pairs++;
+            if (_ringCount == RingCap)
+            {
+                Span<(int, int, float)> batch = stackalloc (int, int, float)[RingCap];
+                for (int i = 0; i < RingCap; i++)
+                {
+                    var (m, e) = _ring[i];
+                    batch[i] = (m, e, 1f);
+                }
+                _coupling.RecordCouplingBatch(batch);
+                _batches++;
+                _ringCount = 0;
+                _ringHead = 0;
+            }
+            _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        }
+    }
+
+    /// <summary>Латентні k найближчих до якоря класів (для OP:14 Mode 3). 0 = вимкнено.</summary>
+    internal static int FillLatentCluster(int anchorCi, int k, ReadOnlySpan<int> pool, Span<int> output)
+    {
+        if (!Enabled || !Warm) return 0;
+        lock (_lock)
+        {
+            if (_coupling == null) return 0;
+            return _coupling.GetLatentKnnCluster(anchorCi, k, pool, output);
+        }
+    }
+
+    /// <summary>
+    /// Вибрати кластер для ruin: 12–16 гарячих якорів, для кожного — кластер із його кімнати
+    /// (відсортований за латентною зв'язністю) або латентний kNN, потім оцінка
+    /// <c>P_feas * JEV − cooldown</c>. Повертає пропозицію; Skipped=true означає авто-скіп.
+    /// </summary>
+    internal static Proposal SelectCluster(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        IReadOnlyList<(int ClassIdx, long Regret)> hot,
+        int cap,
+        Random rng)
+    {
+        var result = new Proposal();
+        if (!Enabled) return result;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            EnsureInit(model);
+            if (_coupling == null || _basin == null) return result;
+            if (hot.Count == 0) return result;
+
+            for (int i = 0; i < _cooldown.Length; i++)
+                _cooldown[i] *= CooldownDecay;
+
+            int stateCount = Math.Min(hot.Count, HotStateClasses);
+            var hotForState = new List<(int ClassIdx, long Regret)>(stateCount);
+            for (int i = 0; i < stateCount; i++) hotForState.Add(hot[i]);
+            _basin.ComputeConflictState(_coupling, hotForState, _zS);
+
+            int nCand = Math.Min(Math.Max(MinCandidates, 0), Math.Max(1, Math.Min(MaxCandidates, hot.Count)));
+            int start = rng.Next(Math.Max(1, hot.Count));
+            double beta = _params!.ItcJepaRuinBeta;
+
+            int[]? bestCluster = null;
+            int bestAnchor = -1;
+            double bestScore = double.NegativeInfinity;
+            float bestPFeas = 0f;
+            float maxPFeas = 0f;
+            var pool = BuildPool(model, hot);
+            var buf = new int[Math.Max(4, cap * 4)];
+            var roomSet = new List<int>(Math.Max(4, cap * 4));
+            var seen = new HashSet<int>();
+
+            for (int c = 0; c < nCand; c++)
+            {
+                int anchor = hot[(start + c * Math.Max(1, hot.Count / nCand)) % hot.Count].ClassIdx;
+                int anchorRoom = eval.GetChosenRoom(anchor);
+                roomSet.Clear();
+                seen.Clear();
+                if (anchorRoom >= 0)
+                {
+                    var room = new List<int>(cap * 2);
+                    var roomSeen = new HashSet<int>();
+                    eval.CollectClassesInRoom(anchorRoom, room, roomSeen, cap * 4);
+                    SortByLatentAffinity(anchor, room);
+                    for (int i = 0; i < room.Count && roomSet.Count < cap; i++)
+                        if (seen.Add(room[i])) roomSet.Add(room[i]);
+                }
+                else
+                {
+                    int cnt = _coupling.GetLatentKnnCluster(anchor, cap, pool, buf);
+                    for (int i = 0; i < cnt && roomSet.Count < cap; i++)
+                        if (seen.Add(buf[i])) roomSet.Add(buf[i]);
+                }
+                if (seen.Add(anchor) && roomSet.Count < cap) roomSet.Add(anchor);
+                // Неподільні hard SameRoom групи — обов'язково цілком.
+                for (int i = 0; i < roomSet.Count; i++)
+                {
+                    int g = model.HardSameRoomGroup[roomSet[i]];
+                    if (g < 0) continue;
+                    var members = model.HardSameRoomMembers[g];
+                    for (int mi = 0; mi < members.Length; mi++)
+                        if (seen.Add(members[mi])) roomSet.Add(members[mi]);
+                }
+                if (roomSet.Count < 2 || roomSet.Count > cap * 4) continue;
+                if (_params!.ItcRuinRecreateMin > 0 && roomSet.Count < Math.Min(_params.ItcRuinRecreateMin, 2))
+                    continue;
+                if (anchorRoom >= 0 && !AllowsRoom(model, roomSet, anchorRoom)) continue;
+
+                Span<int> clusterSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(roomSet);
+                _basin.ComputeClusterEmbedding(_coupling, clusterSpan, _zCluster);
+                double score = _basin.ScoreRuinCluster(_zS, _zCluster, beta, _cooldown[anchor], out float pFeas);
+                if (pFeas > maxPFeas) maxPFeas = pFeas;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestPFeas = pFeas;
+                    bestAnchor = anchor;
+                    bestCluster = roomSet.ToArray();
+                }
+            }
+
+            if (bestCluster == null || bestAnchor < 0)
+                return result;
+
+            _scored++;
+            if (_updates >= AutoSkipMinUpdates &&
+                maxPFeas < _params!.ItcJepaRuinSkipThreshold &&
+                rng.NextDouble() >= EpsilonExplore)
+            {
+                _skipped++;
+                _cooldown[bestAnchor] += CooldownStep;
+                result.Skipped = true;
+                result.Anchor = bestAnchor;
+                return result;
+            }
+
+            result.Cluster = bestCluster;
+            result.Anchor = bestAnchor;
+            result.PFeas = bestPFeas;
+            result.Score = bestScore;
+            result.ZBefore = new float[Dim];
+            Array.Copy(_zS, result.ZBefore, Dim);
+            result.Valid = true;
+            _pFeasSum += bestPFeas;
+            _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// Фініш спроби ruin: голова допустимості вчиться на (кластер, чи вдалась перевставка),
+    /// JEPA-предиктор і value-голова — на (Z_before, deltaEst, Z_after). Провал піднімає
+    /// cooldown якоря, щоб той не вигравав наступні виклики лише через високий JEV.
+    /// </summary>
+    internal static void OnRuinOutcome(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        in Proposal proposal,
+        bool reinsertOk,
+        bool accepted,
+        int beforeEst,
+        int afterEst)
+    {
+        if (!Enabled || !proposal.Valid) return;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            if (_coupling == null || _basin == null || proposal.ZBefore == null || proposal.Cluster == null)
+                return;
+            var hot = new List<(int ClassIdx, long Regret)>(HotStateClasses);
+            var cliques = new List<(int CliqueIdx, long WCost)>(4);
+            eval.CollectLiveHotspots(hot, cliques);
+            if (hot.Count > HotStateClasses)
+                hot.RemoveRange(HotStateClasses, hot.Count - HotStateClasses);
+            _basin.ComputeConflictState(_coupling, hot, _zAfter);
+            _basin.ComputeClusterEmbedding(_coupling, proposal.Cluster, _zCluster);
+            double delta = OnlineBasinJevModel.NormalizeDeltaEst(afterEst, beforeEst);
+            _basin.UpdateRuinOutcome(proposal.ZBefore, _zCluster, _zAfter, reinsertOk, delta);
+            _updates++;
+            if (reinsertOk) _reinsertOk++;
+            if (accepted) _accept++;
+            if (afterEst > beforeEst) _strict++;
+            if (!reinsertOk)
+                _cooldown[proposal.Anchor] += CooldownStep;
+            _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        }
+    }
+
+    /// <summary>Оновлення з OP:14 Mode 3: кластер із латентних сусідів.</summary>
+    internal static void NoteMode3Outcome(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        IReadOnlyList<int> cluster,
+        bool reinsertOk,
+        int beforeEst,
+        int afterEst)
+    {
+        if (!Enabled || cluster.Count < 2) return;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            if (_coupling == null || _basin == null) return;
+            var hot = new List<(int ClassIdx, long Regret)>(HotStateClasses);
+            var cliques = new List<(int CliqueIdx, long WCost)>(4);
+            eval.CollectLiveHotspots(hot, cliques);
+            int n = Math.Min(hot.Count, HotStateClasses);
+            var hotForState = new List<(int ClassIdx, long Regret)>(n);
+            for (int i = 0; i < n; i++) hotForState.Add(hot[i]);
+            _basin.ComputeConflictState(_coupling, hotForState, _zS);
+            var arr = new int[cluster.Count];
+            for (int i = 0; i < arr.Length; i++) arr[i] = cluster[i];
+            _basin.ComputeClusterEmbedding(_coupling, arr, _zCluster);
+            double delta = OnlineBasinJevModel.NormalizeDeltaEst(afterEst, beforeEst);
+            _basin.UpdateRuinOutcome(_zS, _zCluster, _zS, reinsertOk, delta);
+            _mode3++;
+            _updates++;
+            if (reinsertOk) _reinsertOk++;
+            _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        }
+    }
+
+    private static int[] BuildPool(ItcProblemModel model, IReadOnlyList<(int ClassIdx, long Regret)> hot)
+    {
+        var set = new HashSet<int>();
+        for (int i = 0; i < hot.Count; i++)
+        {
+            int ci = hot[i].ClassIdx;
+            set.Add(ci);
+            var partners = model.HardNonRoomPairsOfClass[ci];
+            for (int p = 0; p < partners.Length; p++)
+            {
+                int pIdx = partners[p];
+                set.Add(model.PairA[pIdx] == ci ? model.PairB[pIdx] : model.PairA[pIdx]);
+            }
+        }
+        var arr = new int[set.Count];
+        set.CopyTo(arr);
+        return arr;
+    }
+
+    /// <summary>Сортує класи кімнати за спаданням dot(E[anchor], E[c]) — «хто з ким реально рухається».</summary>
+    private static void SortByLatentAffinity(int anchor, List<int> classes)
+    {
+        if (_coupling == null || classes.Count < 2) return;
+        Span<float> ea = _coupling.Embedding(anchor);
+        var keys = new float[classes.Count];
+        for (int i = 0; i < classes.Count; i++)
+        {
+            Span<float> ec = _coupling.Embedding(classes[i]);
+            double s = 0.0;
+            for (int d = 0; d < Dim; d++) s += (double)ea[d] * ec[d];
+            keys[i] = (float)s;
+        }
+        // Вставкове сортування: списки по 8–48 елементів, без делегатів і алокацій.
+        for (int i = 1; i < classes.Count; i++)
+        {
+            int ci = classes[i];
+            float ki = keys[i];
+            int j = i - 1;
+            while (j >= 0 && keys[j] < ki)
+            {
+                classes[j + 1] = classes[j];
+                keys[j + 1] = keys[j];
+                j--;
+            }
+            classes[j + 1] = ci;
+            keys[j + 1] = ki;
+        }
+    }
+
+    private static bool AllowsRoom(ItcProblemModel model, List<int> cluster, int room)
+    {
+        for (int i = 0; i < cluster.Count; i++)
+        {
+            int ci = cluster[i];
+            if (!model.HasRoom[ci]) return false;
+            int start = model.CandOff[ci];
+            int end = model.CandOff[ci + 1];
+            bool ok = false;
+            for (int k = start; k < end; k++)
+            {
+                if (model.CandAllRoomsBlocked[k]) continue;
+                if (Array.IndexOf(model.CandAllowedRooms[k], room) >= 0) { ok = true; break; }
+            }
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    internal static void NoteExec() => Interlocked.Increment(ref _exec);
+
+    internal static string Telemetry()
+    {
+        lock (_lock)
+        {
+            double ms = _modelTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            double avgP = _scored > 0 ? _pFeasSum / _scored : 0;
+            return $"pairs={_pairs} batches={_batches} scored={_scored} skipped={_skipped}" +
+                   $" exec={_exec} mode3={_mode3} updates={_updates}" +
+                   $" reinsertOk={_reinsertOk} accept={_accept} strict={_strict}" +
+                   $" avgPFeas={avgP:F3} ms={ms:F0}";
+        }
+    }
+}
