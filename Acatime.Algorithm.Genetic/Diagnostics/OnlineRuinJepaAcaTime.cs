@@ -56,6 +56,9 @@ internal static class OnlineRuinJepaAcaTime
     private static readonly float[] _zAfter = new float[Dim];
 
     private static long _pairs, _batches, _scored, _skipped, _exec, _reinsertOk, _accept, _strict, _updates;
+    // Діагностика 2C: чому пари не доходять до coupling-моделі.
+    private static long _dropNotEnabled, _dropSameGs, _dropNotInit, _dropUnknown;
+    private static long _initCalls, _initOk;
     // Фаза 2A: скільки разів переміг структурний кластер (сімейства BuildRuinCluster) і скільки —
     // латентний kNN. Саме це показує, чи модель сама знаходить баланс між ними на різних знімках.
     private static long _pickedStruct, _pickedJepa;
@@ -124,6 +127,8 @@ internal static class OnlineRuinJepaAcaTime
             _ringCount = 0;
             _ringHead = 0;
             _pairs = _batches = _scored = _skipped = _exec = _reinsertOk = _accept = _strict = _updates = 0;
+            _dropNotEnabled = _dropSameGs = _dropNotInit = _dropUnknown = 0;
+            _initCalls = _initOk = 0;
             _pickedStruct = _pickedJepa = 0;
             _deltaScale = 0;
             _lastIteration = 0;
@@ -143,6 +148,7 @@ internal static class OnlineRuinJepaAcaTime
     {
         lock (_lock)
         {
+            _initCalls++;
             if (_coupling != null || _params == null ||
                 (!_params.AcaTimeJepaRuinEnabled && !_params.JevJepaMetaEnabled))
                 return;
@@ -169,6 +175,7 @@ internal static class OnlineRuinJepaAcaTime
             _coupling = new OnlineJepaCouplingModel(n, copy, feat, dim: Dim, seed: 20260901);
             _basin = new OnlineBasinJevModel();
             _cooldown = new float[n];
+            _initOk++;
         }
     }
 
@@ -191,15 +198,14 @@ internal static class OnlineRuinJepaAcaTime
     /// </summary>
     internal static void RecordPair(long movedGsId, long evictedGsId)
     {
-        if (!Enabled || movedGsId == evictedGsId)
-            return;
+        if (!Enabled) { _dropNotEnabled++; return; }
+        if (movedGsId == evictedGsId) { _dropSameGs++; return; }
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         lock (_lock)
         {
-            if (_coupling == null)
-                return;
+            if (_coupling == null) { _dropNotInit++; return; }
             if (!_idxOf.TryGetValue(movedGsId, out int m) || !_idxOf.TryGetValue(evictedGsId, out int e) || m == e)
-                return;
+            { _dropUnknown++; return; }
             _ring[_ringHead] = (m, e);
             _ringHead = (_ringHead + 1) % RingCap;
             if (_ringCount < RingCap) _ringCount++;
@@ -440,7 +446,9 @@ internal static class OnlineRuinJepaAcaTime
                    $" exec={_exec} updates={_updates} pickedStruct={_pickedStruct} pickedJepa={_pickedJepa}" +
                    $" deltaScale={_deltaScale:F0}" +
                    $" reinsertOk={_reinsertOk} accept={_accept} strict={_strict}" +
-                   $" avgPFeas={avgP:F3} ms={ms:F0}" + throttle;
+                   $" avgPFeas={avgP:F3} ms={ms:F0}" +
+                   $" drop=[{_dropNotEnabled},{_dropSameGs},{_dropNotInit},{_dropUnknown}]" +
+                   $" init=[{_initCalls},{_initOk}]" + throttle;
         }
     }
 }

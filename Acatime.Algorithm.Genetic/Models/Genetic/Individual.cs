@@ -3195,7 +3195,7 @@ public partial class Individual
             {
                 foreach (var bt in blockers)
                     Diagnostics.OnlineRuinJepa.RecordPair(
-                        _itcEvaluator?.Model, first.ItcClassIdx, bt.ItcClassIdx);
+                        _itcEvaluator?.Model, first.ItcClassIdx, bt.ItcClassIdx, site: 1);
             }
             // Фаза 1B: ті самі реальні пари для AcaTime OP:13 — без ItcMetaFile, по GroupSubject.Id.
             if (Diagnostics.OnlineRuinJepaAcaTime.Enabled)

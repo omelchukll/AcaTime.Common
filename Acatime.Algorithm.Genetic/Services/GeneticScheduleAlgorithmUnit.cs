@@ -297,6 +297,15 @@ public class GeneticScheduleAlgorithmUnit
         private readonly float[] _metaContextAtOpen = new float[Diagnostics.OnlineJevJepaMetaController.MetaDim];
         private int _metaArm = -1;
         private bool _metaArmOpen;
+        // 2C: рівночасові макро-блоки. Одна ручка = блок ~15–25 мс з однаковим набором
+        // можливостей; контролер отримує reward за весь блок, а не за мікро-оп.
+        private long _metaBlockDeadlineTs;
+        private long _metaBlockStartTs;
+        private int _metaBlockScoreBefore;
+        private int _metaBlockFills;
+        private bool _metaBlockOpen;
+        private int _metaBlockArm = -1;
+        private readonly int[] _metaArmNoWin = new int[8];
         private int _metaScoreBefore;
         // Спринт 2B, відкладений кредит: басейно-відкриваюча ручка (OP:15 slack / JEPA-ruin /
         // AcaTime OP:13) відкриває вікно W=20 ітерацій. Якщо в ньому оновився global best —
@@ -715,6 +724,95 @@ public class GeneticScheduleAlgorithmUnit
         private bool MetaSolverActive =>
             Parameters.JevJepaMetaEnabled || Parameters.UcbMetaBanditEnabled || Parameters.JevJepaMetaFixedRotation;
 
+        // ---- 2C: рівночасові макро-блоки ------------------------------------------
+
+        /// <summary>Бюджет блоку в мс: ITC 15 мс (Room Polish 12 мс), AcaTime 22 мс.</summary>
+        private static int MetaBlockBudgetMsFor(bool itc, int arm)
+        {
+            if (itc)
+                return arm == 4 ? 12 : 15;
+            return 22;
+        }
+
+        private int CurrentMetaEstimate(Individual individual)
+        {
+            int est = individual.currentEstimation;
+            return est == int.MinValue ? individual.Estimate() : est;
+        }
+
+        private void OpenMetaBlock(int arm, ReadOnlySpan<float> ctx, Individual individual, long nowTs)
+        {
+            _metaArm = arm;
+            _metaBlockArm = arm;
+            _metaBlockOpen = true;
+            _metaBlockFills = 0;
+            _metaBlockStartTs = nowTs;
+            _metaBlockScoreBefore = CurrentMetaEstimate(individual);
+            ctx.CopyTo(_metaContextAtOpen);
+            int budgetMs = MetaBlockBudgetMsFor(_itcMeta, arm);
+            // Ручка, що давно не дає нового best, стає дешевим зондом (~2 % бюджету), щоб
+            // OP:15 slack не з'їдав tg-пошук; корисна подія одразу повертає повний бюджет.
+            if (arm == 2 || (!_itcMeta && arm == 4))
+            {
+                int minBudget = _itcMeta ? 2 : 4;
+                if (_metaArmNoWin[arm] >= 30 && budgetMs > minBudget)
+                    budgetMs = minBudget;
+            }
+            double tsPerMs = System.Diagnostics.Stopwatch.Frequency / 1000.0;
+            _metaBlockDeadlineTs = nowTs + (long)(budgetMs * tsPerMs);
+        }
+
+        /// <summary>Закриває блок: один reward за весь блок (реальний час і реальна дельта).</summary>
+        private void CloseMetaBlock(Individual individual)
+        {
+            _metaBlockOpen = false;
+            int arm = _metaBlockArm;
+            _metaBlockArm = -1;
+            if (arm < 0)
+                return;
+            long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
+            long elapsedMs = Math.Max(1, (nowTs - _metaBlockStartTs) * 1000 / System.Diagnostics.Stopwatch.Frequency);
+            int after = CurrentMetaEstimate(individual);
+            int delta = after - _metaBlockScoreBefore;
+            if (_jevJepaMeta != null || _ucbMeta != null)
+            {
+                Span<float> zAfter = stackalloc float[Diagnostics.OnlineJevJepaMetaController.Dim];
+                bool haveZ = Diagnostics.OnlineRuinJepa.TryGetLastConflictState(zAfter);
+                double rewardPerMs = MetaRewardPerMs(delta, _metaBlockScoreBefore, elapsedMs);
+                if (_jevJepaMeta != null)
+                    _jevJepaMeta.Update(
+                        arm, _metaContextAtOpen, haveZ ? zAfter : default,
+                        rewardPerMs, elapsedMs, improved: delta > 0);
+                else
+                    _ucbMeta!.Record(arm, rewardPerMs);
+            }
+            _metaArmNoWin[arm] = delta > 0 ? 0 : _metaArmNoWin[arm] + 1;
+            if (_jevJepaMeta != null && IsBasinOpeningArm(arm) && delta != 0)
+            {
+                _metaCreditArm = arm;
+                _metaCreditIteration = _searchIterations;
+                _metaCreditMs = _runStopwatch.ElapsedMilliseconds;
+                _metaCreditPending = true;
+                _metaContextAtOpen.CopyTo(_metaCreditContext, 0);
+            }
+        }
+
+        /// <summary>Дешева добивка в межах блоку: та сама швидка родина, що й у «швидких» ручках.</summary>
+        private int MetaFillerOperation(int arm, int fill, int iteration)
+        {
+            if (_itcMeta)
+            {
+                // Arm 0: одна легка полірівка кімнат усередині блоку, решта — OP:9..12.
+                if (arm == 0 && fill == 5)
+                    return 18;
+                return 9 + (fill % 4);
+            }
+            // AcaTime: ручка 2 — фокус на room-aware/hotspot (OP:12 + OP:9), решта — цикл itc4.
+            if (arm == 2)
+                return (fill % 2 == 0) ? 12 : 9;
+            return 9 + (fill % 4);
+        }
+
         /// <summary>
         /// П'ять ручок одного мета-солвера, замаплені на наявні оператори. Мапа різна для
         /// адаптерів, але режим і контролер — ті самі, тож на будь-якому датасеті працює один
@@ -823,6 +921,16 @@ public class GeneticScheduleAlgorithmUnit
             if (MetaSolverActive && !_collectingStrategicAction)
             {
                 _itcMeta = individual.ItcEvaluatorOrNull != null;
+                long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
+                // 2C: середина блоку — віддаємо дешеву добивку, поки не вичерпано бюджет;
+                // саме це вирівнює час ручок (0.5 мс OP:9..12 проти 25 мс OP:14/OP:13).
+                if (_metaBlockOpen && nowTs < _metaBlockDeadlineTs)
+                {
+                    _metaBlockFills++;
+                    return MetaFillerOperation(_metaBlockArm, _metaBlockFills, iteration);
+                }
+                if (_metaBlockOpen)
+                    CloseMetaBlock(individual);
                 var ctx = BuildMetaContext(individual, iteration, stagnation: _liveStagnation);
                 int arm;
                 if (Parameters.JevJepaMetaFixedRotation)
@@ -854,9 +962,7 @@ public class GeneticScheduleAlgorithmUnit
                 {
                     arm = iteration % Diagnostics.OnlineJevJepaMetaController.Arms;
                 }
-                _metaArm = arm;
-                _metaArmOpen = true;
-                ctx.CopyTo(_metaContextAtOpen);
+                OpenMetaBlock(arm, ctx, individual, nowTs);
                 // Латентна швидкість для наступного контексту: 1 − dot(Z_now, Z_prev).
                 _metaLatentVelocity = ComputeLatentVelocity(ctx);
                 return MapMetaArmToOperation(arm, iteration, individual);
@@ -1091,6 +1197,10 @@ public class GeneticScheduleAlgorithmUnit
             Array.Clear(_metaPrevZ);
             _metaArm = -1;
             _metaArmOpen = false;
+            _metaBlockOpen = false;
+            _metaBlockArm = -1;
+            _metaBlockFills = 0;
+            Array.Clear(_metaArmNoWin);
             if (Parameters.JevJepaMetaEnabled)
                 _jevJepaMeta = new Diagnostics.OnlineJevJepaMetaController();
             if (Parameters.UcbMetaBanditEnabled)
@@ -2858,7 +2968,10 @@ public class GeneticScheduleAlgorithmUnit
             int? minKOverride = null,
             int? maxKOverride = null)
         {
-            if (Parameters.ExtraItcOperators < 5 && !Parameters.MetaControllerEnabled)
+            // 2C: у мета-режимі OP:13 — це ручка 4, і вона має виконуватись навіть коли
+            // ExtraItcOperators=4 (AcaTime-конфіг): інакше вона тихо падала в DestroyRepair,
+            // JEPA-індекс не ініціалізувався і coupling лишався холодним (pairs=0, init=[0,0]).
+            if (Parameters.ExtraItcOperators < 5 && !Parameters.MetaControllerEnabled && !MetaSolverActive)
             {
                 PopulationDestroyRepair(individual, output);
                 return;

@@ -3240,7 +3240,7 @@ public partial class Individual
                 foreach (int ci in ruin)
                 {
                     if (links++ >= 8) break;
-                    Diagnostics.OnlineRuinJepa.RecordPair(model, anchor, ci);
+                    Diagnostics.OnlineRuinJepa.RecordPair(model, anchor, ci, site: 2);
                 }
             }
             if (eval.RoomConflicts > confBefore)
@@ -3911,7 +3911,7 @@ public partial class Individual
             // (coupling-модель вчиться на тому, кого саме витісняють/обмінюють).
             if (Diagnostics.OnlineRuinJepa.Enabled && movedClasses.Count >= 2)
             {
-                Diagnostics.OnlineRuinJepa.RecordPair(model, movedClasses[0], movedClasses[1]);
+                Diagnostics.OnlineRuinJepa.RecordPair(model, movedClasses[0], movedClasses[1], site: 3);
             }
 
             if (mutateInPlace)

@@ -56,7 +56,11 @@ internal static class OnlineRuinJepa
     // телеметрія
     private static long _pairs, _batches, _scored, _skipped, _exec, _reinsertOk, _accept, _strict, _updates, _mode3;
         // Діагностика: чому RecordPair нічого не записав (мета-режим 2B показав pairs=0).
-        private static long _dropNotEnabled, _dropNullModel, _dropSame;
+        private static long _dropNotEnabled, _dropNullModel, _dropSame, _dupPairs;
+        // Розбивка по джерелах пар: 1 = evict-chain, 2 = ruin-перевставка, 3 = OP:15 обмін.
+        private static readonly long[] _pairSite = new long[4];
+        private static readonly long[] _dropSameSite = new long[4];
+        private static readonly long[] _dropNeg = new long[4];
     private static double _pFeasSum;
     private static long _swTicks;
     private static bool _autoThrottle;
@@ -86,7 +90,16 @@ internal static class OnlineRuinJepa
         (_params.ItcJepaRuinEnabled || _params.JevJepaMetaEnabled);
 
     /// <summary>Після прогріву coupling-моделі реальними парами витіснень.</summary>
-    internal static bool Warm => Enabled && _pairs >= WarmupPairs;
+    /// <summary>Мета-режим прогрівається вдвічі швидше: 64 пари замість 128.</summary>
+    private const int WarmupPairsMeta = 64;
+    internal static bool Warm => Enabled && _pairs >=
+        (_params != null && !_params.ItcJepaRuinEnabled && _params.JevJepaMetaEnabled ? WarmupPairsMeta : WarmupPairs);
+
+    // Тестові хуки (2C): корінь «pairs=0 у мета-режимі» перевіряється напряму.
+    internal static long PairsForTests => _pairs;
+    internal static long DroppedPairsForTests => _dropNotEnabled + _dropNullModel + _dropSame;
+    internal static long DuplicatePairsForTests => _dupPairs;
+    internal static bool CouplingInitialized => _coupling != null;
 
     internal static long Updates
     {
@@ -105,7 +118,8 @@ internal static class OnlineRuinJepa
             _ringHead = 0;
             _cooldown = Array.Empty<float>();
             _pairs = _batches = _scored = _skipped = _exec = _reinsertOk = _accept = _strict = _updates = _mode3 = 0;
-            _dropNotEnabled = _dropNullModel = _dropSame = 0;
+            _dropNotEnabled = _dropNullModel = _dropSame = 0; _dupPairs = 0;
+            Array.Clear(_pairSite); Array.Clear(_dropSameSite); Array.Clear(_dropNeg);
             _pFeasSum = 0;
             _modelTicks = 0;
             _swTicks = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -117,7 +131,8 @@ internal static class OnlineRuinJepa
 
     private static void EnsureInit(ItcProblemModel model)
     {
-        if (_coupling != null || _params == null || !_params.ItcJepaRuinEnabled) return;
+        if (_coupling != null || _params == null) return;
+        if (!_params.ItcJepaRuinEnabled && !_params.JevJepaMetaEnabled) return;
         _model = model;
         int n = model.ClassCount;
         const int feat = 6;
@@ -158,11 +173,13 @@ internal static class OnlineRuinJepa
     /// Реальна пара витіснення (OP:11/12/14) або обміну (OP:15, A↔B). Кожні 64 пари —
     /// один InfoNCE-батч. Накладні: два lookup + запис у кільце.
     /// </summary>
-    internal static void RecordPair(ItcProblemModel? model, int movedCi, int evictedCi)
+    internal static void RecordPair(ItcProblemModel? model, int movedCi, int evictedCi, int site = 0)
     {
         if (!Enabled) { _dropNotEnabled++; return; }
         if (model == null) { _dropNullModel++; return; }
-        if (movedCi == evictedCi || movedCi < 0 || evictedCi < 0) { _dropSame++; return; }
+        if (movedCi < 0 || evictedCi < 0) { _dropNeg[site]++; return; }
+        if (movedCi == evictedCi) { _dupPairs++; return; }   // self-pair: не помилка
+        _pairSite[site]++;
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         lock (_lock)
         {
@@ -587,7 +604,10 @@ internal static class OnlineRuinJepa
                    $" exec={_exec} mode3={_mode3} updates={_updates}" +
                    $" reinsertOk={_reinsertOk} accept={_accept} strict={_strict}" +
                    $" avgPFeas={avgP:F3} ms={ms:F0}" +
-                   $" drop=[{_dropNotEnabled},{_dropNullModel},{_dropSame}]" + throttle;
+                   $" drop=[{_dropNotEnabled},{_dropNullModel},{_dropSame}] dup={_dupPairs}" +
+                   $" site=[{_pairSite[1]}/{_dropNeg[1]}/{_dropSameSite[1]}," +
+                   $"{_pairSite[2]}/{_dropNeg[2]}/{_dropSameSite[2]}," +
+                   $"{_pairSite[3]}/{_dropNeg[3]}/{_dropSameSite[3]}]" + throttle;
         }
     }
 }
