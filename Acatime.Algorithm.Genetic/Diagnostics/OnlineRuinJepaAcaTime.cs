@@ -1,0 +1,380 @@
+using System;
+using System.Collections.Generic;
+using AcaTime.Algorithm.Genetic.Models;
+
+namespace AcaTime.Algorithm.Genetic.Diagnostics;
+
+/// <summary>
+/// Фаза 1B, крок 2: той самий онлайн OnlineRuinJepa, але для довільного AcaTime-розкладу
+/// (OP:13 <c>TryClusterRuinRepair</c>) — без жодної прив'язки до <c>ItcMetaFile</c>.
+/// <para>
+/// В ITC «клас» — це одна серія, і весь індексний простір моделі будується з
+/// <c>ItcProblemModel</c>. В AcaTime такої моделі немає, тому серії індексуються щільно за
+/// <c>GroupSubject.Id</c> (перший трекер серії), а 6 статичних ознак серії описують те, що
+/// визначає її рухливість: вільний час, кількість паралельних занять, тиск викладача й групи,
+/// наявність кімнати та історію відмов.
+/// </para>
+/// <para>
+/// Пари витіснень (moved → evicted) дають OP:11/OP:12 (через єдину воронку
+/// <c>TryExecuteEvictChainMoveInPlace</c>) і OP:13 (якір → член кластера). Оцінка кластера,
+/// cooldown, авто-скіп за <c>P_feas</c> і авто-тротлінг за <c>P_useful</c> — ті самі
+/// компоненти, що й в ITC (<see cref="OnlineBasinJevModel"/>, <see cref="RuinUsefulnessThrottle"/>).
+/// </para>
+/// Дефолт <c>AcaTimeJepaRuinEnabled=false</c> → нульовий вплив на існуючі прогони.
+/// </summary>
+internal static class OnlineRuinJepaAcaTime
+{
+    private const int Dim = OnlineBasinJevModel.Dim;
+    private const int RingCap = 64;
+    private const int WarmupPairs = 128;
+    private const int MaxCandidates = 16;
+    private const int MinCandidates = 12;
+    private const int HotStateSeries = 16;
+    private const double EpsilonExplore = 0.10;
+    private const float CooldownStep = 0.25f;
+    private const float CooldownDecay = 0.85f;
+    private const int AutoSkipMinUpdates = 20;
+
+    private static readonly object _lock = new();
+    private static AlgorithmParams? _params;
+    private static OnlineJepaCouplingModel? _coupling;
+    private static OnlineBasinJevModel? _basin;
+    private static RuinUsefulnessThrottle? _throttle;
+    private static bool _autoThrottle;
+
+    // Щільний індекс серій: gsId ↔ idx. Будується один раз на прогін з FirstTrackers.
+    private static long[] _gsOf = Array.Empty<long>();
+    private static readonly Dictionary<long, int> _idxOf = new();
+    private static float[] _cooldown = Array.Empty<float>();
+
+    private static readonly (int Moved, int Evicted)[] _ring = new (int, int)[RingCap];
+    private static int _ringCount;
+    private static int _ringHead;
+
+    private static readonly float[] _zS = new float[Dim];
+    private static readonly float[] _zCluster = new float[Dim];
+    private static readonly float[] _zAfter = new float[Dim];
+
+    private static long _pairs, _batches, _scored, _skipped, _exec, _reinsertOk, _accept, _strict, _updates;
+    // Власний годинник ітерацій: у AcaTime OP:13 викликається з PopulationClusterRuinRepair,
+    // куди номер ітерації не прокидається, тому тротлінг бере останнє значення з
+    // NoteIteration(i, best) — той самий хук, що закриває вікна P_useful.
+    private static int _lastIteration;
+    private static double _pFeasSum;
+    private static long _modelTicks;
+
+    internal struct Proposal
+    {
+        public int[] Cluster;
+        public float[] ZBefore;
+        public float PFeas;
+        public double Score;
+        public int Anchor;
+        public bool Valid;
+        public bool Skipped;
+        public bool Throttled;
+    }
+
+    internal static bool Enabled => _params != null && _params.AcaTimeJepaRuinEnabled;
+
+    internal static bool Initialized => _coupling != null;
+
+    internal static bool Warm => Enabled && _pairs >= WarmupPairs;
+
+    internal static long Updates
+    {
+        get { lock (_lock) return _updates; }
+    }
+
+    /// <summary>Скільки разів модель оцінювала набір кандидат-кластерів (для тестів і діагностики).</summary>
+    internal static long ScoredCount
+    {
+        get { lock (_lock) return _scored; }
+    }
+
+    /// <summary>Скільки разів вибір кластера реально виконався (NoteExec).</summary>
+    internal static long ExecCount
+    {
+        get { lock (_lock) return _exec; }
+    }
+
+    internal static void Reset(AlgorithmParams p)
+    {
+        lock (_lock)
+        {
+            _params = p;
+            _coupling = null;
+            _basin = null;
+            _gsOf = Array.Empty<long>();
+            _idxOf.Clear();
+            _cooldown = Array.Empty<float>();
+            _ringCount = 0;
+            _ringHead = 0;
+            _pairs = _batches = _scored = _skipped = _exec = _reinsertOk = _accept = _strict = _updates = 0;
+            _lastIteration = 0;
+            _pFeasSum = 0;
+            _modelTicks = 0;
+            _throttle = new RuinUsefulnessThrottle();
+            _autoThrottle = p.AcaTimeJepaRuinAutoThrottle;
+        }
+    }
+
+    /// <summary>
+    /// Ініціалізація на довільному розкладі: <paramref name="gsIds"/> — GroupSubject.Id кожної
+    /// серії у порядку щільної індексації, <paramref name="features"/> — 6 нормованих ознак на
+    /// серію (обчислюються в <c>Individual</c>, бо тільки він бачить трекери й топологію).
+    /// </summary>
+    internal static void EnsureInit(long[] gsIds, float[] features, int feat)
+    {
+        lock (_lock)
+        {
+            if (_coupling != null || _params == null || !_params.AcaTimeJepaRuinEnabled)
+                return;
+            int n = gsIds.Length;
+            if (n == 0 || features.Length < n * feat)
+                return;
+            var copy = new float[features.Length];
+            Array.Copy(features, copy, features.Length);
+            // Нормалізація по стовпцях: ознаки різних серій мають бути в одному масштабі.
+            for (int k = 0; k < feat; k++)
+            {
+                float mx = 1e-6f;
+                for (int ci = 0; ci < n; ci++)
+                    mx = Math.Max(mx, copy[ci * feat + k]);
+                for (int ci = 0; ci < n; ci++)
+                    copy[ci * feat + k] /= mx;
+            }
+            _gsOf = new long[n];
+            for (int i = 0; i < n; i++)
+            {
+                _gsOf[i] = gsIds[i];
+                _idxOf[gsIds[i]] = i;
+            }
+            _coupling = new OnlineJepaCouplingModel(n, copy, feat, dim: Dim, seed: 20260901);
+            _basin = new OnlineBasinJevModel();
+            _cooldown = new float[n];
+        }
+    }
+
+    internal static int IndexOf(long gsId)
+    {
+        lock (_lock)
+            return _idxOf.TryGetValue(gsId, out var idx) ? idx : -1;
+    }
+
+    /// <summary>GroupSubject.Id серії за щільним індексом (0 = індекс поза межами).</summary>
+    internal static long SeriesIdAt(int idx)
+    {
+        lock (_lock)
+            return idx >= 0 && idx < _gsOf.Length ? _gsOf[idx] : 0L;
+    }
+
+    /// <summary>
+    /// Реальна пара витіснення (moved → evicted). Кожні 64 пари — один InfoNCE-батч.
+    /// Накладні: два lookup + запис у кільце; невідомі серії просто ігноруються.
+    /// </summary>
+    internal static void RecordPair(long movedGsId, long evictedGsId)
+    {
+        if (!Enabled || movedGsId == evictedGsId)
+            return;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            if (_coupling == null)
+                return;
+            if (!_idxOf.TryGetValue(movedGsId, out int m) || !_idxOf.TryGetValue(evictedGsId, out int e) || m == e)
+                return;
+            _ring[_ringHead] = (m, e);
+            _ringHead = (_ringHead + 1) % RingCap;
+            if (_ringCount < RingCap) _ringCount++;
+            _pairs++;
+            if (_ringCount == RingCap)
+            {
+                Span<(int, int, float)> batch = stackalloc (int, int, float)[RingCap];
+                for (int i = 0; i < RingCap; i++)
+                {
+                    var (mm, ee) = _ring[i];
+                    batch[i] = (mm, ee, 1f);
+                }
+                _coupling.RecordCouplingBatch(batch);
+                _batches++;
+                _ringCount = 0;
+                _ringHead = 0;
+            }
+            _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        }
+    }
+
+    /// <summary>
+    /// Вибрати кластер для OP:13: 12–16 гарячих якорів, латентний kNN по пулу рухливих серій,
+    /// оцінка <c>P_feas * JEV − cooldown</c>. Повертає пропозицію в індексах серій.
+    /// </summary>
+    internal static Proposal SelectCluster(
+        IReadOnlyList<(int SeriesIdx, long Regret)> hot,
+        ReadOnlySpan<int> pool,
+        int cap,
+        Random rng,
+        int iteration = int.MinValue)
+    {
+        var result = new Proposal();
+        if (!Enabled || hot.Count == 0)
+            return result;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            if (_coupling == null || _basin == null)
+                return result;
+            if (iteration == int.MinValue)
+                iteration = _lastIteration;
+            if (_autoThrottle && _throttle != null)
+            {
+                if (!_throttle.ShouldCall(iteration))
+                {
+                    _throttle.NoteThrottled();
+                    result.Throttled = true;
+                    return result;
+                }
+                _throttle.NoteCall(iteration);
+            }
+
+            for (int i = 0; i < _cooldown.Length; i++)
+                _cooldown[i] *= CooldownDecay;
+
+            int stateCount = Math.Min(hot.Count, HotStateSeries);
+            var hotForState = new List<(int ClassIdx, long Regret)>(stateCount);
+            for (int i = 0; i < stateCount; i++)
+                hotForState.Add((hot[i].SeriesIdx, hot[i].Regret));
+            _basin.ComputeConflictState(_coupling, hotForState, _zS);
+
+            int nCand = Math.Min(Math.Max(MinCandidates, 0), Math.Max(1, Math.Min(MaxCandidates, hot.Count)));
+            int start = rng.Next(Math.Max(1, hot.Count));
+            double beta = _params!.ItcJepaRuinBeta;
+
+            int[]? bestCluster = null;
+            int bestAnchor = -1;
+            double bestScore = double.NegativeInfinity;
+            float bestPFeas = 0f;
+            float maxPFeas = 0f;
+            var buf = new int[Math.Max(4, cap * 4)];
+            var cluster = new List<int>(Math.Max(4, cap * 4));
+            var seen = new HashSet<int>();
+
+            for (int c = 0; c < nCand; c++)
+            {
+                int anchor = hot[(start + c * Math.Max(1, hot.Count / nCand)) % hot.Count].SeriesIdx;
+                cluster.Clear();
+                seen.Clear();
+                int cnt = _coupling.GetLatentKnnCluster(anchor, cap, pool, buf);
+                for (int i = 0; i < cnt && cluster.Count < cap; i++)
+                    if (seen.Add(buf[i])) cluster.Add(buf[i]);
+                if (seen.Add(anchor) && cluster.Count < cap) cluster.Add(anchor);
+                if (cluster.Count < 2)
+                    continue;
+                Span<int> clusterSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(cluster);
+                _basin.ComputeClusterEmbedding(_coupling, clusterSpan, _zCluster);
+                double score = _basin.ScoreRuinCluster(_zS, _zCluster, beta, _cooldown[anchor], out float pFeas);
+                if (pFeas > maxPFeas) maxPFeas = pFeas;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestPFeas = pFeas;
+                    bestAnchor = anchor;
+                    bestCluster = cluster.ToArray();
+                }
+            }
+
+            if (bestCluster == null || bestAnchor < 0)
+                return result;
+
+            _scored++;
+            if (_updates >= AutoSkipMinUpdates &&
+                maxPFeas < _params!.ItcJepaRuinSkipThreshold &&
+                rng.NextDouble() >= EpsilonExplore)
+            {
+                _skipped++;
+                _cooldown[bestAnchor] += CooldownStep;
+                result.Skipped = true;
+                result.Anchor = bestAnchor;
+                _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                return result;
+            }
+
+            result.Cluster = bestCluster;
+            result.Anchor = bestAnchor;
+            result.PFeas = bestPFeas;
+            result.Score = bestScore;
+            result.ZBefore = new float[Dim];
+            Array.Copy(_zS, result.ZBefore, Dim);
+            result.Valid = true;
+            _pFeasSum += bestPFeas;
+            _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// Фініш спроби OP:13: P_feas вчиться на (кластер, чи вдалась перевставка), JEPA + value
+    /// голови — на (Z_before, deltaEst, Z_after), прийнятий хід відкриває вікно P_useful.
+    /// </summary>
+    internal static void OnOutcome(
+        in Proposal proposal,
+        IReadOnlyList<(int SeriesIdx, long Regret)> hotAfter,
+        bool reinsertOk,
+        bool accepted,
+        int beforeEst,
+        int afterEst,
+        int iteration = 0)
+    {
+        if (!Enabled || !proposal.Valid)
+            return;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            if (_coupling == null || _basin == null || proposal.ZBefore == null || proposal.Cluster == null)
+                return;
+            int stateCount = Math.Min(hotAfter.Count, HotStateSeries);
+            var hotForState = new List<(int ClassIdx, long Regret)>(stateCount);
+            for (int i = 0; i < stateCount; i++)
+                hotForState.Add((hotAfter[i].SeriesIdx, hotAfter[i].Regret));
+            _basin.ComputeConflictState(_coupling, hotForState, _zAfter);
+            _basin.ComputeClusterEmbedding(_coupling, proposal.Cluster, _zCluster);
+            double delta = OnlineBasinJevModel.NormalizeDeltaEst(afterEst, beforeEst);
+            _basin.UpdateRuinOutcome(proposal.ZBefore, _zCluster, _zAfter, reinsertOk, delta);
+            _updates++;
+            if (reinsertOk) _reinsertOk++;
+            if (accepted) _accept++;
+            if (afterEst > beforeEst) _strict++;
+            if (!reinsertOk)
+                _cooldown[proposal.Anchor] += CooldownStep;
+            if (accepted && _autoThrottle && _throttle != null)
+                _throttle.OnAcceptedRuin(iteration, immediateStrictWin: afterEst > beforeEst);
+            _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        }
+    }
+
+    internal static void NoteExec() => Interlocked.Increment(ref _exec);
+
+    /// <summary>Щоітераційне спостереження для P_useful (no-op, коли режим вимкнений).</summary>
+    internal static void NoteIteration(int iteration, long bestEstimate)
+    {
+        _lastIteration = iteration;
+        if (!_autoThrottle) return;
+        var th = _throttle;
+        if (th == null) return;
+        th.NoteIteration(iteration, bestEstimate);
+    }
+
+    internal static string Telemetry()
+    {
+        lock (_lock)
+        {
+            double ms = _modelTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            double avgP = _scored > 0 ? _pFeasSum / _scored : 0;
+            string throttle = _autoThrottle && _throttle != null ? " " + _throttle.Telemetry() : string.Empty;
+            return $"pairs={_pairs} batches={_batches} scored={_scored} skipped={_skipped}" +
+                   $" exec={_exec} updates={_updates}" +
+                   $" reinsertOk={_reinsertOk} accept={_accept} strict={_strict}" +
+                   $" avgPFeas={avgP:F3} ms={ms:F0}" + throttle;
+        }
+    }
+}

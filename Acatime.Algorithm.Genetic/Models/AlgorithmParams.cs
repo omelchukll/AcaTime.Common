@@ -485,6 +485,27 @@ namespace AcaTime.Algorithm.Genetic.Models
         public double ItcJepaRuinBeta { get; set; } = 0.5;
 
         /// <summary>
+        /// Фаза 1B: авто-тротлінг частоти ruin за онлайн-оцінкою корисності (P_useful).
+        /// <para>
+        /// P_feas і далі ранжує кластери, але кількість викликів регулює окремий сигнал: коли
+        /// після прийнятих ruin-ходів best не покращується ні негайно, ні за 25 ітерацій
+        /// (tg: 2000+ викликів, strict=0 — чистий оверхед), інтервал між викликами зростає до
+        /// 400 ітерацій, і ruin працює як рідкісний зонд. Один корисний зонд повертає інтервал
+        /// до 1. Дефолт true, але діє лише разом з <see cref="ItcJepaRuinEnabled"/>.
+        /// </para>
+        /// </summary>
+        public bool ItcJepaRuinAutoThrottle { get; set; } = true;
+
+        /// <summary>
+        /// Фаза 1B, крок 2: той самий онлайн OnlineRuinJepa для AcaTime OP:13
+        /// (<c>TryClusterRuinRepair</c>), без жодної прив'язки до ITC-моделі. Дефолт false.
+        /// </summary>
+        public bool AcaTimeJepaRuinEnabled { get; set; }
+
+        /// <summary>Фаза 1B: P_useful авто-тротлінг для AcaTime OP:13 (діє лише разом з <see cref="AcaTimeJepaRuinEnabled"/>).</summary>
+        public bool AcaTimeJepaRuinAutoThrottle { get; set; } = true;
+
+        /// <summary>
         /// Opt-in: stop spending runs on operations that cannot pay. OP:16 is skipped when the
         /// schedule is already feasible, and any of OP:10/OP:11/OP:12 that returned zero
         /// reward over the first <see cref="ItcUselessOpProbeCalls"/> calls is dropped from the
@@ -1144,6 +1165,14 @@ namespace AcaTime.Algorithm.Genetic.Models
             ItcJepaRuinBeta = parameters.TryGetValue("ItcJepaRuinBeta", out var jrBeta)
                 ? Math.Clamp(double.Parse(jrBeta, System.Globalization.CultureInfo.InvariantCulture), 0.0, 5.0)
                 : 0.5;
+            ItcJepaRuinAutoThrottle = !parameters.TryGetValue("ItcJepaRuinAutoThrottle", out var jrThrottle)
+                || !bool.TryParse(jrThrottle, out var jrThrottleOn)
+                || jrThrottleOn;
+            AcaTimeJepaRuinEnabled = parameters.TryGetValue("AcaTimeJepaRuinEnabled", out var acJepa)
+                && bool.TryParse(acJepa, out var acJepaOn) && acJepaOn;
+            AcaTimeJepaRuinAutoThrottle = !parameters.TryGetValue("AcaTimeJepaRuinAutoThrottle", out var acThrottle)
+                || !bool.TryParse(acThrottle, out var acThrottleOn)
+                || acThrottleOn;
             ItcBasinEscapeBeta = parameters.TryGetValue("ItcBasinEscapeBeta", out var escBeta)
                 ? Math.Clamp(double.Parse(escBeta, System.Globalization.CultureInfo.InvariantCulture), 0.0, 5.0)
                 : 0.5;

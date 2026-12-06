@@ -3197,6 +3197,13 @@ public partial class Individual
                     Diagnostics.OnlineRuinJepa.RecordPair(
                         _itcEvaluator?.Model, first.ItcClassIdx, bt.ItcClassIdx);
             }
+            // Фаза 1B: ті самі реальні пари для AcaTime OP:13 — без ItcMetaFile, по GroupSubject.Id.
+            if (Diagnostics.OnlineRuinJepaAcaTime.Enabled)
+            {
+                foreach (var bt in blockers)
+                    Diagnostics.OnlineRuinJepaAcaTime.RecordPair(
+                        moved, bt.ScheduleSlot.GroupSubject.Id);
+            }
         }
         return ok;
     }
@@ -5537,6 +5544,9 @@ public partial class Individual
         cache.Reset(this);
         var blockerBuf = new List<SlotTracker>(16);
 
+        // Фаза 1B: чи вдалась перевставка кластера взагалі (окремо від «хід прийнято»):
+        // голова P_feas вчиться саме на допустимості, а не на виграші за оцінкою.
+        var clusterReinserted = false;
         var bestAfter = int.MinValue;
         var bestStrictWin = false;
         var bestNeutralWin = false;
@@ -5547,6 +5557,51 @@ public partial class Individual
         var loK = Math.Clamp(minClasses, 2, 12);
         var hiK = Math.Clamp(maxClasses, loK, 24);
         var cap = Math.Clamp(candCap, 8, 128);
+
+        // Фаза 1B: OP:13 через онлайн JEV-JEPA. Кластер обирається оцінкою P_feas * JEV по
+        // латентних сусідах гарячих серій замість випадкового якоря; сам ремонт, відкат і всі
+        // інваріанти лишаються тими самими. Прапорець off → BuildRuinCluster як і раніше.
+        var jepaProposal = default(Diagnostics.OnlineRuinJepaAcaTime.Proposal);
+        List<SlotTracker>? jepaCluster = null;
+        List<(int SeriesIdx, long Regret)>? jepaHot = null;
+        if (Diagnostics.OnlineRuinJepaAcaTime.Enabled)
+        {
+            EnsureAcaTimeJepaIndex();
+            if (Diagnostics.OnlineRuinJepaAcaTime.Warm)
+            {
+                jepaHot = BuildAcaTimeHotSeries(movable, slotValTable, seriesMemory, cbs, 32);
+                if (jepaHot.Count >= 2)
+                {
+                    var poolIdx = new int[movable.Count];
+                    var poolN = 0;
+                    foreach (var ft in movable)
+                    {
+                        int idx = Diagnostics.OnlineRuinJepaAcaTime.IndexOf(ft.ScheduleSlot.GroupSubject.Id);
+                        if (idx >= 0) poolIdx[poolN++] = idx;
+                    }
+                    jepaProposal = Diagnostics.OnlineRuinJepaAcaTime.SelectCluster(
+                        jepaHot, new ReadOnlySpan<int>(poolIdx, 0, poolN), hiK, _random);
+                    if (jepaProposal.Throttled)
+                        return null;
+                    if (jepaProposal.Valid && jepaProposal.Cluster != null && jepaProposal.Cluster.Length >= 2)
+                    {
+                        var byGs = new Dictionary<long, SlotTracker>(movable.Count);
+                        foreach (var ft in movable)
+                            byGs[ft.ScheduleSlot.GroupSubject.Id] = ft;
+                        jepaCluster = new List<SlotTracker>(jepaProposal.Cluster.Length);
+                        var picked = new HashSet<SlotTracker>();
+                        foreach (int idx in jepaProposal.Cluster)
+                        {
+                            long gsId = Diagnostics.OnlineRuinJepaAcaTime.SeriesIdAt(idx);
+                            if (gsId == 0 || !byGs.TryGetValue(gsId, out var ft)) continue;
+                            if (picked.Add(ft)) jepaCluster.Add(ft);
+                        }
+                        if (jepaCluster.Count < 2) jepaCluster = null;
+                        else Diagnostics.OnlineRuinJepaAcaTime.NoteExec();
+                    }
+                }
+            }
+        }
 
         void RecordClusterTrial(
             int after,
@@ -5597,7 +5652,7 @@ public partial class Individual
                     ? (familyOverride <= 4 ? familyOverride : familyOverride % 5)
                     : _random.Next(4);
                 var targetK = loK >= hiK ? loK : _random.Next(loK, hiK + 1);
-                var ruinSeries = BuildRuinCluster(
+                var ruinSeries = jepaCluster ?? BuildRuinCluster(
                     family, targetK, slotValTable, cache, blockerBuf, seriesMemory, movable, byDiscipline, cbs);
                 if (ruinSeries.Count < 2)
                     continue;
@@ -5655,6 +5710,7 @@ public partial class Individual
                         if (!ok)
                             continue;
 
+                        clusterReinserted = true;
                         RecordClusterTrial(Estimate(), touched, trialOrig);
                     }
 
@@ -5723,7 +5779,123 @@ public partial class Individual
             }
         }
 
+        // Фаза 1B: результат OP:13 → P_feas/JEPA-голови (і вікно P_useful для авто-тротлінгу),
+        // плюс пари «якір → член кластера» для coupling-моделі.
+        if (jepaProposal.Valid && jepaCluster != null)
+        {
+            var accepted = bestStrictWin || bestNeutralWin;
+            if (accepted && Diagnostics.OnlineRuinJepaAcaTime.Enabled)
+            {
+                int links = 0;
+                int anchorIdx = jepaProposal.Anchor;
+                long anchorId = Diagnostics.OnlineRuinJepaAcaTime.SeriesIdAt(anchorIdx);
+                foreach (var ft in jepaCluster)
+                {
+                    if (links++ >= 8) break;
+                    Diagnostics.OnlineRuinJepaAcaTime.RecordPair(
+                        anchorId, ft.ScheduleSlot.GroupSubject.Id);
+                }
+            }
+            var hotAfter = jepaHot != null
+                ? BuildAcaTimeHotSeries(movable, slotValTable, seriesMemory, cbs, 32)
+                : jepaHot;
+            Diagnostics.OnlineRuinJepaAcaTime.OnOutcome(
+                jepaProposal,
+                hotAfter ?? jepaHot!,
+                reinsertOk: clusterReinserted || bestTouched != null,
+                accepted: accepted,
+                before,
+                bestAfter == int.MinValue ? before : bestAfter);
+        }
+
         return CommitBestTouchedSnapshot(before, bestTouched, bestOrig, bestApplied, mutateInPlace);
+    }
+
+    /// <summary>
+    /// Щільна індексація серій GroupSubject.Id → idx і 6 статичних ознак серії для
+    /// <see cref="Diagnostics.OnlineRuinJepaAcaTime"/>. Будується один раз на прогін (OP:13
+    /// під <c>AcaTimeJepaRuinEnabled</c>), поза гарячим шляхом.
+    /// </summary>
+    private void EnsureAcaTimeJepaIndex()
+    {
+        if (Diagnostics.OnlineRuinJepaAcaTime.Initialized)
+            return;
+        var ids = new List<long>(FirstTrackers.Count);
+        var feats = new List<float>(FirstTrackers.Count * 6);
+        var seen = new HashSet<long>();
+        foreach (var ft in FirstTrackers)
+        {
+            long gsId = ft.ScheduleSlot.GroupSubject?.Id ?? 0;
+            if (gsId == 0 || !seen.Add(gsId))
+                continue;
+            var series = SeriesOf(ft);
+            var teacherId = ft.ScheduleSlot.GroupSubject?.Teacher?.Id ?? 0;
+            long teacherSlots = 0;
+            if (teacherId != 0 && assignedSlotsByTeacherDate.TryGetValue(teacherId, out var tDates))
+                foreach (var set in tDates.Values) teacherSlots += set.Count;
+            long groupSlots = 0;
+            var groups = ft.ScheduleSlot.GroupSubject?.Groups;
+            if (groups != null)
+            {
+                foreach (var grp in groups)
+                {
+                    if (ConflictTopologyAnalyzer.IsSyntheticOwnGroup(grp))
+                        continue;
+                    if (assignedSlotsByGroupDate.TryGetValue(grp.Id, out var gDates))
+                        foreach (var set in gDates.Values) groupSlots += set.Count;
+                }
+            }
+            ids.Add(gsId);
+            feats.Add((float)Math.Log(1.0 + ft.AvailableDomains.Count));   // вільний час
+            feats.Add(series.Count);                                        // паралельні заняття
+            feats.Add((float)Math.Log(1.0 + teacherSlots));                 // тиск викладача
+            feats.Add((float)Math.Log(1.0 + groupSlots));                   // тиск групи
+            feats.Add(ft.IsAssigned && ft.ScheduleSlot.Classroom != null ? 1f : 0f); // чи має кімнату
+            feats.Add((float)Math.Log(1.0 + ft.RejectedDomains.Count));      // історія відмов
+        }
+        if (ids.Count == 0)
+            return;
+        Diagnostics.OnlineRuinJepaAcaTime.EnsureInit(ids.ToArray(), feats.ToArray(), 6);
+    }
+
+    /// <summary>
+    /// Гарячі серії для конфліктного стану Z_s: найбільший regret (найдалі від власного
+    /// найкращого слота), з повагою до cooldown серійної пам'яті та до heat із ConflictMemory.
+    /// </summary>
+    private List<(int SeriesIdx, long Regret)> BuildAcaTimeHotSeries(
+        List<SlotTracker> movable,
+        SlotValueHeatTable? slotValTable,
+        OnlineSeriesMemory? seriesMemory,
+        ConflictMemory? cbs,
+        int take)
+    {
+        var hot = new List<(int SeriesIdx, long Regret)>(movable.Count);
+        // Без таблиці цінності слотів (малий/синтетичний розклад) «гарячість» — це дефіцит
+        // вільного часу: більш затиснута серія важливіша для Z_s, і reg > 0 завжди.
+        int maxDomains = 1;
+        if (slotValTable == null)
+            foreach (var ft in movable)
+                maxDomains = Math.Max(maxDomains, ft.AvailableDomains.Count);
+        foreach (var ft in movable)
+        {
+            if (seriesMemory != null && seriesMemory.IsCooledDown(SeriesMemKey(ft)))
+                continue;
+            int idx = Diagnostics.OnlineRuinJepaAcaTime.IndexOf(ft.ScheduleSlot.GroupSubject.Id);
+            if (idx < 0)
+                continue;
+            var reg = slotValTable != null
+                ? EstimateSeriesRegret(ft, slotValTable)
+                : 1.0 + (maxDomains - ft.AvailableDomains.Count);
+            if (cbs != null)
+                reg += 50.0 * cbs.GetClassHeat(ft.ScheduleSlot.GroupSubject.Id);
+            if (reg <= 1e-6)
+                continue;
+            hot.Add((idx, reg > 1e9 ? 1_000_000_000L : (long)reg));
+        }
+        hot.Sort((a, b) => b.Regret.CompareTo(a.Regret));
+        if (hot.Count > take)
+            hot.RemoveRange(take, hot.Count - take);
+        return hot;
     }
 
     private List<DomainValue> SelectCohortAnchorDomains(

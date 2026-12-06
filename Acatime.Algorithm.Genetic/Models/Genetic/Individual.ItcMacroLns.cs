@@ -3029,7 +3029,7 @@ public partial class Individual
     /// violations or room conflicts, otherwise the state is restored exactly and null is
     /// returned.
     /// </summary>
-    internal Individual? TryItcRuinRecreate(int minClasses, int maxClasses, int maxLoss, Random rng)
+    internal Individual? TryItcRuinRecreate(int minClasses, int maxClasses, int maxLoss, Random rng, int iteration = 0)
     {
         var eval = _itcEvaluator;
         if (eval == null || maxClasses < 2)
@@ -3061,8 +3061,8 @@ public partial class Individual
         bool jepaMode = Diagnostics.OnlineRuinJepa.Enabled && Diagnostics.OnlineRuinJepa.Warm;
         if (jepaMode)
         {
-            jepaProposal = Diagnostics.OnlineRuinJepa.SelectCluster(eval, model, hot, cap, rng);
-            if (jepaProposal.Skipped)
+            jepaProposal = Diagnostics.OnlineRuinJepa.SelectCluster(eval, model, hot, cap, rng, iteration);
+            if (jepaProposal.Skipped || jepaProposal.Throttled)
                 return null;
             if (!jepaProposal.Valid || jepaProposal.Cluster == null || jepaProposal.Cluster.Length < 2)
                 return null;
@@ -3181,7 +3181,7 @@ public partial class Individual
                     // every attempt into `hard 0->1 / conf 0->3`.
                     Interlocked.Increment(ref ItcRuinNoPlacement);
                     Interlocked.Increment(ref ItcRuinRolledBack);
-                    NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: false, accepted: false, before, before);
+                    NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: false, accepted: false, before, before, iteration);
                     return null;
                 }
                 states.Clear();
@@ -3197,7 +3197,7 @@ public partial class Individual
                     {
                         Interlocked.Increment(ref ItcRuinNoPlacement);
                         Interlocked.Increment(ref ItcRuinRolledBack);
-                        NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: false, accepted: false, before, before);
+                        NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: false, accepted: false, before, before, iteration);
                         return null;
                     }
                 }
@@ -3216,7 +3216,7 @@ public partial class Individual
                 {
                     Interlocked.Increment(ref ItcRuinNoPlacement);
                     Interlocked.Increment(ref ItcRuinRolledBack);
-                    NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: false, accepted: false, before, before);
+                    NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: false, accepted: false, before, before, iteration);
                     return null;
                 }
                 for (int j = 0; j < arr.Length; j++)
@@ -3261,7 +3261,7 @@ public partial class Individual
                 ItcRuinLastError = $"loss={before - after} maxLoss={maxLoss} hard={hardBefore}->{eval.HardPenaltyTotal}" +
                                    $" conf={confBefore}->{eval.RoomConflicts} size={ruin.Count}";
                 Interlocked.Increment(ref ItcRuinRejected);
-                NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: true, accepted: false, before, after);
+                NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: true, accepted: false, before, after, iteration);
                 return null;
             }
 
@@ -3291,7 +3291,7 @@ public partial class Individual
             currentEstimation = after;
             keep = true;
             Interlocked.Increment(ref ItcRuinAccepted);
-            NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: true, accepted: true, before, after);
+            NotifyRuinOutcome(eval, model, jepaProposal, reinsertOk: true, accepted: true, before, after, iteration);
             if (after < before)
                 Interlocked.Add(ref ItcRuinMagnitude, before - after);
             return this;
@@ -3326,14 +3326,15 @@ public partial class Individual
         bool reinsertOk,
         bool accepted,
         int beforeEst,
-        int afterEst)
+        int afterEst,
+        int iteration = 0)
     {
         if (!proposal.Valid)
             return;
         try
         {
             Diagnostics.OnlineRuinJepa.OnRuinOutcome(
-                eval, model, proposal, reinsertOk, accepted, beforeEst, afterEst);
+                eval, model, proposal, reinsertOk, accepted, beforeEst, afterEst, iteration);
         }
         catch
         {

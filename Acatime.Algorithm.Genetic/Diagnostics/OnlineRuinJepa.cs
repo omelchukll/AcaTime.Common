@@ -37,6 +37,10 @@ internal static class OnlineRuinJepa
     private static OnlineJepaCouplingModel? _coupling;
     private static OnlineBasinJevModel? _basin;
 
+    // Фаза 1B: P_useful. P_feas лишається для ранжування кластерів, а частоту викликів
+    // регулює окремий сигнал «чи дав ruin щось корисне у вікні W ітерацій».
+    private static RuinUsefulnessThrottle? _throttle;
+
     private static readonly (int Moved, int Evicted)[] _ring = new (int, int)[RingCap];
     private static int _ringCount;
     private static int _ringHead;
@@ -53,6 +57,7 @@ internal static class OnlineRuinJepa
     private static long _pairs, _batches, _scored, _skipped, _exec, _reinsertOk, _accept, _strict, _updates, _mode3;
     private static double _pFeasSum;
     private static long _swTicks;
+    private static bool _autoThrottle;
     // Реальна вартість моделі (а не «час від Reset»): тіки, проведені всередині lock-ів
     // SelectCluster / OnRuinOutcome / NoteMode3Outcome / RecordPair.
     private static long _modelTicks;
@@ -67,6 +72,8 @@ internal static class OnlineRuinJepa
         public int Anchor;
         public bool Valid;
         public bool Skipped;
+        /// <summary>Виклик пропущено тротлінгом P_useful (не помилка, не авто-скіп за P_feas).</summary>
+        public bool Throttled;
     }
 
     internal static bool Enabled => _params != null && _params.ItcJepaRuinEnabled;
@@ -94,6 +101,8 @@ internal static class OnlineRuinJepa
             _pFeasSum = 0;
             _modelTicks = 0;
             _swTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            _throttle = new RuinUsefulnessThrottle();
+            _autoThrottle = p.ItcJepaRuinAutoThrottle;
         }
     }
 
@@ -191,13 +200,28 @@ internal static class OnlineRuinJepa
         ItcProblemModel model,
         IReadOnlyList<(int ClassIdx, long Regret)> hot,
         int cap,
-        Random rng)
+        Random rng,
+        int iteration = 0)
     {
         var result = new Proposal();
         if (!Enabled) return result;
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         lock (_lock)
         {
+            // P_useful авто-тротлінг: коли останні вікна після ruin не дали ні негайного
+            // strict, ні відкладеного покращення best, виклики стають рідкісними (до 400
+            // ітерацій між ними). Один корисний зонд скидає інтервал назад до 1.
+            if (_autoThrottle && _throttle != null)
+            {
+                if (!_throttle.ShouldCall(iteration))
+                {
+                    _throttle.NoteThrottled();
+                    result.Throttled = true;
+                    _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                    return result;
+                }
+                _throttle.NoteCall(iteration);
+            }
             EnsureInit(model);
             if (_coupling == null || _basin == null) return result;
             if (hot.Count == 0) return result;
@@ -313,7 +337,8 @@ internal static class OnlineRuinJepa
         bool reinsertOk,
         bool accepted,
         int beforeEst,
-        int afterEst)
+        int afterEst,
+        int iteration = 0)
     {
         if (!Enabled || !proposal.Valid) return;
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -336,8 +361,24 @@ internal static class OnlineRuinJepa
             if (afterEst > beforeEst) _strict++;
             if (!reinsertOk)
                 _cooldown[proposal.Anchor] += CooldownStep;
+            // Прийнятий ruin відкриває вікно спостереження: чи покращиться best за W ітерацій
+            // (відкладене покращення — саме те, що дає lums-spr18, де strict майже завжди 0).
+            if (accepted && _autoThrottle && _throttle != null)
+                _throttle.OnAcceptedRuin(iteration, immediateStrictWin: afterEst > beforeEst);
             _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
         }
+    }
+
+    /// <summary>
+    /// Щоітераційне спостереження для P_useful. No-op, коли тротлінг не активний
+    /// (тобто на дефолтній конфігурації — нульовий оверхед).
+    /// </summary>
+    internal static void NoteIteration(int iteration, long bestEstimate)
+    {
+        if (!_autoThrottle) return;
+        var th = _throttle;
+        if (th == null) return;
+        th.NoteIteration(iteration, bestEstimate);
     }
 
     /// <summary>Оновлення з OP:14 Mode 3: кластер із латентних сусідів.</summary>
@@ -449,10 +490,11 @@ internal static class OnlineRuinJepa
         {
             double ms = _modelTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             double avgP = _scored > 0 ? _pFeasSum / _scored : 0;
+            string throttle = _autoThrottle && _throttle != null ? " " + _throttle.Telemetry() : string.Empty;
             return $"pairs={_pairs} batches={_batches} scored={_scored} skipped={_skipped}" +
                    $" exec={_exec} mode3={_mode3} updates={_updates}" +
                    $" reinsertOk={_reinsertOk} accept={_accept} strict={_strict}" +
-                   $" avgPFeas={avgP:F3} ms={ms:F0}";
+                   $" avgPFeas={avgP:F3} ms={ms:F0}" + throttle;
         }
     }
 }

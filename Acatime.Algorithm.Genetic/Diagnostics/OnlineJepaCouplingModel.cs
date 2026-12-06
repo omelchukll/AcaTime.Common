@@ -194,7 +194,9 @@ internal sealed class OnlineJepaCouplingModel
     {
         if (i < 0 || j < 0 || i >= _classCount || j >= _classCount || i == j)
             return;
-        int k = _negCount;
+        // Захист від виродження: на крихітних розкладах (n = 3 серії) різних негативів
+        // фізично менше, ніж _negCount, і цикл нижче ніколи б не заповнився.
+        int k = Math.Min(_negCount, Math.Max(0, _classCount - 2));
         Span<int> negs = stackalloc int[k];
         int filled = 0;
         while (filled < k)

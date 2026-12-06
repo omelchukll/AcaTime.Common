@@ -330,18 +330,42 @@ public class GeneticScheduleAlgorithmUnit
                 }
                 return h;
             }
-            var mapB = b.Slots.Values
-                .Where(t => t.IsAssigned)
-                .ToDictionary(t => t.ScheduleSlot.GroupSubject.Id,
-                    t => (t.ScheduleSlot.Date, t.ScheduleSlot.PairNumber, t.ScheduleSlot.Classroom?.Id ?? -1L));
+            // На AcaTime-розкладі один GroupSubject — це ціла серія з N занять, тож ключ
+            // GroupSubject.Id не унікальний: ToDictionary падав з "An item with the same key
+            // has already been added" (Key: 1) на першому ж ILS-епізоді. Порівнюємо мультимножини
+            // занять серії: кожне заняття a шукає собі пару в b і «витрачається».
+            var mapB = new Dictionary<long, List<(DateTime Date, int Pair, long Room)>>();
+            foreach (var t in b.Slots.Values)
+            {
+                if (!t.IsAssigned) continue;
+                var key = t.ScheduleSlot.GroupSubject.Id;
+                if (!mapB.TryGetValue(key, out var list))
+                    mapB[key] = list = new List<(DateTime, int, long)>(2);
+                list.Add((t.ScheduleSlot.Date, t.ScheduleSlot.PairNumber,
+                    t.ScheduleSlot.Classroom?.Id ?? -1L));
+            }
             int hh = 0;
             foreach (var t in a.Slots.Values)
             {
                 if (!t.IsAssigned) continue;
-                if (!mapB.TryGetValue(t.ScheduleSlot.GroupSubject.Id, out var v) ||
-                    v.Item1 != t.ScheduleSlot.Date || v.Item2 != t.ScheduleSlot.PairNumber ||
-                    v.Item3 != (t.ScheduleSlot.Classroom?.Id ?? -1L))
+                var room = t.ScheduleSlot.Classroom?.Id ?? -1L;
+                if (!mapB.TryGetValue(t.ScheduleSlot.GroupSubject.Id, out var list) || list.Count == 0)
+                {
                     hh++;
+                    continue;
+                }
+                int idx = -1;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var v = list[i];
+                    if (v.Date == t.ScheduleSlot.Date && v.Pair == t.ScheduleSlot.PairNumber && v.Room == room)
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+                if (idx < 0) hh++;
+                else list.RemoveAt(idx);
             }
             return hh;
         }
@@ -853,6 +877,7 @@ public class GeneticScheduleAlgorithmUnit
             Diagnostics.BasinDiag.Init(Parameters.BasinDiagFile);
             Diagnostics.OnlineBasinEscape.Reset(Parameters);
             Diagnostics.OnlineRuinJepa.Reset(Parameters);
+            Diagnostics.OnlineRuinJepaAcaTime.Reset(Parameters);
             _runStopwatch.Restart();
             if (Parameters.ItcDeterministicEnabled)
                 _random = new Random(Parameters.RandomSeed != 0 ? Parameters.RandomSeed : 12345);
@@ -1058,6 +1083,10 @@ public class GeneticScheduleAlgorithmUnit
                 _liveBestStagnation = bestStagnation;
                 _liveBestEstimate = bestEstimate;
                 _conflictMemory?.MaybeDecay(i);
+                // Фаза 1B: вікно корисності ruin (P_useful) закривається по best, а не по
+                // таймеру — no-op, коли JEPA-режим або тротлінг вимкнені.
+                Diagnostics.OnlineRuinJepa.NoteIteration(i, bestEstimate);
+                Diagnostics.OnlineRuinJepaAcaTime.NoteIteration(i, bestEstimate);
                 limit = 5;
                 // if (i % 5 == 0)
                 //     SwapTeacherSubjects();
@@ -1540,7 +1569,8 @@ public class GeneticScheduleAlgorithmUnit
                             ruinMin,
                             ruinMax,
                             Math.Max(0, Parameters.DestroyRepairMaxAcceptedLoss),
-                            _random);
+                            _random,
+                            i);
                         if (ruined != null)
                         {
                             damaged = ruined;
@@ -1688,6 +1718,11 @@ public class GeneticScheduleAlgorithmUnit
             // ДІАГНОСТИКА Stage 2: чому результат не повертається
             logger.LogInformation(
                 $"FINISH-DIAG: bestEstimate={bestEstimate} base={baseEstimate} complete={IsComplete(best)} assigned={best.Slots.Values.Count(x => x.IsAssigned)}/{best.Slots.Count} ilsActive={ilsActive}");
+            // Фаза 1B: онлайн JEV-JEPA для AcaTime OP:13 (без ItcMetaFile). Поза гейтом
+            // _itcEvaluator: на AcaTime-розкладі ITC-моделі немає взагалі, і саме це — той випадок,
+            // для якого режим і писався.
+            if (Diagnostics.OnlineRuinJepaAcaTime.Enabled)
+                logger.LogInformation($"JEPA-RUIN13: {Diagnostics.OnlineRuinJepaAcaTime.Telemetry()}");
             // Always dump the ITC breakdown, even when the branch found no improvement:
             // a rejected branch is exactly the case where the component split explains why.
             if (best._itcEvaluator != null)
@@ -1723,6 +1758,7 @@ public class GeneticScheduleAlgorithmUnit
                     if (Diagnostics.OnlineRuinJepa.Enabled)
                         logger.LogInformation($"JEPA-RUIN: {Diagnostics.OnlineRuinJepa.Telemetry()}");
                 }
+
                 if (Environment.GetEnvironmentVariable("ITC_DIAG_CONF") == "1")
                 {
                     logger.LogInformation($"ITC-MOVES: {Models.Genetic.Individual.ItcMoveDiag.Summary()}");
