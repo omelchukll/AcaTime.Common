@@ -201,6 +201,58 @@ public class RuinUsefulnessThrottleTests : IDisposable
     }
 
     [Fact]
+    public void Attribution_OnlyCountsImprovementsThatTouchTheRuinedClasses()
+    {
+        var t = new RuinUsefulnessThrottle(attribution: true);
+        int it = 0;
+        const long best = 1000;
+        var moved = new[] { 1, 2, 3 };
+
+        // 30 вікон: ruin прийнято, best покращується, але ЗАВЖДИ на інших класах (40..45).
+        for (int k = 0; k < 30; k++)
+        {
+            t.NoteCall(it);
+            t.OnAcceptedRuin(it, immediateStrictWin: false, movedClasses: moved);
+            it++;
+            t.NoteIteration(it, best);
+            t.NoteImprovement(it, new[] { 40, 41, 42 });
+            for (int w = 1; w <= W; w++)
+            {
+                it++;
+                t.NoteIteration(it, best + w);   // best росте, але не через ruin
+            }
+        }
+        Assert.Equal(0, t.UsefulWins);
+        Assert.True(t.Interval > 1, "чужі покращення не мають скидати інтервал");
+        Assert.True(t.ClosedWindows >= 30);
+
+        // Покращення перетнулось із переміщеним класом 8 → вікно корисне, інтервал назад у 1.
+        t.NoteCall(it);
+        t.OnAcceptedRuin(it, immediateStrictWin: false, movedClasses: new[] { 7, 8, 9 });
+        it++;
+        t.NoteImprovement(it, new[] { 50, 8, 51 });
+        Assert.Equal(1, t.UsefulWins);
+        Assert.Equal(1, t.Interval);
+        Assert.False(t.WindowOpen);
+    }
+
+    [Fact]
+    public void AttributedWindow_StillExpiresOnTheTimer()
+    {
+        var t = new RuinUsefulnessThrottle(attribution: true);
+        int it = 0;
+        t.NoteCall(it);
+        t.OnAcceptedRuin(it, immediateStrictWin: false, movedClasses: new[] { 5 });
+        it++;
+        t.NoteIteration(it, 100);
+        Assert.True(t.WindowOpen);
+        for (int w = 1; w <= W; w++) { it++; t.NoteIteration(it, 100); }
+        Assert.False(t.WindowOpen, "вікно має закритись по таймеру, навіть без покращень");
+        Assert.Equal(1, t.ClosedWindows);
+        Assert.Equal(0, t.UsefulWins);
+    }
+
+    [Fact]
     public void ThrottledCalls_AreCounted()
     {
         var t = new RuinUsefulnessThrottle(maxInterval: 4);

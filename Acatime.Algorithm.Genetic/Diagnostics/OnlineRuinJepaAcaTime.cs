@@ -86,7 +86,9 @@ internal static class OnlineRuinJepaAcaTime
         public bool Structural;
     }
 
-    internal static bool Enabled => _params != null && _params.AcaTimeJepaRuinEnabled;
+    // Універсальний режим 2B вмикає гібридний OP:13 сам (arm 4 мета-солвера на AcaTime).
+    internal static bool Enabled => _params != null &&
+        (_params.AcaTimeJepaRuinEnabled || _params.JevJepaMetaEnabled);
 
     internal static bool Initialized => _coupling != null;
 
@@ -141,7 +143,8 @@ internal static class OnlineRuinJepaAcaTime
     {
         lock (_lock)
         {
-            if (_coupling != null || _params == null || !_params.AcaTimeJepaRuinEnabled)
+            if (_coupling != null || _params == null ||
+                (!_params.AcaTimeJepaRuinEnabled && !_params.JevJepaMetaEnabled))
                 return;
             int n = gsIds.Length;
             if (n == 0 || features.Length < n * feat)

@@ -55,6 +55,8 @@ internal static class OnlineRuinJepa
 
     // телеметрія
     private static long _pairs, _batches, _scored, _skipped, _exec, _reinsertOk, _accept, _strict, _updates, _mode3;
+        // Діагностика: чому RecordPair нічого не записав (мета-режим 2B показав pairs=0).
+        private static long _dropNotEnabled, _dropNullModel, _dropSame;
     private static double _pFeasSum;
     private static long _swTicks;
     private static bool _autoThrottle;
@@ -79,7 +81,9 @@ internal static class OnlineRuinJepa
         public bool Throttled;
     }
 
-    internal static bool Enabled => _params != null && _params.ItcJepaRuinEnabled;
+    // Універсальний режим 2B вмикає латентну ручку сам: на ITC це arm 3 мета-солвера.
+    internal static bool Enabled => _params != null &&
+        (_params.ItcJepaRuinEnabled || _params.JevJepaMetaEnabled);
 
     /// <summary>Після прогріву coupling-моделі реальними парами витіснень.</summary>
     internal static bool Warm => Enabled && _pairs >= WarmupPairs;
@@ -101,10 +105,11 @@ internal static class OnlineRuinJepa
             _ringHead = 0;
             _cooldown = Array.Empty<float>();
             _pairs = _batches = _scored = _skipped = _exec = _reinsertOk = _accept = _strict = _updates = _mode3 = 0;
+            _dropNotEnabled = _dropNullModel = _dropSame = 0;
             _pFeasSum = 0;
             _modelTicks = 0;
             _swTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-            _throttle = new RuinUsefulnessThrottle();
+            _throttle = new RuinUsefulnessThrottle(attribution: true);
             _autoThrottle = p.ItcJepaRuinAutoThrottle;
             _lastIteration = 0;
         }
@@ -155,8 +160,9 @@ internal static class OnlineRuinJepa
     /// </summary>
     internal static void RecordPair(ItcProblemModel? model, int movedCi, int evictedCi)
     {
-        if (!Enabled || model == null || movedCi == evictedCi || movedCi < 0 || evictedCi < 0)
-            return;
+        if (!Enabled) { _dropNotEnabled++; return; }
+        if (model == null) { _dropNullModel++; return; }
+        if (movedCi == evictedCi || movedCi < 0 || evictedCi < 0) { _dropSame++; return; }
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         lock (_lock)
         {
@@ -368,7 +374,9 @@ internal static class OnlineRuinJepa
             // Прийнятий ruin відкриває вікно спостереження: чи покращиться best за W ітерацій
             // (відкладене покращення — саме те, що дає lums-spr18, де strict майже завжди 0).
             if (accepted && _autoThrottle && _throttle != null)
-                _throttle.OnAcceptedRuin(iteration, immediateStrictWin: afterEst > beforeEst);
+                _throttle.OnAcceptedRuin(
+                    iteration, immediateStrictWin: afterEst > beforeEst,
+                    movedClasses: proposal.Cluster);
             _modelTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
         }
     }
@@ -384,6 +392,54 @@ internal static class OnlineRuinJepa
         var th = _throttle;
         if (th == null) return;
         th.NoteIteration(iteration, bestEstimate);
+    }
+
+    /// <summary>
+    /// Best покращився: передаємо throttle набір класів, які реально змінилися між поточним
+    /// розв'язком і попереднім best. У режимі атрибуції вікно ruin-у закриється як корисне лише
+    /// при перетині з переміщеними класами — саме це прибирає хибні 12 % «корисних» вікон на tg,
+    /// де best покращували OP:14/OP:12 на зовсім іншій частині розкладу.
+    /// </summary>
+    internal static void NoteBestImprovement(ItcIncrementalEvaluator? current, ItcIncrementalEvaluator? previousBest)
+    {
+        if (!_autoThrottle || _throttle == null || current == null || previousBest == null)
+            return;
+        var th = _throttle;
+        if (!th.WindowOpen)
+            return;
+        int n = Math.Min(current.Model.ClassCount, previousBest.Model.ClassCount);
+        Span<int> touched = n <= 512 ? stackalloc int[n] : new int[n];
+        int cnt = 0;
+        for (int ci = 0; ci < n; ci++)
+        {
+            if (current.GetChosenTime(ci) != previousBest.GetChosenTime(ci) ||
+                current.GetChosenRoom(ci) != previousBest.GetChosenRoom(ci))
+                touched[cnt++] = ci;
+        }
+        if (cnt == 0)
+            return;
+        lock (_lock)
+            th.NoteImprovement(_lastIteration, touched[..cnt]);
+    }
+
+    /// <summary>
+    /// Останній обчислений конфліктний стан Z_s (він же перша половина x_meta мета-солвера).
+    /// Повертає false, якщо модель ще нічого не рахувала — тоді контролер бачить нулі й
+    /// спирається лише на dyn-ознаки.
+    /// </summary>
+    internal static bool TryGetLastConflictState(Span<float> dst)
+    {
+        lock (_lock)
+        {
+            if (_basin == null || _coupling == null || _zS.Length < Dim || dst.Length < Dim)
+                return false;
+            double n = 0;
+            for (int i = 0; i < Dim; i++) n += (double)_zS[i] * _zS[i];
+            if (n < 1e-12)
+                return false;
+            for (int i = 0; i < Dim; i++) dst[i] = _zS[i];
+            return true;
+        }
     }
 
     /// <summary>Доступ до трекера P_useful для тестів (стан всередині статичний).</summary>
@@ -530,7 +586,8 @@ internal static class OnlineRuinJepa
             return $"pairs={_pairs} batches={_batches} scored={_scored} skipped={_skipped}" +
                    $" exec={_exec} mode3={_mode3} updates={_updates}" +
                    $" reinsertOk={_reinsertOk} accept={_accept} strict={_strict}" +
-                   $" avgPFeas={avgP:F3} ms={ms:F0}" + throttle;
+                   $" avgPFeas={avgP:F3} ms={ms:F0}" +
+                   $" drop=[{_dropNotEnabled},{_dropNullModel},{_dropSame}]" + throttle;
         }
     }
 }

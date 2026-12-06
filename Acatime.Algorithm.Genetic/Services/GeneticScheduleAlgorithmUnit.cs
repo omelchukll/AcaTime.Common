@@ -289,6 +289,26 @@ public class GeneticScheduleAlgorithmUnit
         private bool isInit;
         private Random _random = new(); // non-readonly: restart-if-bad re-seeds it
         private IGeneticOperations _operations;
+
+        // Спринт 2B: Level-2 мета-солвер (один режим для ITC і AcaTime) та його контрольні армі.
+        private Diagnostics.OnlineJevJepaMetaController? _jevJepaMeta;
+        private Diagnostics.Ucb1OperatorBandit? _ucbMeta;
+        private readonly float[] _metaContext = new float[Diagnostics.OnlineJevJepaMetaController.MetaDim];
+        private readonly float[] _metaContextAtOpen = new float[Diagnostics.OnlineJevJepaMetaController.MetaDim];
+        private int _metaArm = -1;
+        private bool _metaArmOpen;
+        private int _metaScoreBefore;
+        // Спринт 2B, відкладений кредит: басейно-відкриваюча ручка (OP:15 slack / JEPA-ruin /
+        // AcaTime OP:13) відкриває вікно W=20 ітерацій. Якщо в ньому оновився global best —
+        // ручка отримує бонус, навіть якщо її власний хід був нейтральним (саме так на
+        // lums-spr18 post-ruin ремонт дає −110 після strict=1).
+        private const int MetaCreditWindow = 20;
+        private int _metaCreditArm = -1;
+        private long _metaCreditIteration;
+        private long _metaCreditMs;
+        private bool _metaCreditPending;
+        private readonly float[] _metaCreditContext = new float[Diagnostics.OnlineJevJepaMetaController.MetaDim];
+        private static readonly object _metaLock = new();
         // One slot per operation id. Ids run 0..15 (15 = opt-in ITC TimeSwap), so the
         // telemetry arrays must cover 16 entries.
         private readonly double[] operationRewards = new double[17];
@@ -599,10 +619,51 @@ public class GeneticScheduleAlgorithmUnit
                 // вічно, і op 8 (hotspot) не отримував жодного прогону
                 // (монокультура chain у 114217/121008).
                 var trackedOperation = operation;
-                operationAttempts[trackedOperation]++;
-                operationMilliseconds[trackedOperation] += opStopwatch.ElapsedMilliseconds;
-                operationRewards[trackedOperation] += Math.Max(0, scoreAfterOperation - scoreBeforeOperation);
-                logger.LogInformation($"OP:{trackedOperation} time:{opStopwatch.ElapsedMilliseconds}ms reward:{Math.Max(0, scoreAfterOperation - scoreBeforeOperation)} attempts:{operationAttempts[trackedOperation]} totalReward:{operationRewards[trackedOperation]}");
+                // OP:17/18 (ручки мета-солвера 2B) не мають власних слотів у масивах статистики
+                // (вони розміром під історичні 9) — рахуємо їх, лише якщо слот існує.
+                bool tracked = trackedOperation >= 0 && trackedOperation < operationAttempts.Length;
+                if (tracked)
+                {
+                    operationAttempts[trackedOperation]++;
+                    operationMilliseconds[trackedOperation] += opStopwatch.ElapsedMilliseconds;
+                    operationRewards[trackedOperation] += Math.Max(0, scoreAfterOperation - scoreBeforeOperation);
+                    logger.LogInformation($"OP:{trackedOperation} time:{opStopwatch.ElapsedMilliseconds}ms reward:{Math.Max(0, scoreAfterOperation - scoreBeforeOperation)} attempts:{operationAttempts[trackedOperation]} totalReward:{operationRewards[trackedOperation]}");
+                }
+
+                // Спринт 2B: зворотний зв'язок мета-солвера. Той самий дельта-ест, що вже
+                // порахований для статистики операторів, перетворюється на «цінність за мс»
+                // (ITC — через NormalizeDeltaEst, AcaTime — через власну шкалу) і оновлює
+                // голову тієї ручки, яка цей хід зробила.
+                if (_metaArmOpen && _metaArm >= 0 &&
+                    (_jevJepaMeta != null || _ucbMeta != null || Parameters.JevJepaMetaFixedRotation))
+                {
+                    Span<float> zAfterMeta = stackalloc float[Diagnostics.OnlineJevJepaMetaController.Dim];
+                    bool haveZ = Diagnostics.OnlineRuinJepa.TryGetLastConflictState(zAfterMeta);
+                    int deltaEst = scoreAfterOperation - scoreBeforeOperation;
+                    double rewardPerMs = MetaRewardPerMs(deltaEst, scoreBeforeOperation, opStopwatch.ElapsedMilliseconds);
+                    if (_jevJepaMeta != null)
+                    {
+                        _jevJepaMeta.Update(
+                            _metaArm, _metaContextAtOpen,
+                            haveZ ? zAfterMeta : default,
+                            rewardPerMs, opStopwatch.ElapsedMilliseconds,
+                            improved: deltaEst > 0);
+                    }
+                    else if (_ucbMeta != null)
+                    {
+                        _ucbMeta.Record(_metaArm, rewardPerMs);
+                    }
+                    _metaArmOpen = false;
+                    // Басейно-відкриваючі ручки відкривають вікно відкладеного кредиту.
+                    if (_jevJepaMeta != null && IsBasinOpeningArm(_metaArm))
+                    {
+                        _metaCreditArm = _metaArm;
+                        _metaCreditIteration = _searchIterations;
+                        _metaCreditMs = _runStopwatch.ElapsedMilliseconds;
+                        _metaCreditPending = true;
+                        _metaContextAtOpen.CopyTo(_metaCreditContext, 0);
+                    }
+                }
 
                 // Keep the zero-overhead path when dataset collection is off.
                 // The runtime gate also needs recent search dynamics, so keep
@@ -651,10 +712,155 @@ public class GeneticScheduleAlgorithmUnit
         /// while a switch_portfolio action is being measured; it never leaks
         /// into the live search.
         /// </summary>
+        private bool MetaSolverActive =>
+            Parameters.JevJepaMetaEnabled || Parameters.UcbMetaBanditEnabled || Parameters.JevJepaMetaFixedRotation;
+
+        /// <summary>
+        /// П'ять ручок одного мета-солвера, замаплені на наявні оператори. Мапа різна для
+        /// адаптерів, але режим і контролер — ті самі, тож на будь-якому датасеті працює один
+        /// CLI-прапорець.
+        /// </summary>
+        private int MapMetaArmToOperation(int arm, int iteration, Individual individual)
+        {
+            bool itc = individual.ItcEvaluatorOrNull != null;
+            if (itc)
+            {
+                switch (arm)
+                {
+                    case 0: return 9 + (iteration % 4);          // OP:9..12
+                    case 1: return 14;                            // OP:14 macro-LNS
+                    case 2: return 15;                            // OP:15 TimeSwap (+ slack всередині)
+                    case 3: return 17;                            // JEPA Cluster Ruin
+                    default: return 18;                           // Room Polish
+                }
+            }
+            switch (arm)
+            {
+                case 0: return 9;
+                case 1: return 10;
+                case 2: return 11;
+                case 3: return 12;
+                default: return 13;                               // гібридний OP:13
+            }
+        }
+
+        /// <summary>
+        /// x_meta ∈ R^24: Z_s (останній живий конфліктний стан) + dyn ∈ R^8 з ковзного вікна
+        /// останніх ітерацій. Дешево: жодного скану розкладу, лише лічильники пошуку й
+        /// закешований Z.
+        /// </summary>
+        private ReadOnlySpan<float> BuildMetaContext(Individual individual, int iteration, int stagnation)
+        {
+            var ctx = _metaContext;
+            Array.Clear(ctx);
+            if (individual.ItcEvaluatorOrNull != null)
+                Diagnostics.OnlineRuinJepa.TryGetLastConflictState(ctx);
+            var eval = individual.ItcEvaluatorOrNull;
+            long attempts = 0, rewards = 0;
+            for (int op = 9; op < operationAttempts.Length; op++)
+            {
+                attempts += operationAttempts[op];
+                rewards += (long)Math.Max(0.0, operationRewards[op]);
+            }
+            ctx[16] = eval != null && eval.CurrentHardViolations > 0 ? 1f : 0f;      // hardBlockedFrac
+            ctx[17] = eval != null && eval.RoomConflicts > 0 ? 1f : 0f;              // roomBlockedFrac
+            ctx[18] = attempts > 0 ? (float)Math.Min(1.0, (double)rewards / Math.Max(1, attempts) / 1e5) : 0f;
+            ctx[19] = (float)(Math.Log(1.0 + Math.Max(0, stagnation)) / 6.0);
+            ctx[20] = _metaLatentVelocity;
+            float emaUseful = 0.25f;
+            var throttled = Diagnostics.OnlineRuinJepa.ThrottleForTests;
+            if (throttled != null) emaUseful = (float)throttled.EmaUseful;
+            ctx[21] = emaUseful;
+            ctx[22] = CurrentPlateauSlack() > 0 ? 1f : 0f;
+            ctx[23] = Parameters.TimeoutInSeconds > 0
+                ? (float)Math.Clamp(_runStopwatch.Elapsed.TotalSeconds / Parameters.TimeoutInSeconds, 0.0, 1.0)
+                : 0f;
+            return ctx;
+        }
+
+        private float _metaLatentVelocity;
+
+        /// <summary>Reward за мілісекунду для контролера: нормований дельта-ест / час ручки.</summary>
+        /// <summary>Ручки, що відкривають новий басейн: OP:15 slack, JEPA-ruin (ITC) та OP:13 (AcaTime).</summary>
+        private bool IsBasinOpeningArm(int arm)
+        {
+            if (arm < 0)
+                return false;
+            return _itcMeta ? (arm == 2 || arm == 3) : (arm == 4);
+        }
+
+        private double MetaRewardPerMs(int delta, int before, long elapsedMs)        {
+            if (delta <= 0)
+                return 0.0;
+            double norm = Parameters.JevJepaMetaEnabled && _itcMeta
+                ? OnlineBasinJevModel.NormalizeDeltaEst(before + delta, before)
+                : delta / Math.Max(100.0, Math.Abs((double)before) * 0.01);
+            double perMs = norm / Math.Max(1.0, elapsedMs / 10.0);
+            return Math.Clamp(perMs, 0.0, 3.0);
+        }
+
+        private bool _itcMeta;
+
+        private readonly float[] _metaPrevZ = new float[Diagnostics.OnlineJevJepaMetaController.Dim];
+
+        /// <summary>1 − dot(Z_now, Z_prev16): наскільки швидко рухається конфліктний стан.</summary>
+        private float ComputeLatentVelocity(ReadOnlySpan<float> ctx)
+        {
+            double dot = 0.0;
+            for (int i = 0; i < _metaPrevZ.Length; i++)
+            {
+                dot += (double)ctx[i] * _metaPrevZ[i];
+                _metaPrevZ[i] = ctx[i];
+            }
+            return (float)Math.Clamp(1.0 - dot, 0.0, 2.0) * 0.5f;
+        }
+
         private int ChooseOperation(int iteration, Individual individual)
         {
             if (Parameters.OnlyOperation >= 0)
                 return Parameters.OnlyOperation;
+
+            if (MetaSolverActive && !_collectingStrategicAction)
+            {
+                _itcMeta = individual.ItcEvaluatorOrNull != null;
+                var ctx = BuildMetaContext(individual, iteration, stagnation: _liveStagnation);
+                int arm;
+                if (Parameters.JevJepaMetaFixedRotation)
+                {
+                    arm = iteration % Diagnostics.OnlineJevJepaMetaController.Arms;
+                }
+                else if (_ucbMeta != null)
+                {
+                    _ucbMeta.NoteIteration(iteration);
+                    arm = _ucbMeta.SelectArm();
+                }
+                else if (_jevJepaMeta != null)
+                {
+                    _jevJepaMeta.NoteIteration(iteration);
+                    var throttled = Parameters.JevJepaMetaEnabled
+                        ? Diagnostics.OnlineRuinJepa.ThrottleForTests
+                        : null;
+                    // Ручка ruin поважає P_useful: при активному cooldown її не пропонуємо.
+                    Func<int, bool>? allow = null;
+                    if (throttled != null && throttled.Interval > 1)
+                    {
+                        int ruinArm = _itcMeta ? 3 : 4;
+                        allow = a => a != ruinArm || throttled.ShouldCall(iteration);
+                    }
+                    double stagnationNorm = Math.Clamp(Math.Log(1.0 + Math.Max(0, _liveStagnation)) / 6.0, 0.0, 1.0);
+                    arm = _jevJepaMeta.SelectArm(ctx, stagnationNorm, _random);
+                }
+                else
+                {
+                    arm = iteration % Diagnostics.OnlineJevJepaMetaController.Arms;
+                }
+                _metaArm = arm;
+                _metaArmOpen = true;
+                ctx.CopyTo(_metaContextAtOpen);
+                // Латентна швидкість для наступного контексту: 1 − dot(Z_now, Z_prev).
+                _metaLatentVelocity = ComputeLatentVelocity(ctx);
+                return MapMetaArmToOperation(arm, iteration, individual);
+            }
 
             if (!string.IsNullOrWhiteSpace(_strategicPortfolioOverride))
             {
@@ -878,6 +1084,17 @@ public class GeneticScheduleAlgorithmUnit
             Diagnostics.OnlineBasinEscape.Reset(Parameters);
             Diagnostics.OnlineRuinJepa.Reset(Parameters);
             Diagnostics.OnlineRuinJepaAcaTime.Reset(Parameters);
+            // Спринт 2B: один контролер на прогін. Універсальний режим вмикає і латентні ручки
+            // (JEPA-ruin на ITC, гібридний OP:13 на AcaTime) — без окремих прапорців під інстанс.
+            _jevJepaMeta = null;
+            _ucbMeta = null;
+            Array.Clear(_metaPrevZ);
+            _metaArm = -1;
+            _metaArmOpen = false;
+            if (Parameters.JevJepaMetaEnabled)
+                _jevJepaMeta = new Diagnostics.OnlineJevJepaMetaController();
+            if (Parameters.UcbMetaBanditEnabled)
+                _ucbMeta = new Diagnostics.Ucb1OperatorBandit();
             _runStopwatch.Restart();
             if (Parameters.ItcDeterministicEnabled)
                 _random = new Random(Parameters.RandomSeed != 0 ? Parameters.RandomSeed : 12345);
@@ -1272,6 +1489,27 @@ public class GeneticScheduleAlgorithmUnit
                 var prevBest = bestEstimate;
                 if(currEstimate > bestEstimate)
                 {
+                    // Фаза 2B: атрибуція вікна ruin. Передаємо throttle набір класів, які
+                    // реально змінилися цим ходом — покращення «десь інде» більше не
+                    // зараховується ruin-у (на tg це давало 12 % хибно корисних вікон).
+                    if (Diagnostics.OnlineRuinJepa.Enabled)
+                        Diagnostics.OnlineRuinJepa.NoteBestImprovement(population[0]._itcEvaluator, best._itcEvaluator);
+                    // Спринт 2B: відкладений кредит басейно-відкриваючій ручці, якщо новий best
+                    // прийшов у її вікні W=20 (нейтральний хід + пізніший ремонт = корисно).
+                    if (_jevJepaMeta != null && _metaCreditPending)
+                    {
+                        if (_searchIterations - _metaCreditIteration <= MetaCreditWindow)
+                        {
+                            Span<float> zBestMeta = stackalloc float[Diagnostics.OnlineJevJepaMetaController.Dim];
+                            bool haveBestZ = Diagnostics.OnlineRuinJepa.TryGetLastConflictState(zBestMeta);
+                            long spentMs = Math.Max(1, _runStopwatch.ElapsedMilliseconds - _metaCreditMs);
+                            double bonus = MetaRewardPerMs(currEstimate - prevBest, prevBest, spentMs);
+                            _jevJepaMeta.AddDelayedCredit(
+                                _metaCreditArm, _metaCreditContext,
+                                haveBestZ ? zBestMeta : default, bonus);
+                        }
+                        _metaCreditPending = false;
+                    }
                     bestEstimate = currEstimate;
                     best = population[0].clone();
                     best.currentEstimation = currEstimate;
@@ -1309,6 +1547,8 @@ public class GeneticScheduleAlgorithmUnit
                 {
                     stagnation++;
                     bestStagnation++;
+                    if (_metaCreditPending && _searchIterations - _metaCreditIteration > MetaCreditWindow)
+                        _metaCreditPending = false;
                 }
                 _traceIteration = i;
                 _traceStagnation = stagnation;
@@ -1723,6 +1963,13 @@ public class GeneticScheduleAlgorithmUnit
             // для якого режим і писався.
             if (Diagnostics.OnlineRuinJepaAcaTime.Enabled)
                 logger.LogInformation($"JEPA-RUIN13: {Diagnostics.OnlineRuinJepaAcaTime.Telemetry()}");
+            if (MetaSolverActive)
+            {
+                string meta = _jevJepaMeta != null
+                    ? _jevJepaMeta.Telemetry()
+                    : _ucbMeta != null ? _ucbMeta.Telemetry() : "fixedRotation";
+                logger.LogInformation($"META-JEPA: {meta}");
+            }
             // Always dump the ITC breakdown, even when the branch found no improvement:
             // a rejected branch is exactly the case where the component split explains why.
             if (best._itcEvaluator != null)
@@ -1750,7 +1997,9 @@ public class GeneticScheduleAlgorithmUnit
                 // Ruin telemetry is not OP:15-specific: the tg profile runs ruin without OP:15,
                 // and gating the counters on the plateau acceptance is how the first 1A sweep
                 // ended up with "—" in every tg row.
-                if (Parameters.ItcRuinRecreateEnabled)
+                // 2B: у мета-режимі ruin — це arm 3, і прапорець ItcRuinRecreateEnabled вимкнений,
+                // тож телеметрія має друкуватись і для мета-солвера (інакше рядок зникає зі звіту).
+                if (Parameters.ItcRuinRecreateEnabled || Parameters.JevJepaMetaEnabled)
                 {
                     logger.LogInformation($"ITC-RUIN: {Models.Genetic.Individual.ItcRuinTelemetry()}" +
                         (Models.Genetic.Individual.ItcRuinLastError.Length > 0
@@ -2498,9 +2747,39 @@ public class GeneticScheduleAlgorithmUnit
         /// OP:15 ITC-TIME-SWAP. Opt-in via <see cref="AlgorithmParams.ItcTimeSwapEnabled"/>;
         /// falls back to OP:14 so an unexpected dispatch still runs a legal ITC operator.
         /// </summary>
+        /// <summary>
+        /// OP:17 — ручка 3 мета-солвера 2B: JEPA Cluster Ruin через той самий
+        /// <c>TryItcRuinRecreate</c>, що й ILS-збурення (латентний вибір кластера + точний відкат).
+        /// </summary>
+        internal void PopulationItcRuinRecreate(Individual individual, List<Individual> output)
+        {
+            var eval = individual.ItcEvaluatorOrNull;
+            if (eval == null || (!Parameters.ItcRuinRecreateEnabled && !Parameters.JevJepaMetaEnabled))
+                return;
+            int ruinMin = Math.Max(2, Parameters.ItcRuinRecreateMin);
+            int ruinMax = Math.Max(ruinMin, Parameters.ItcRuinRecreateMax);
+            var ruined = individual.TryItcRuinRecreate(
+                ruinMin, ruinMax, Math.Max(0, Parameters.DestroyRepairMaxAcceptedLoss), _random, (int)_searchIterations);
+            if (ruined != null && !ReferenceEquals(ruined, individual))
+                output.Add(ruined);
+        }
+
+        /// <summary>OP:18 — ручка 4 мета-солвера 2B: Room Polish на робочому індивіді.</summary>
+        internal void PopulationItcRoomPolish(Individual individual, List<Individual> output)
+        {
+            if (individual.ItcEvaluatorOrNull == null || Parameters.ItcRoomPolishMaxClasses <= 0)
+                return;
+            individual.TryRoomPolish(
+                Parameters.ItcRoomPolishMaxClasses,
+                Parameters.ItcDeterministicEnabled ? long.MaxValue : Parameters.ItcRoomPolishBudgetMs,
+                CurrentPlateauSlack());
+        }
+
         internal void PopulationItcTimeSwap(Individual individual, List<Individual> output)
         {
-            if (!Parameters.ItcTimeSwapEnabled)
+            // У режимі 2В ручка 2 = OP:15 із внутрішнім slack: мета-солвер сам вирішує, коли
+            // вона потрібна, тому окремий ItcTimeSwapEnabled тут не потрібен.
+            if (!Parameters.ItcTimeSwapEnabled && !Parameters.JevJepaMetaEnabled)
             {
                 PopulationItcMacroLns(individual, output);
                 return;

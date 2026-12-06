@@ -80,6 +80,15 @@ internal sealed class SeriesOperations : IGeneticOperations
                 // часом гарячого класу A з його єдиним hard-блокером B
                 _unit.PopulationItcTimeSwap(individual, output);
                 break;
+            case 17:
+                // OP:17 JEPA-CLUSTER-RUIN (ручка 3 мета-солвера 2B): одночасне руйнування
+                // кластера з латентним вибором + точний відкат
+                _unit.PopulationItcRuinRecreate(individual, output);
+                break;
+            case 18:
+                // OP:18 ROOM-POLISH (ручка 4 мета-солвера 2B)
+                _unit.PopulationItcRoomPolish(individual, output);
+                break;
             default:
                 _unit.PopulationChainRelocate(individual, output);
                 break;

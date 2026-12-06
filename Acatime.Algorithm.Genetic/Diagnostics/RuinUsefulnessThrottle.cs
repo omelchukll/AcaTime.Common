@@ -51,6 +51,13 @@ internal sealed class RuinUsefulnessThrottle
     private readonly int _minClosedWindows;
     private readonly float _usefulFloor;
     private readonly int _maxInterval;
+    // Фаза 2B: режим атрибуції. Коли ввімкнений, відкладене покращення best зараховується
+    // ruin-у ЛИШЕ якщо покращуючий хід зачепив один із переміщених ruin-ом класів. Без цього
+    // на tg 12 % вікон закривались як корисні через OP:14/OP:12, які покращували зовсім іншу
+    // частину розкладу, і кожне таке «корисне» вікно скидало інтервал у 1.
+    private readonly bool _attribution;
+    private readonly int[] _moved = new int[32];
+    private int _movedCount;
 
     private bool _windowOpen;
     private int _windowEnd;
@@ -67,8 +74,10 @@ internal sealed class RuinUsefulnessThrottle
         float alpha = DefaultAlpha,
         int minClosedWindows = DefaultMinClosedWindows,
         float usefulFloor = DefaultUsefulFloor,
-        int maxInterval = DefaultMaxInterval)
+        int maxInterval = DefaultMaxInterval,
+        bool attribution = false)
     {
+        _attribution = attribution;
         _windowIters = Math.Max(1, windowIters);
         _alpha = Math.Clamp(alpha, 1e-4f, 1f);
         _minClosedWindows = Math.Max(1, minClosedWindows);
@@ -103,6 +112,7 @@ internal sealed class RuinUsefulnessThrottle
         Interval = 1;
         _windowOpen = false;
         _windowEnd = 0;
+        _movedCount = 0;
         _bestBeforeRuin = 0;
         _bestSeen = long.MinValue;
         _windowsSinceIntervalChange = 0;
@@ -117,7 +127,7 @@ internal sealed class RuinUsefulnessThrottle
     {
         _lastCall = iteration;
         if (_windowOpen)
-            CloseWindow(_bestSeen > _bestBeforeRuin);
+            CloseWindow(_attribution ? false : _bestSeen > _bestBeforeRuin);
     }
 
     public void NoteThrottled() => ThrottledCalls++;
@@ -139,7 +149,7 @@ internal sealed class RuinUsefulnessThrottle
         }
         if (!_windowOpen)
             return;
-        if (_bestSeen > _bestBeforeRuin)
+        if (!_attribution && _bestSeen > _bestBeforeRuin)
         {
             CloseWindow(true);
             return;
@@ -152,10 +162,16 @@ internal sealed class RuinUsefulnessThrottle
     /// Ruin прийняв хід. Відкриває вікно спостереження; <paramref name="immediateStrictWin"/>
     /// (покращення одразу) зараховується як корисність негайно, не чекаючи кінця вікна.
     /// </summary>
-    public void OnAcceptedRuin(int iteration, bool immediateStrictWin)
+    public void OnAcceptedRuin(int iteration, bool immediateStrictWin, ReadOnlySpan<int> movedClasses = default)
     {
         if (_windowOpen)
-            CloseWindow(_bestSeen > _bestBeforeRuin);
+            CloseWindow(_attribution ? false : _bestSeen > _bestBeforeRuin);
+        _movedCount = 0;
+        if (_attribution)
+        {
+            for (int i = 0; i < movedClasses.Length && _movedCount < _moved.Length; i++)
+                _moved[_movedCount++] = movedClasses[i];
+        }
         if (immediateStrictWin)
         {
             UsefulWins++;
@@ -168,6 +184,29 @@ internal sealed class RuinUsefulnessThrottle
         _bestBeforeRuin = _bestSeen;
         _windowOpen = true;
         _windowEnd = iteration + _windowIters;
+    }
+
+    /// <summary>
+    /// Best покращився на <paramref name="iteration"/>, і покращуючий хід зачепив
+    /// <paramref name="touchedClasses"/>. У режимі атрибуції вікно закривається як корисне лише
+    /// при перетині з переміщеними ruin-ом класами; без перетину покращення не зараховується
+    /// (вікно далі живе до таймера).
+    /// </summary>
+    public void NoteImprovement(int iteration, ReadOnlySpan<int> touchedClasses)
+    {
+        if (!_windowOpen || _movedCount == 0 || touchedClasses.Length == 0)
+            return;
+        for (int i = 0; i < touchedClasses.Length; i++)
+        {
+            int ci = touchedClasses[i];
+            for (int j = 0; j < _movedCount; j++)
+            {
+                if (_moved[j] != ci)
+                    continue;
+                CloseWindow(true);
+                return;
+            }
+        }
     }
 
     private void CloseWindow(bool useful)

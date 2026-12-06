@@ -506,6 +506,31 @@ namespace AcaTime.Algorithm.Genetic.Models
         public bool AcaTimeJepaRuinAutoThrottle { get; set; } = true;
 
         /// <summary>
+        /// Спринт 2B, Level-2: ОДИН універсальний мета-солвер над п'ятьма ручками пошуку.
+        /// <para>
+        /// На ITC ручки: 0 — OP:9..12 (локальні ходи + ланцюги витіснень), 1 — OP:14 (macro-LNS),
+        /// 2 — OP:15 (TimeSwap із внутрішнім slack), 3 — JEPA Cluster Ruin, 4 — Room Polish.
+        /// На AcaTime: 0..3 — OP:9/10/11/12, 4 — гібридний (структурний + латентний) OP:13.
+        /// Ніяких ручних прапорців під інстанс: контекст (Z_s + ковзні ознаки вікна) сам вирішує,
+        /// яка ручка зараз платить. OP:16 (feasibility repair) лишається автоматичним і
+        /// викликається лише при hardVio &gt; 0 або roomConf &gt; 0.
+        /// </para>
+        /// </summary>
+        public bool JevJepaMetaEnabled { get; set; }
+
+        /// <summary>
+        /// Контрольний арм 2B: ті самі п'ять ручок під класичним контекстно-вільним UCB1
+        /// (без Z_s, без JEPA-предиктора, без відкладеного кредиту).
+        /// </summary>
+        public bool UcbMetaBanditEnabled { get; set; }
+
+        /// <summary>
+        /// Контрольний арм 2B: ті самі п'ять ручок у фіксованій рівномірній ротації
+        /// (iteration % 5), без контролера й без JEPA — щоб відокремити внесок самого набору ручок.
+        /// </summary>
+        public bool JevJepaMetaFixedRotation { get; set; }
+
+        /// <summary>
         /// Opt-in: stop spending runs on operations that cannot pay. OP:16 is skipped when the
         /// schedule is already feasible, and any of OP:10/OP:11/OP:12 that returned zero
         /// reward over the first <see cref="ItcUselessOpProbeCalls"/> calls is dropped from the
@@ -1173,6 +1198,12 @@ namespace AcaTime.Algorithm.Genetic.Models
             AcaTimeJepaRuinAutoThrottle = !parameters.TryGetValue("AcaTimeJepaRuinAutoThrottle", out var acThrottle)
                 || !bool.TryParse(acThrottle, out var acThrottleOn)
                 || acThrottleOn;
+            JevJepaMetaEnabled = parameters.TryGetValue("JevJepaMetaEnabled", out var jjMeta)
+                && bool.TryParse(jjMeta, out var jjMetaOn) && jjMetaOn;
+            UcbMetaBanditEnabled = parameters.TryGetValue("UcbMetaBanditEnabled", out var ucbMeta)
+                && bool.TryParse(ucbMeta, out var ucbMetaOn) && ucbMetaOn;
+            JevJepaMetaFixedRotation = parameters.TryGetValue("JevJepaMetaFixedRotation", out var jjRot)
+                && bool.TryParse(jjRot, out var jjRotOn) && jjRotOn;
             ItcBasinEscapeBeta = parameters.TryGetValue("ItcBasinEscapeBeta", out var escBeta)
                 ? Math.Clamp(double.Parse(escBeta, System.Globalization.CultureInfo.InvariantCulture), 0.0, 5.0)
                 : 0.5;
