@@ -834,6 +834,7 @@ public sealed class ItcIncrementalEvaluator
     private long _mdlSoftPen;
     private long _mdlHardVio;
 
+    private long _initRoomDeadlineTicks;
     private int _transientScanDepth;
     private long _pendingVirtualDelta;
     private int _lastShiftBlocker = -1;
@@ -905,7 +906,9 @@ public sealed class ItcIncrementalEvaluator
             return null;
         try
         {
+            long tModel = Stopwatch.GetTimestamp();
             var model = ItcProblemModel.LoadOrGet(metaPath);
+            Interlocked.Add(ref InitModelMs, (Stopwatch.GetTimestamp() - tModel) * 1000 / Stopwatch.Frequency);
             var roomDtos = BuildRoomDtos(owner.Root, model);
             var classTrackers = BuildClassTrackers(owner, model);
             var eval = new ItcIncrementalEvaluator(
@@ -930,7 +933,9 @@ public sealed class ItcIncrementalEvaluator
             return null;
         try
         {
+            long tModel = Stopwatch.GetTimestamp();
             var model = ItcProblemModel.LoadOrGet(metaPath);
+            Interlocked.Add(ref InitModelMs, (Stopwatch.GetTimestamp() - tModel) * 1000 / Stopwatch.Frequency);
             var chosenTime = new int[model.ClassCount];
             var chosenRoom = new int[model.ClassCount];
             Array.Fill(chosenTime, -1);
@@ -1118,8 +1123,57 @@ public sealed class ItcIncrementalEvaluator
         }
     }
 
+    // ── Init profiling ────────────────────────────────────────────────────────
+    // iku-fal17 spends 636 s before the first iteration, which silently consumed the whole
+    // run budget. These counters break that phase down so the cost has a name.
+    internal static long InitModelMs, InitSyncMs, InitFillMs, InitAssignMs, InitBfsMs, InitSyncCalls;
+    /// <summary>Wall clock spent building (or fetching the cached) <see cref="ItcProblemModel"/>.</summary>
+    internal static long ModelBuildMs => Interlocked.Read(ref InitModelMs);
+    internal static long InitFillCalls, InitBfsCalls;
+
+    internal static void ResetInitProfiling()
+    {
+        Interlocked.Exchange(ref InitModelMs, 0);
+        Interlocked.Exchange(ref InitSyncMs, 0);
+        Interlocked.Exchange(ref InitFillMs, 0);
+        Interlocked.Exchange(ref InitAssignMs, 0);
+        Interlocked.Exchange(ref InitBfsMs, 0);
+        Interlocked.Exchange(ref InitSyncCalls, 0);
+        Interlocked.Exchange(ref InitFillCalls, 0);
+        Interlocked.Exchange(ref InitBfsCalls, 0);
+    }
+
+    internal static string InitProfilingSummary() =>
+        $"syncMs={Interlocked.Read(ref InitSyncMs)} syncCalls={Interlocked.Read(ref InitSyncCalls)}" +
+        $" fillMs={Interlocked.Read(ref InitFillMs)} fillCalls={Interlocked.Read(ref InitFillCalls)}" +
+        $" assignMs={Interlocked.Read(ref InitAssignMs)}" +
+        $" bfsMs={Interlocked.Read(ref InitBfsMs)} bfsCalls={Interlocked.Read(ref InitBfsCalls)}";
+
+    /// <summary>
+    /// True while the slow room repair (depth-N BFS) may still run during initialisation.
+    /// Greedy placement is always allowed; the BFS is what costs seconds per call on iku.
+    /// </summary>
+    private bool InitRoomBfsAllowed()
+    {
+        if (_owner?.Parameters?.ItcInitFastFill != true)
+            return true;
+        return Stopwatch.GetTimestamp() < _initRoomDeadlineTicks;
+    }
+
+    private void StartInitRoomBudget()
+    {
+        if (_owner?.Parameters?.ItcInitFastFill != true)
+        {
+            _initRoomDeadlineTicks = long.MaxValue;
+            return;
+        }
+        long ms = Math.Max(0, _owner.Parameters.ItcInitRoomBudgetMs);
+        _initRoomDeadlineTicks = Stopwatch.GetTimestamp() + ms * Stopwatch.Frequency / 1000;
+    }
+
     internal void SyncAllFromOwner()
     {
+        StartInitRoomBudget();
         Array.Clear(_dirtyFlags, 0, _dirtyFlags.Length);
         _dirtyCount = 0;
         _pendingVirtualDelta = 0L;
@@ -1196,9 +1250,19 @@ public sealed class ItcIncrementalEvaluator
             // room conflicts the seed never had.
             RebuildRoomListsAndTotals();
             if (missingRooms > 0)
+            {
+                long tFill = Stopwatch.GetTimestamp();
                 FillMissingRooms();
-            if (_roomConf > 0)
+                Interlocked.Add(ref InitFillMs, (Stopwatch.GetTimestamp() - tFill) * 1000 / Stopwatch.Frequency);
+                Interlocked.Increment(ref InitFillCalls);
+            }
+            if (_roomConf > 0 && InitRoomBfsAllowed())
+            {
+                long tBfs = Stopwatch.GetTimestamp();
                 TryRepairConflictingRooms();
+                Interlocked.Add(ref InitBfsMs, (Stopwatch.GetTimestamp() - tBfs) * 1000 / Stopwatch.Frequency);
+                Interlocked.Increment(ref InitBfsCalls);
+            }
 
             // The greedy rebuild is kept as a contender and only replaces the seed rooms when
             // it is strictly better on the room objective, so instances whose seeds carry no
@@ -1212,10 +1276,20 @@ public sealed class ItcIncrementalEvaluator
                 long seedRoomScore = RoomStateScore();
                 var seedRooms = (int[])_chosenRoom.Clone();
                 Array.Fill(_chosenRoom, -1);
+                long tAssign = Stopwatch.GetTimestamp();
                 AssignInitialRooms();
                 RebuildRoomListsAndTotals();
-                if (_roomConf > 0)
-                    TryRepairAllRoomConflictsBfs(maxDepth: 5);
+                Interlocked.Add(ref InitAssignMs, (Stopwatch.GetTimestamp() - tAssign) * 1000 / Stopwatch.Frequency);
+                if (_roomConf > 0 && InitRoomBfsAllowed())
+                {
+                    long tBfs2 = Stopwatch.GetTimestamp();
+                    // The init deadline must be passed in: the per-class loop below starts a
+                    // fresh depth-5 BFS that can itself run for seconds, so guarding only the
+                    // call site is not enough (measured 247 s for one call on iku).
+                    TryRepairAllRoomConflictsBfs(maxDepth: 5, maxPasses: 2, deadlineTicks: _initRoomDeadlineTicks);
+                    Interlocked.Add(ref InitBfsMs, (Stopwatch.GetTimestamp() - tBfs2) * 1000 / Stopwatch.Frequency);
+                    Interlocked.Increment(ref InitBfsCalls);
+                }
                 long greedyRoomScore = RoomStateScore();
                 if (seedRoomScore <= greedyRoomScore)
                 {
@@ -1231,6 +1305,12 @@ public sealed class ItcIncrementalEvaluator
             RebuildRoomListsAndTotals();
         }
 
+        // The invariant from here on: the owner's slots and assignedClassrooms must agree with
+        // _chosenRoom. FillMissingRooms / the room repairs write only the evaluator, which left
+        // 120 lums classes and 2395 iku classes with a room in the evaluator and null in the
+        // DTO — the first SetSlotAssignedGenetic afterwards then hit "аудиторія вже зайнята".
+        // Syncing here costs one pass over the slots and removes the drift at its source.
+        Interlocked.Increment(ref InitSyncCalls);
         if (diag && _logger != null)
             _logger.LogInformation($"ITC-SYNC: {BreakdownSummary()} missingCand={missingCandidates} missingRooms={missingRooms} rejectedSeedRooms={rejectedSeedRooms}{rejectLog}");
     }
@@ -1262,6 +1342,80 @@ public sealed class ItcIncrementalEvaluator
         }
     }
 
+    /// <summary>
+    /// Export integrity probe: how many placed meetings carry a <c>ScheduleSlot.Classroom</c>
+    /// against how many are required to. The run JSON is written straight from the DTO, so a
+    /// mismatch here means the exported schedule is not the one the evaluator scored (iku's
+    /// seed has zero classrooms and only operators that write rooms ever fill the DTO).
+    /// </summary>
+    /// <summary>
+    /// Cross-check the owner's <c>assignedClassrooms</c> index against the evaluator state. A
+    /// mismatch here is what makes a later restore throw "аудиторія вже зайнята"; the point of
+    /// the probe is to name the operator that broke it first.
+    /// </summary>
+    internal bool CheckOwnerRoomIndex(out string detail)
+    {
+        detail = string.Empty;
+        for (int ci = 0; ci < _model.ClassCount; ci++)
+        {
+            var trackers = _classTrackers[ci];
+            int r = _chosenRoom[ci];
+            int k = _chosenTime[ci];
+            for (int j = 0; j < trackers.Length; j++)
+            {
+                var t = trackers[j];
+                if (!t.IsAssigned)
+                    continue;
+                var dto = t.ScheduleSlot.Classroom;
+                // A class with no matching candidate is a seed-matching failure, already
+                // reported as LastSyncMissingCandidates; it is not an index drift.
+                if (k < 0)
+                    continue;
+                if (!_model.HasRoom[ci])
+                {
+                    if (dto != null)
+                    {
+                        detail = $"class {ci} needs no room but carries room {dto.Id}";
+                        return false;
+                    }
+                    continue;
+                }
+                var expected = r >= 0 ? _roomDtos[r] : null;
+                if (!ReferenceEquals(dto, expected))
+                {
+                    detail = $"class {ci} slot room={dto?.Id.ToString() ?? "null"} evaluator room={(expected?.Id.ToString() ?? "null")}";
+                    return false;
+                }
+                if (dto != null && !_owner.IsRoomIndexedAs(t, dto))
+                {
+                    detail = $"class {ci} room {dto.Id} is not in assignedClassrooms";
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    internal void RoomExportCounts(out int withRoom, out int needRoom)
+    {
+        withRoom = 0;
+        needRoom = 0;
+        for (int ci = 0; ci < _model.ClassCount; ci++)
+        {
+            var trackers = _classTrackers[ci];
+            bool needs = _model.HasRoom[ci] && _chosenTime[ci] >= 0;
+            for (int j = 0; j < trackers.Length; j++)
+            {
+                if (!trackers[j].IsAssigned)
+                    continue;
+                if (needs)
+                    needRoom++;
+                if (trackers[j].ScheduleSlot.Classroom != null)
+                    withRoom++;
+            }
+        }
+    }
+
     internal void ApplyRoomsToOwner()
     {
         if (!_jointRooms) return;
@@ -1275,6 +1429,18 @@ public sealed class ItcIncrementalEvaluator
             for (int j = 0; j < trackers.Length; j++)
                 trackers[j].ScheduleSlot.Classroom = dto;
         }
+    }
+
+    /// <summary>
+    /// Write the evaluator's rooms into the owner's slots and refresh
+    /// <c>assignedClassrooms</c> so the index matches what the run JSON will contain. Call this
+    /// before export; <see cref="ApplyRoomsToOwner"/> alone leaves the index stale.
+    /// </summary>
+    internal void ApplyRoomsToOwnerAndRebuildIndex()
+    {
+        ApplyRoomsToOwner();
+        if (_jointRooms)
+            _owner.RebuildClassroomIndex();
     }
 
     internal string BreakdownSummary()
@@ -1523,6 +1689,26 @@ public sealed class ItcIncrementalEvaluator
     /// room left; <paramref name="conflicts"/> is the overlap count of the
     /// returned room (<c>int.MaxValue</c> when nothing is placeable).
     /// </summary>
+    /// <summary>
+    /// Classes currently placed in <paramref name="r"/>, in room-chain order, at most
+    /// <paramref name="cap"/> of them. This is the ruin seed for the ITC ruin-and-recreate:
+    /// one room is a natural cluster because every member competes for the same resource.
+    /// </summary>
+    internal int CollectClassesInRoom(int r, List<int> into, HashSet<int> seen, int cap)
+    {
+        if (r < 0 || r >= _roomHead.Length)
+            return 0;
+        int added = 0;
+        for (int cj = _roomHead[r]; cj >= 0 && added < cap; cj = _roomNext[cj])
+        {
+            if (!seen.Add(cj))
+                continue;
+            into.Add(cj);
+            added++;
+        }
+        return added;
+    }
+
     internal int FindBestRoomIgnoring(int ci, int k, HashSet<int>? ignored, out int conflicts)
     {
         conflicts = int.MaxValue;
@@ -1659,8 +1845,8 @@ public sealed class ItcIncrementalEvaluator
     /// polish. Every step goes through <see cref="TransitionRoomOnly"/>, so the
     /// running room totals stay exact.
     /// </summary>
-    internal long RunRoomConflictRepairBfs(int maxDepth = 5, int maxPasses = 64)
-        => TryRepairAllRoomConflictsBfs(maxDepth, maxPasses);
+    internal long RunRoomConflictRepairBfs(int maxDepth = 5, int maxPasses = 64, long deadlineTicks = long.MaxValue)
+        => TryRepairAllRoomConflictsBfs(maxDepth, maxPasses, deadlineTicks);
 
     /// <summary>
     /// True when <paramref name="r"/> is an allowed room for <paramref name="ci"/> at
@@ -2908,11 +3094,69 @@ public sealed class ItcIncrementalEvaluator
             return ma != 0 ? ma : a.CompareTo(b);
         });
 
+        bool fastFill = _owner?.Parameters?.ItcInitFastFill == true;
+        int bfsCap = fastFill ? Math.Max(0, _owner!.Parameters!.ItcInitBfsCap) : int.MaxValue;
+        int bfsUsed = 0;
+
         Span<int> peerRooms = stackalloc int[16];
         foreach (int ci in order)
         {
+            int k0 = _chosenTime[ci];
+            int pickedCheap = -1;
+            if (fastFill)
+            {
+                // A free room first. The historical order ran a depth-5 BFS for every single
+                // class without a room, which is ~2400 BFS runs on iku-fal17 and consumed the
+                // whole 60/180 s budget before the search even started.
+                var free = _model.CandAllowedRooms[k0];
+                if (!InitRoomBfsAllowed())
+                {
+                    // Out of init budget: take the cheapest allowed room without scanning. The
+                    // schedule stays complete and OP:16 repairs the conflicts during the search,
+                    // which is far better than burning the whole run budget before iteration 0.
+                    pickedCheap = free.Length > 0 ? free[0] : -1;
+                    if (pickedCheap >= 0)
+                    {
+                        _chosenRoom[ci] = pickedCheap;
+                        LinkIntoRoom(ci, pickedCheap);
+                        continue;
+                    }
+                }
+                int picked = -1;
+                // The room chain is long on iku (173 meetings per room over the season), so the
+                // overlap probe is not free; a bounded prefix of the allowed set is the whole
+                // point of the fast path.
+                int scan = Math.Min(free.Length, 32);
+                for (int fi = 0; fi < scan; fi++)
+                {
+                    if (CountRoomOverlaps(ci, k0, free[fi], out _) == 0)
+                    {
+                        picked = free[fi];
+                        break;
+                    }
+                }
+                if (picked >= 0)
+                {
+                    _chosenRoom[ci] = picked;
+                    LinkIntoRoom(ci, picked);
+                    continue;
+                }
+                if (bfsUsed < bfsCap && InitRoomBfsAllowed())
+                {
+                    bfsUsed++;
+                    if (TryRepairRoomConflictsBfs(ci, 5))
+                        continue;
+                }
+                // Greedy fallback, also bounded.
+                if (free.Length > 0)
+                {
+                    _chosenRoom[ci] = free[0];
+                    LinkIntoRoom(ci, free[0]);
+                    continue;
+                }
+            }
             // Chain first: a short augmenting path beats a greedy pick that steals a room.
-            if (TryRepairRoomConflictsBfs(ci, 5))
+            else if (TryRepairRoomConflictsBfs(ci, 5))
                 continue;
 
             int k = _chosenTime[ci];
@@ -3094,16 +3338,23 @@ public sealed class ItcIncrementalEvaluator
     /// Runs the augmenting-path repair over every class that still conflicts.
     /// Returns how many conflicts were removed.
     /// </summary>
-    private long TryRepairAllRoomConflictsBfs(int maxDepth, int maxPasses = 2)
+    private long TryRepairAllRoomConflictsBfs(int maxDepth, int maxPasses = 2, long deadlineTicks = long.MaxValue)
     {
         if (!_jointRooms || _roomConf <= 0)
             return 0;
         long start = _roomConf;
         for (int pass = 0; pass < maxPasses && _roomConf > 0; pass++)
         {
+            if (Stopwatch.GetTimestamp() >= deadlineTicks)
+                break;
             bool moved = false;
             for (int ci = 0; ci < _model.ClassCount && _roomConf > 0; ci++)
             {
+                // One depth-N BFS costs ~1.2 s on iku-fal17 (214 rooms, 37044 meetings).
+                // Without a per-call deadline a single OP:16 call ran for 123 s and the whole
+                // 60 s search budget was spent inside iteration 0.
+                if (Stopwatch.GetTimestamp() >= deadlineTicks)
+                    break;
                 int k = _chosenTime[ci];
                 int r = _chosenRoom[ci];
                 if (k < 0 || r < 0 || !_model.HasRoom[ci]) continue;

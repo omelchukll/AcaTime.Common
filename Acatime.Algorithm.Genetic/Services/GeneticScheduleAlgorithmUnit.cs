@@ -67,6 +67,14 @@ public class GeneticScheduleAlgorithmUnit
     private int _liveBaseEstimate;
     private int _liveStagnation;
     private int _liveBestStagnation;
+    private readonly System.Diagnostics.Stopwatch _searchStopwatch = new();
+    private readonly long[] _lastDispatchIteration = Enumerable.Repeat(-1L, 17).ToArray();
+    private long _initTotalMs;
+    private long _searchIterations;
+    private long _plateauSlackZeroIters;
+    private long _plateauSlackHotIters;
+    private long _plateauSlackLast;
+    private long _plateauSlackMax;
     private ContextualMetaController? _metaController;
     private readonly object _metaControllerLock = new();
     private double _cachedD0Frac;
@@ -445,8 +453,10 @@ public class GeneticScheduleAlgorithmUnit
             // search (HGT/delta transfer). Strategic-action forks discard their
             // offspring, so skip this expensive bookkeeping there.
             ScheduleGenome? beforeGenome = null;
-            if (!_collectingStrategicAction)
+            if (!_collectingStrategicAction && !Parameters.ItcSkipGenomeDelta)
             {
+                // Rebuilding a genome over every slot costs ~12000 copies per iteration on
+                // lums and only feeds HGT/delta transfer, which the itc runs never read.
                 beforeGenome = ScheduleGenome.FromSlots(
                     individual.Slots.Values.Where(x => x.IsAssigned).Select(x => x.ScheduleSlot),
                     individual.currentEstimation);
@@ -474,7 +484,7 @@ public class GeneticScheduleAlgorithmUnit
             {
                 individual.TryRoomPolish(
                     Parameters.ItcRoomPolishMaxClasses,
-                    Parameters.ItcRoomPolishBudgetMs,
+                    Parameters.ItcDeterministicEnabled ? long.MaxValue : Parameters.ItcRoomPolishBudgetMs,
                     CurrentPlateauSlack());
             }
 
@@ -513,7 +523,7 @@ public class GeneticScheduleAlgorithmUnit
             }
             else
             {
-                operation = ChooseOperation(iteration);
+                operation = ChooseOperation(iteration, individual);
                 if (Models.Genetic.Individual.ItcMoveDiag.Enabled)
                     Models.Genetic.Individual.ItcMoveDiag.OpTag = operation;
                 _operations.Run(operation, individual, output);
@@ -606,7 +616,7 @@ public class GeneticScheduleAlgorithmUnit
         /// while a switch_portfolio action is being measured; it never leaks
         /// into the live search.
         /// </summary>
-        private int ChooseOperation(int iteration)
+        private int ChooseOperation(int iteration, Individual individual)
         {
             if (Parameters.OnlyOperation >= 0)
                 return Parameters.OnlyOperation;
@@ -624,12 +634,19 @@ public class GeneticScheduleAlgorithmUnit
 
             if (string.Equals(Parameters.Adapter, "itc", StringComparison.OrdinalIgnoreCase))
             {
+                if (Parameters.ExtraItcOperators >= 6 && Parameters.ItcPeriodicFairDispatch)
+                    return ChooseOperationFair(iteration, individual);
                 if (Parameters.ExtraItcOperators >= 6)
                 {
                     // OP:16 only runs while the schedule is still hard-infeasible; it
                     // takes precedence because no improving search can start before
                     // the hard violations are gone.
-                    if (Parameters.ItcFeasibilityRepairEnabled &&
+                    // OP:16 can only pay on an infeasible schedule. Its period (3) divides
+                    // OP:14's (36), so on lums it was also silently starving OP:14: it owned
+                    // iteration 0, 36, 72, ... and OP:14 never ran even once.
+                    bool repairUseful = !Parameters.ItcSkipUselessOps || NeedsFeasibilityRepair(individual);
+                    if (repairUseful &&
+                        Parameters.ItcFeasibilityRepairEnabled &&
                         Parameters.ItcFeasibilityRepairPeriod > 0 &&
                         iteration % Parameters.ItcFeasibilityRepairPeriod == 0)
                         return 16;
@@ -645,6 +662,14 @@ public class GeneticScheduleAlgorithmUnit
                             return 9 + (iteration % 4);
                         return 14;
                     }
+                    // OP:14 is starved when its period is a multiple of OP:16's. Lending it
+                    // the OP:15 slot keeps it alive without touching any period.
+                    if (Parameters.ItcSkipUselessOps &&
+                        Parameters.ItcFeasibilityRepairEnabled &&
+                        Parameters.ItcFeasibilityRepairPeriod > 0 &&
+                        Parameters.ItcMacroLnsPeriod % Parameters.ItcFeasibilityRepairPeriod == 0 &&
+                        iteration % Parameters.ItcFeasibilityRepairPeriod == Parameters.ItcFeasibilityRepairPeriod - 1)
+                        return 14;
                     // OP:15 (opt-in) rides on its own period: it is the only operator
                     // that can move a hard-saturated grid (lums/iku), and it stays
                     // inside a budget.
@@ -652,7 +677,9 @@ public class GeneticScheduleAlgorithmUnit
                         Parameters.ItcTimeSwapPeriod > 0 &&
                         iteration % Parameters.ItcTimeSwapPeriod == 0)
                         return 15;
-                    return 9 + (iteration % 4);
+                    return Parameters.ItcSkipUselessOps
+                        ? PickUsefulFallback(iteration)
+                        : 9 + (iteration % 4);
                 }
                 var nItc = Math.Clamp(3 + Math.Max(0, Parameters.ExtraItcOperators - 3), 3, 5);
                 return 9 + (iteration % nItc);
@@ -661,6 +688,104 @@ public class GeneticScheduleAlgorithmUnit
             return Parameters.AdaptiveOperationPortfolio
                 ? SelectOperation()
                 : iteration % (9 + Math.Clamp(Parameters.ExtraItcOperators, 0, 5));
+        }
+
+        /// <summary>
+        /// Periodic dispatch without first-wins. Every operator whose period claims this
+        /// iteration joins a queue, and the one that has waited longest is served. The
+        /// historical chain let OP:16 (period 3) preempt OP:14 (period 36) on every single
+        /// iteration OP:14 could have used, because 36 % 3 == 0.
+        /// </summary>
+        private int ChooseOperationFair(int iteration, Individual individual)
+        {
+            Span<int> claims = stackalloc int[3];
+            int n = 0;
+            bool repairUseful = !Parameters.ItcSkipUselessOps || NeedsFeasibilityRepair(individual);
+            if (repairUseful &&
+                Parameters.ItcFeasibilityRepairEnabled &&
+                Parameters.ItcFeasibilityRepairPeriod > 0 &&
+                iteration % Parameters.ItcFeasibilityRepairPeriod == 0)
+                claims[n++] = 16;
+            if (iteration % CurrentOp14Period() == 0 && !Op14TooLate())
+                claims[n++] = 14;
+            if (Parameters.ItcTimeSwapEnabled &&
+                Parameters.ItcTimeSwapPeriod > 0 &&
+                iteration % Parameters.ItcTimeSwapPeriod == 0)
+                claims[n++] = 15;
+
+            if (n == 0)
+                return Parameters.ItcSkipUselessOps ? PickUsefulFallback(iteration) : 9 + (iteration % 4);
+
+            int chosen = claims[0];
+            long bestWait = iteration - _lastDispatchIteration[chosen];
+            for (int i = 1; i < n; i++)
+            {
+                long wait = iteration - _lastDispatchIteration[claims[i]];
+                if (wait > bestWait)
+                {
+                    bestWait = wait;
+                    chosen = claims[i];
+                }
+            }
+            _lastDispatchIteration[chosen] = iteration;
+            return chosen;
+        }
+
+        private bool Op14TooLate()
+            => Parameters.ItcMacroLnsMaxProgressFrac > 0 &&
+               Parameters.TimeoutInSeconds > 0 &&
+               _runStopwatch.ElapsedMilliseconds >
+               Parameters.ItcMacroLnsMaxProgressFrac * Parameters.TimeoutInSeconds * 1000.0;
+
+        /// <summary>
+        /// True when the search itself (not the process) has used up
+        /// <see cref="AlgorithmParams.TimeoutInSeconds"/>. Only enforced when
+        /// <see cref="AlgorithmParams.ItcBudgetFromSearchStart"/> is on; otherwise the outer
+        /// cancellation token keeps the historical behaviour.
+        /// </summary>
+        private bool SearchBudgetExceeded()
+        {
+            if (!Parameters.ItcBudgetFromSearchStart || Parameters.TimeoutInSeconds <= 0)
+                return false;
+            return _searchStopwatch.ElapsedMilliseconds >= Parameters.TimeoutInSeconds * 1000L;
+        }
+
+        /// <summary>
+        /// True while the live schedule still carries a hard violation or a room conflict.
+        /// Cheap (three cached counters); only used to decide whether OP:16 is worth a slot.
+        /// </summary>
+        private static bool NeedsFeasibilityRepair(Individual individual)
+        {
+            var eval = individual.ItcEvaluatorOrNull;
+            if (eval == null)
+                return true;
+            return eval.CurrentHardViolations > 0 || eval.RoomConflicts > 0;
+        }
+
+        /// <summary>
+        /// Rotation 9/10/11/12 (the itc fallback), skipping any operator that has already burned
+        /// <see cref="AlgorithmParams.ItcUselessOpProbeCalls"/> calls without a single reward.
+        /// On lums OP:10/OP:11/OP:12 spent 617 calls each for exactly zero.
+        /// </summary>
+        private int PickUsefulFallback(int iteration)
+        {
+            int historical = 9 + (iteration % 4);
+            if (historical >= operationAttempts.Length)
+                return historical;
+            int probe = Math.Max(1, Parameters.ItcUselessOpProbeCalls);
+            if (operationAttempts[historical] < probe || operationRewards[historical] > 0)
+                return historical;
+            for (int step = 1; step < 4; step++)
+            {
+                int op = 9 + ((iteration + step) % 4);
+                if (op >= operationAttempts.Length)
+                    continue;
+                if (operationAttempts[op] < probe || operationRewards[op] > 0)
+                    return op;
+            }
+            // Everything is rewardless: keep the historical rotation instead of collapsing
+            // every slot onto one operator (OP:9 is the slowest and would eat the budget).
+            return historical;
         }
 
         private int SelectOperation()
@@ -717,6 +842,17 @@ public class GeneticScheduleAlgorithmUnit
             Diagnostics.BasinDiag.Init(Parameters.BasinDiagFile);
             Diagnostics.OnlineBasinEscape.Reset(Parameters);
             _runStopwatch.Restart();
+            if (Parameters.ItcDeterministicEnabled)
+                _random = new Random(Parameters.RandomSeed != 0 ? Parameters.RandomSeed : 12345);
+            _searchStopwatch.Reset();
+            Models.Genetic.Individual.ResetItcTelemetry();
+            Models.Genetic.Individual.ItcConsistency.Reset();
+            Services.CheapEval.ItcIncrementalEvaluator.ResetInitProfiling();
+            Array.Fill(_lastDispatchIteration, -1L, 0, _lastDispatchIteration.Length);
+            _searchIterations = 0;
+            Interlocked.Exchange(ref _plateauSlackHotIters, 0);
+            Interlocked.Exchange(ref _plateauSlackZeroIters, 0);
+            Interlocked.Exchange(ref _plateauSlackMax, 0);
             _trajectoryLastMs = 0;
             _trajectoryWriter = null;
             _trajectoryPoints.Clear();
@@ -858,6 +994,15 @@ public class GeneticScheduleAlgorithmUnit
             best.currentEstimation = baseEstimate;
             
             var geneticIterations = iterationsOverride ?? Parameters.GeneticIterations;
+            // Init is now measured and reported on its own: on iku-fal17 it used to eat the
+            // whole run budget before the first iteration, and the exported "result" was an
+            // untouched seed.
+            _initTotalMs = _runStopwatch.ElapsedMilliseconds;
+            _searchStopwatch.Restart();
+            logger.LogInformation(
+                $"ITC-INIT: totalMs={_initTotalMs} modelMs={Services.CheapEval.ItcIncrementalEvaluator.ModelBuildMs}" +
+                $" {Services.CheapEval.ItcIncrementalEvaluator.InitProfilingSummary()}" +
+                $" baseEstimate={baseEstimate}");
             logger.LogInformation($"ПОЧАТОК ГЕН АЛГОРИТМУ. КІЛЬКІСТЬ ІТЕРАЦІЙ {geneticIterations}");
             var stagnation = 0;
             var bestStagnation = 0;
@@ -889,6 +1034,14 @@ public class GeneticScheduleAlgorithmUnit
             var operationIndex = 0;
             for (var i = 0; i < geneticIterations && !cancelToken.IsCancellationRequested; i++)
             {
+                if (SearchBudgetExceeded())
+                {
+                    logger.LogInformation(
+                        $"ITC-SEARCH-BUDGET: stopping at iteration {i} after {_searchStopwatch.ElapsedMilliseconds} ms of search" +
+                        $" (init was {_initTotalMs} ms of the {Parameters.TimeoutInSeconds}s run budget)");
+                    break;
+                }
+                _searchIterations = i;
                 _liveStagnation = stagnation;
                 _liveBestStagnation = bestStagnation;
                 _liveBestEstimate = bestEstimate;
@@ -1307,6 +1460,7 @@ public class GeneticScheduleAlgorithmUnit
                     // якого бракувало скелету (док. ILS-AND-SEEDS: TryPerturb
                     // давав або близнюків, або обриви −50k..−90k).
                     var usedLatentKick = false;
+                    var usedRuin = false;
                     Individual? damaged = null;
                     var latentMinStag = Parameters.MoveJevJepaLatentIlsMinStagnation;
                     if (Parameters.MoveJevJepaEnabled &&
@@ -1326,6 +1480,7 @@ public class GeneticScheduleAlgorithmUnit
                             _liveBaseEstimate,
                             _onlineLatentAdapter);
                         usedLatentKick = damaged != null;
+                        usedRuin = false;
                     }
                     if (damaged == null && Diagnostics.OnlineBasinEscape.Enabled &&
                         population[0]._itcEvaluator != null)
@@ -1361,6 +1516,25 @@ public class GeneticScheduleAlgorithmUnit
                             }
                         }
                     }
+                    // Real ITC perturbation. The series-mode kick moves IlsKickSeriesCount
+                    // "series", and in ITC one series == one class, which is why every episode
+                    // logged "приймаємо втрату X -> X" — a literal no-op.
+                    if (damaged == null && Parameters.ItcRuinRecreateEnabled &&
+                        population[0].ItcEvaluatorOrNull != null)
+                    {
+                        int ruinMin = Math.Max(2, Parameters.ItcRuinRecreateMin);
+                        int ruinMax = Math.Max(ruinMin, Parameters.ItcRuinRecreateMax);
+                        var ruined = population[0].TryItcRuinRecreate(
+                            ruinMin,
+                            ruinMax,
+                            Math.Max(0, Parameters.DestroyRepairMaxAcceptedLoss),
+                            _random);
+                        if (ruined != null)
+                        {
+                            damaged = ruined;
+                            usedRuin = true;
+                        }
+                    }
                     damaged ??= Parameters.IlsChainKickLoss > 0
                         ? population[0].TryChainPerturb(
                             600,
@@ -1385,7 +1559,10 @@ public class GeneticScheduleAlgorithmUnit
                         Diagnostics.BasinDiag.IlsStart(ilsEpisodes, bestEstimate, ilsStartScore);
                         population = new List<Individual> { damaged };
                         stagnation = 0;
-                        var kickDesc = usedLatentKick
+                        var kickDesc = usedRuin
+                            ? $"(itc ruin-and-recreate, втрата {bestEstimate - ilsStartScore}, " +
+                              $"класів {Models.Genetic.Individual.ItcRuinClassesRemoved}, серій-ні {Parameters.IlsKickSeriesCount})"
+                            : usedLatentKick
                             ? $"(latent-chain-kick, втрата {bestEstimate - ilsStartScore}, поріг {(Parameters.IlsChainKickLoss > 0 ? Parameters.IlsChainKickLoss : Parameters.DestroyRepairMaxAcceptedLoss)})"
                             : (Parameters.IlsChainKickLoss > 0
                                 ? $"(chain-kick, втрата {bestEstimate - ilsStartScore}, поріг {Parameters.IlsChainKickLoss})"
@@ -1507,10 +1684,28 @@ public class GeneticScheduleAlgorithmUnit
                 logger.LogInformation(
                     $"FINISH-DIAG-SYNC: missingCandidates={best._itcEvaluator.LastSyncMissingCandidates} missingRooms={best._itcEvaluator.LastSyncMissingRooms}");
                 if (Environment.GetEnvironmentVariable("ITC_DIAG_CONF") == "1")
-                {
                     logger.LogInformation($"FINISH-DIAG-CONF: {best._itcEvaluator.ConflictedClassSummary(24)}");
-                    logger.LogInformation($"ITC-MOVES: {Models.Genetic.Individual.ItcMoveDiag.Summary()}");
+                if (Parameters.ItcTimeSwapEnabled)
+                {
+                    // Always reported when OP:15 is on: "slackWins=0" is the one number that
+                    // decides whether the plateau acceptance works at all, and it used to be
+                    // behind a diagnostic env var that the sweeps never set.
                     logger.LogInformation($"ITC-SWAP: {Models.Genetic.Individual.ItcSwapTelemetry()}");
+                    logger.LogInformation($"ITC-SWAP-PASS: {Models.Genetic.Individual.ItcSwapPassStats.Summary()}");
+                    logger.LogInformation(
+                        $"ITC-PLATEAU: trigger={Parameters.ItcPlateauStagnationTrigger}" +
+                        $" reheat={Parameters.ItcPlateauReheatAfter} start={Parameters.ItcPlateauSlackStart}" +
+                        $" slackIters={Interlocked.Read(ref _plateauSlackHotIters)}" +
+                        $" zeroIters={Interlocked.Read(ref _plateauSlackZeroIters)}" +
+                        $" maxSlack={Interlocked.Read(ref _plateauSlackMax)}");
+                    logger.LogInformation($"ITC-CONSISTENCY: {Models.Genetic.Individual.ItcConsistency.Summary()}");
+                    logger.LogInformation($"ITC-RUIN: {Models.Genetic.Individual.ItcRuinTelemetry()}" +
+                        (Models.Genetic.Individual.ItcRuinLastError.Length > 0
+                            ? $" lastError={Models.Genetic.Individual.ItcRuinLastError}" : ""));
+                }
+                if (Environment.GetEnvironmentVariable("ITC_DIAG_CONF") == "1")
+                {
+                    logger.LogInformation($"ITC-MOVES: {Models.Genetic.Individual.ItcMoveDiag.Summary()}");
                     logger.LogInformation($"ITC-REPAIR: {Models.Genetic.Individual.ItcRepairTelemetry()}");
                 }
             }
@@ -1536,7 +1731,27 @@ public class GeneticScheduleAlgorithmUnit
                 logger.LogInformation(_conflictMemory.TelemetrySummary());
             if (_metaController != null)
                 logger.LogInformation($"META-CTRL: {_metaController.TelemetrySummary()}");
-            if (bestEstimate > baseEstimate && IsComplete(best))
+            // The run JSON is written straight from ScheduleSlot.Classroom, while the ITC
+            // evaluator keeps its own _chosenRoom. They only agree after a sync, and the sync
+            // used to live inside the "branch improved" gate below — so a branch that did not
+            // improve exported an iku schedule with 0 of 33600 rooms. Sync first, then check.
+            best._itcEvaluator?.ApplyRoomsToOwnerAndRebuildIndex();
+            if (best._itcEvaluator != null)
+            {
+                best._itcEvaluator.RoomExportCounts(out int withRoom, out int needRoom);
+                logger.LogInformation($"ROOM-EXPORT: withRoom={withRoom} needRoom={needRoom}");
+                if (needRoom > 0 && withRoom < needRoom)
+                    logger.LogError(
+                        $"ROOM-EXPORT-MISMATCH: exported {withRoom} rooms but {needRoom} meetings need one; " +
+                        "the run JSON will not match the evaluator breakdown");
+            }
+            // A branch that did not improve still owns a *complete, room-filled* schedule: the
+            // ITC evaluator fills rooms the seed never had (iku seeds carry zero classrooms),
+            // so dropping the branch here exported a roomless schedule and score.py then
+            // scored room cost 0. The ITC result is therefore always handed back when joint
+            // rooms are on; the caller still refuses to rank it above a better baseline.
+            bool itcExportable = best._itcEvaluator != null && Parameters.ItcJointRoomEnabled && IsComplete(best);
+            if ((bestEstimate > baseEstimate || itcExportable) && IsComplete(best))
             {
                 AcceptedDeltaEvents = best.DeltaEvents.ToList();
                 logger.LogInformation($"ДО АЛГОРИМУ: {baseEstimate} ПІСЛЯ АЛГОРИТМУ {bestEstimate}");
@@ -1548,7 +1763,6 @@ public class GeneticScheduleAlgorithmUnit
 
                 if (best._itcEvaluator != null)
                 {
-                    best._itcEvaluator.ApplyRoomsToOwner();
                     logger.LogInformation(
                         $"ITC-INC: {Services.CheapEval.ItcIncrementalEvaluator.ProfilingSummary()} | {best._itcEvaluator.BreakdownSummary()}");
                     if (Interlocked.Read(ref Models.Genetic.Individual.LnsCalls) > 0)
@@ -2006,6 +2220,29 @@ public class GeneticScheduleAlgorithmUnit
         {
             if (!Parameters.ItcPlateauAcceptEnabled || Parameters.ItcPlateauSlackStart <= 0)
                 return 0;
+
+            // Stagnation-driven sawtooth. A clock-based window is useless on lums: every
+            // improvement lands inside the first second, so by the time the search reaches
+            // the flat part the slack has already cooled to zero (measured slackWins=0).
+            int trigger = Parameters.ItcPlateauStagnationTrigger;
+            if (trigger > 0)
+            {
+                int flat = _liveBestStagnation;
+                if (flat < trigger)
+                {
+                    Interlocked.Increment(ref _plateauSlackZeroIters);
+                    return 0;
+                }
+                int span = Math.Max(1, Parameters.ItcPlateauReheatAfter);
+                int pos = (flat - trigger) % span;
+                int saw = (int)Math.Round(Parameters.ItcPlateauSlackStart * (1.0 - (double)pos / span));
+                Interlocked.Increment(ref _plateauSlackHotIters);
+                Interlocked.Exchange(ref _plateauSlackLast, saw);
+                if (saw > Interlocked.Read(ref _plateauSlackMax))
+                    Interlocked.Exchange(ref _plateauSlackMax, saw);
+                return saw;
+            }
+
             if (Parameters.TimeoutInSeconds <= 0)
                 return 0;
             double coolFrac = Parameters.ItcPlateauCoolFrac;
@@ -2222,7 +2459,7 @@ public class GeneticScheduleAlgorithmUnit
                                 (Parameters.ItcTimeSwapNeutralMinStagnation > 0 &&
                                  _liveStagnation >= Parameters.ItcTimeSwapNeutralMinStagnation);
             var res = individual.TryItcTimeSwap(
-                Parameters.ItcTimeSwapBudgetMs,
+                Parameters.ItcDeterministicEnabled ? long.MaxValue : Parameters.ItcTimeSwapBudgetMs,
                 Parameters.ItcTimeSwapHotClasses,
                 Parameters.ItcTimeSwapCandLimit,
                 allowNeutral,

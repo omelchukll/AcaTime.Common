@@ -2159,6 +2159,12 @@ public partial class Individual
     }
 
     /// <summary>
+    /// The ITC incremental evaluator this individual is driven by, or null outside the itc
+    /// adapter. Read-only view for operator-selection decisions.
+    /// </summary>
+    internal ItcIncrementalEvaluator? ItcEvaluatorOrNull => _itcEvaluator;
+
+    /// <summary>
     /// Трек B1: внутрішньопошуковий Room Polish поверх точного інкрементального
     /// evaluator-а (1-move re-opt + 2-opt swap, лише conf==0, roomConf=0 і
     /// hard SameRoom не порушуються). In-place: після успіху синхронізує кімнати
@@ -2243,6 +2249,40 @@ public partial class Individual
     internal static long ItcSwapNoCheaper, ItcSwapMultiBlocker, ItcSwapUnitFail, ItcSwapRoomFail, ItcSwapNoGain,
         ItcSwapApplyThrow, ItcSwapSyncRoomFail, ItcSwapScored, ItcSwapBestNeg;
 
+    /// <summary>
+    /// Zero the OP:15/ruin counters. Called once per run so a multi-branch run does not
+    /// report the sum of every branch under the last branch's headline.
+    /// </summary>
+    internal static void ResetItcTelemetry()
+    {
+        Interlocked.Exchange(ref ItcSwapCalls, 0);
+        Interlocked.Exchange(ref ItcSwapWins, 0);
+        Interlocked.Exchange(ref ItcSwapNeutralWins, 0);
+        Interlocked.Exchange(ref ItcSwapSlackWins, 0);
+        Interlocked.Exchange(ref ItcSwapPairTries, 0);
+        Interlocked.Exchange(ref ItcSwapTicks, 0);
+        Interlocked.Exchange(ref ItcSwapTotalGain, 0);
+        Interlocked.Exchange(ref ItcSwapNoCheaper, 0);
+        Interlocked.Exchange(ref ItcSwapMultiBlocker, 0);
+        Interlocked.Exchange(ref ItcSwapUnitFail, 0);
+        Interlocked.Exchange(ref ItcSwapRoomFail, 0);
+        Interlocked.Exchange(ref ItcSwapNoGain, 0);
+        Interlocked.Exchange(ref ItcSwapApplyThrow, 0);
+        Interlocked.Exchange(ref ItcSwapSyncRoomFail, 0);
+        Interlocked.Exchange(ref ItcSwapScored, 0);
+        Interlocked.Exchange(ref ItcSwapBestNeg, 0);
+        Interlocked.Exchange(ref ItcRuinCalls, 0);
+        Interlocked.Exchange(ref ItcRuinAccepted, 0);
+        Interlocked.Exchange(ref ItcRuinRejected, 0);
+        Interlocked.Exchange(ref ItcRuinRolledBack, 0);
+        Interlocked.Exchange(ref ItcRuinNoPlacement, 0);
+        Interlocked.Exchange(ref ItcRuinThrow, 0);
+        Interlocked.Exchange(ref ItcRuinClassesRemoved, 0);
+        Interlocked.Exchange(ref ItcRuinMagnitude, 0);
+        ItcSwapSlackHistogram.Reset();
+        ItcRuinLastError = "";
+    }
+
     internal static string ItcSwapTelemetry() =>
         $"swapCalls={Interlocked.Read(ref ItcSwapCalls)} pairTries={Interlocked.Read(ref ItcSwapPairTries)}" +
         $" wins={Interlocked.Read(ref ItcSwapWins)} neutralWins={Interlocked.Read(ref ItcSwapNeutralWins)}" +
@@ -2253,7 +2293,71 @@ public partial class Individual
         $" noGain={Interlocked.Read(ref ItcSwapNoGain)}]" +
         $" scored={Interlocked.Read(ref ItcSwapScored)} bestNegDelta={Interlocked.Read(ref ItcSwapBestNeg)}" +
         $" applyThrow={Interlocked.Read(ref ItcSwapApplyThrow)} syncRoom={Interlocked.Read(ref ItcSwapSyncRoomFail)}" +
-        $" ms={Interlocked.Read(ref ItcSwapTicks) * 1000.0 / Stopwatch.Frequency:F1}";
+        $" ms={Interlocked.Read(ref ItcSwapTicks) * 1000.0 / Stopwatch.Frequency:F1}" +
+        $" | {ItcSwapSlackHistogram.Summary()}";
+
+    /// <summary>
+    /// Loss histogram of the OP:15 pair trials, split by verdict, each bucket carrying the
+    /// slack that was in force when the trial was scored. Without it a "slackWins=0" report
+    /// cannot tell a wrong acceptance predicate from a neighbourhood that never offered a
+    /// worsening candidate in the first place.
+    /// </summary>
+    internal static class ItcSwapSlackHistogram
+    {
+        private static readonly long[] Accepted = new long[8];
+        private static readonly long[] Rejected = new long[8];
+        private static readonly long[] AcceptedSlack = new long[8];
+        private static readonly long[] RejectedSlack = new long[8];
+        private static readonly string[] Labels = { "0", "1-10", "11-25", "26-50", "51-100", "101-150", "151-300", ">300" };
+
+        private static int Bucket(long loss) => loss <= 0 ? 0
+            : loss <= 10 ? 1
+            : loss <= 25 ? 2
+            : loss <= 50 ? 3
+            : loss <= 100 ? 4
+            : loss <= 150 ? 5
+            : loss <= 300 ? 6
+            : 7;
+
+        internal static void Record(long loss, int slack)
+        {
+            int b = Bucket(loss);
+            Interlocked.Increment(ref Accepted[b]);
+            Interlocked.Add(ref AcceptedSlack[b], slack);
+        }
+
+        internal static void RecordRejected(long loss, int slack)
+        {
+            int b = Bucket(loss);
+            Interlocked.Increment(ref Rejected[b]);
+            Interlocked.Add(ref RejectedSlack[b], slack);
+        }
+
+        internal static string Summary()
+        {
+            var sb = new System.Text.StringBuilder("slackHist[");
+            for (int i = 0; i < Labels.Length; i++)
+            {
+                long a = Interlocked.Read(ref Accepted[i]);
+                long r = Interlocked.Read(ref Rejected[i]);
+                if (a == 0 && r == 0)
+                    continue;
+                if (sb.Length > 10)
+                    sb.Append(' ');
+                sb.Append($"{Labels[i]}:ok={a}/sl{(a > 0 ? Interlocked.Read(ref AcceptedSlack[i]) / a : 0)}")
+                  .Append($",no={r}/sl{(r > 0 ? Interlocked.Read(ref RejectedSlack[i]) / r : 0)}");
+            }
+            return sb.Append(']').ToString();
+        }
+
+        internal static void Reset()
+        {
+            Array.Clear(Accepted);
+            Array.Clear(Rejected);
+            Array.Clear(AcceptedSlack);
+            Array.Clear(RejectedSlack);
+        }
+    }
 
     /// <summary>
     /// One OP:15 attempt: find a single hard blocker B of a cheaper time of a hot
@@ -2283,6 +2387,9 @@ public partial class Individual
 
         long t0 = Stopwatch.GetTimestamp();
         Interlocked.Increment(ref ItcSwapCalls);
+        _itcWorkLeft = Parameters != null && Parameters.ItcDeterministicEnabled
+            ? Parameters.ItcDeterministicWorkBudget
+            : long.MaxValue / 4;
         try
         {
             if (!isInit)
@@ -2332,7 +2439,19 @@ public partial class Individual
         int acceptSlack)
     {
         var blockers = new List<int>(4);
+        var (swapRng, swapShuffle) = SwapDiversify();
         int aLimit = Math.Min(topClasses.Count, Math.Max(1, hotClassLimit));
+        if (swapRng != null && topClasses.Count > 1)
+        {
+            // The regret sort is a total order, so without this every seed anchored on the
+            // same eight classes and produced the same trajectory.
+            int pool = Math.Min(topClasses.Count, Math.Max(2, aLimit * 3));
+            for (int i = pool - 1; i > 0; i--)
+            {
+                int j = swapRng.Next(i + 1);
+                (topClasses[i], topClasses[j]) = (topClasses[j], topClasses[i]);
+            }
+        }
         int candCap = Math.Max(1, candLimitPerClass);
 
         var sharedPending = new Dictionary<int, int>(8);
@@ -2358,9 +2477,11 @@ public partial class Individual
         if (relieved != null)
             return relieved;
 
+        // The two sub-passes above each set their own tag; the relocation loop needs its own.
+        ItcSwapPassStats.Current = 0;
         for (int ai = 0; ai < aLimit; ai++)
         {
-            if (sw.ElapsedMilliseconds >= budgetMs)
+            if (ItcBudgetExceeded(sw, budgetMs))
                 break;
 
             int a = topClasses[ai].ClassIdx;
@@ -2381,14 +2502,15 @@ public partial class Individual
 
             // Cheaper-or-equal times only: a swap must never buy time at the cost of
             // the objective, so the time penalty of the new slot is bounded by the old.
-            for (int kA = candStart; kA < candEnd && scannedA < candCap; kA++)
+            // A positive plateau slack widens this to a bounded worsening band,
+            // cheapest loss first (see BuildCandOrder).
+            int nCandA = BuildCandOrder(model, candStart, candEnd, kACur, acceptSlack,
+                swapRng, swapShuffle, ref _candScratchA);
+            for (int iA = 0; iA < nCandA && scannedA < candCap; iA++)
             {
-                if (sw.ElapsedMilliseconds >= budgetMs)
+                int kA = _candScratchA[iA];
+                if (ItcBudgetExceeded(sw, budgetMs))
                     return null;
-                if (kA == kACur)
-                    continue;
-                if (model.CandPenalty[kA] > model.CandPenalty[kACur])
-                    continue;
                 if (model.CandAllRoomsBlocked[kA] && UnitNeedsRoom(model, unitA))
                     continue;
 
@@ -2425,14 +2547,13 @@ public partial class Individual
                 int candEndB = model.CandOff[b + 1];
                 int scannedB = 0;
 
-                for (int kB = candStartB; kB < candEndB && scannedB < candCap; kB++)
+                int nCandB = BuildCandOrder(model, candStartB, candEndB, kBCur, acceptSlack,
+                    swapRng, swapShuffle, ref _candScratchB);
+                for (int iB = 0; iB < nCandB && scannedB < candCap; iB++)
                 {
-                    if (sw.ElapsedMilliseconds >= budgetMs)
+                    int kB = _candScratchB[iB];
+                    if (ItcBudgetExceeded(sw, budgetMs))
                         return null;
-                    if (kB == kBCur)
-                        continue;
-                    if (model.CandPenalty[kB] > model.CandPenalty[kBCur])
-                        continue;
                     if (model.CandAllRoomsBlocked[kB] && UnitNeedsRoom(model, unitB))
                         continue;
 
@@ -2490,13 +2611,15 @@ public partial class Individual
         bool mutateInPlace,
         int acceptSlack)
     {
+        ItcSwapPassStats.Current = 1;
+        var (swapRng, swapShuffle) = SwapDiversify();
         var pending = new Dictionary<int, int>(8);
         int partnerBudget = Math.Max(1, aLimit * 6);
         int partnersSeen = 0;
 
         for (int ai = 0; ai < aLimit; ai++)
         {
-            if (sw.ElapsedMilliseconds >= budgetMs)
+            if (ItcBudgetExceeded(sw, budgetMs))
                 break;
 
             int a = topClasses[ai].ClassIdx;
@@ -2512,7 +2635,7 @@ public partial class Individual
             var partners = model.HardNonRoomPairsOfClass[a];
             for (int pi = 0; pi < partners.Length; pi++)
             {
-                if (sw.ElapsedMilliseconds >= budgetMs)
+                if (ItcBudgetExceeded(sw, budgetMs))
                     return null;
                 if (++partnersSeen > partnerBudget)
                     return null;
@@ -2578,7 +2701,7 @@ public partial class Individual
                 if (rBCur >= 0) preferred[a] = rBCur;
 
                 var outcome = TryItcTimeSwapApply(
-                    eval, model, unitA, kAs, unitB, kBs, before, allowNeutral, mutateInPlace, preferred);
+                    eval, model, unitA, kAs, unitB, kBs, before, allowNeutral, mutateInPlace, preferred, acceptSlack);
                 if (outcome != null)
                     return outcome;
             }
@@ -2606,11 +2729,13 @@ public partial class Individual
     {
         if (!eval.JointRooms)
             return null;
+        ItcSwapPassStats.Current = 2;
+        var (swapRng, swapShuffle) = SwapDiversify();
         int candCap = Math.Max(1, candLimitPerClass);
 
         for (int ai = 0; ai < aLimit; ai++)
         {
-            if (sw.ElapsedMilliseconds >= budgetMs)
+            if (ItcBudgetExceeded(sw, budgetMs))
                 break;
 
             int a = topClasses[ai].ClassIdx;
@@ -2632,14 +2757,13 @@ public partial class Individual
             int candStart = model.CandOff[a];
             int candEnd = model.CandOff[a + 1];
             int scanned = 0;
-            for (int k = candStart; k < candEnd && scanned < candCap; k++)
+            int nCand = BuildCandOrder(model, candStart, candEnd, kCur, acceptSlack,
+                swapRng, swapShuffle, ref _candScratchC);
+            for (int ic = 0; ic < nCand && scanned < candCap; ic++)
             {
-                if (sw.ElapsedMilliseconds >= budgetMs)
+                int k = _candScratchC[ic];
+                if (ItcBudgetExceeded(sw, budgetMs))
                     return null;
-                if (k == kCur)
-                    continue;
-                if (model.CandPenalty[k] > model.CandPenalty[kCur])
-                    continue;
                 if (model.CandAllRoomsBlocked[k])
                     continue;
                 scanned++;
@@ -2718,14 +2842,17 @@ public partial class Individual
             {
                 Interlocked.Increment(ref ItcSwapWins);
                 Interlocked.Add(ref ItcSwapTotalGain, after - before);
+                ItcSwapPassStats.OnStrict();
             }
             else if (neutral)
             {
                 Interlocked.Increment(ref ItcSwapNeutralWins);
+                ItcSwapPassStats.OnNeutral();
             }
             else
             {
                 Interlocked.Increment(ref ItcSwapSlackWins);
+                ItcSwapPassStats.OnSlack();
             }
 
             if (mutateInPlace)
@@ -2733,11 +2860,13 @@ public partial class Individual
                 RebuildClassroomIndex();
                 currentEstimation = after;
                 keepOnThis = true;
+                ItcConsistency.Check(this, "OP:15 single-class");
                 return this;
             }
 
             var clone = CloneHelper.clone(this);
             clone.currentEstimation = after;
+            ItcConsistency.Check(clone, "OP:15 single-class(clone)");
             return clone;
         }
         catch
@@ -2797,6 +2926,446 @@ public partial class Individual
     /// when the exact incremental score improves (or, for a plateau escape, stays
     /// equal without new hard penalties).
     /// </summary>
+    /// <summary>
+    /// Accept/reject split per OP:15 pass. The aggregate counters cannot say which pass the
+    /// slack unlocked, and the three passes fail for completely different reasons
+    /// (relocation dies on rooms, exchange dies on cost, relief dies on the room gain).
+    /// </summary>
+    internal static class ItcSwapPassStats
+    {
+        private static readonly string[] Names = { "reloc", "exch", "relief" };
+        private static readonly long[] Strict = new long[3];
+        private static readonly long[] Neutral = new long[3];
+        private static readonly long[] Slack = new long[3];
+        private static readonly long[] Rejected = new long[3];
+
+        [ThreadStatic] internal static int Current;
+
+        internal static void OnStrict() => Interlocked.Increment(ref Strict[Current]);
+        internal static void OnNeutral() => Interlocked.Increment(ref Neutral[Current]);
+        internal static void OnSlack() => Interlocked.Increment(ref Slack[Current]);
+        internal static void OnReject() => Interlocked.Increment(ref Rejected[Current]);
+
+        internal static string Summary()
+        {
+            var sb = new System.Text.StringBuilder("swapPass[");
+            for (int i = 0; i < Names.Length; i++)
+            {
+                if (i > 0)
+                    sb.Append(' ');
+                sb.Append(Names[i]).Append(":strict=").Append(Interlocked.Read(ref Strict[i]))
+                  .Append(",neutral=").Append(Interlocked.Read(ref Neutral[i]))
+                  .Append(",slack=").Append(Interlocked.Read(ref Slack[i]))
+                  .Append(",rej=").Append(Interlocked.Read(ref Rejected[i]));
+            }
+            return sb.Append(']').ToString();
+        }
+    }
+
+    // ── ITC ruin-and-recreate (opt-in ILS perturbation) ───────────────────────
+    //
+    // The series-mode ILS perturbation moves IlsKickSeriesCount *series*, and in ITC one
+    // series IS one class, so the episode log read "приймаємо втрату 998503 -> 998503" —
+    // a literal no-op. This is the replacement: remove a real cluster (one room's worth of
+    // classes, topped up with the anchor's hard partners), then rebuild it greedily
+    // most-constrained-first, cheapest time first, room via FindBestRoomIgnoring.
+    internal static long ItcRuinCalls, ItcRuinAccepted, ItcRuinRejected, ItcRuinRolledBack,
+        ItcRuinClassesRemoved, ItcRuinMagnitude, ItcRuinNoPlacement, ItcRuinThrow;
+    internal static string ItcRuinLastError = "";
+
+    internal static string ItcRuinTelemetry() =>
+        $"ruinCalls={Interlocked.Read(ref ItcRuinCalls)} accept={Interlocked.Read(ref ItcRuinAccepted)}" +
+        $" reject={Interlocked.Read(ref ItcRuinRejected)} rollback={Interlocked.Read(ref ItcRuinRolledBack)}" +
+        $" noPlacement={Interlocked.Read(ref ItcRuinNoPlacement)} throw={Interlocked.Read(ref ItcRuinThrow)}" +
+        $" classes={Interlocked.Read(ref ItcRuinClassesRemoved)} magnitude={Interlocked.Read(ref ItcRuinMagnitude)}";
+
+    /// <summary>
+    /// Remove one cluster and rebuild it. Returns <c>this</c> (mutated in place) when the
+    /// rebuilt schedule is no worse than <paramref name="maxLoss"/> and never worse on hard
+    /// violations or room conflicts, otherwise the state is restored exactly and null is
+    /// returned.
+    /// </summary>
+    internal Individual? TryItcRuinRecreate(int minClasses, int maxClasses, int maxLoss, Random rng)
+    {
+        var eval = _itcEvaluator;
+        if (eval == null || maxClasses < 2)
+            return null;
+        Interlocked.Increment(ref ItcRuinCalls);
+        EnsureConflictIndexes();
+        var model = eval.Model;
+        int before = currentEstimation == int.MinValue ? Estimate() : currentEstimation;
+        long hardBefore = eval.HardPenaltyTotal;
+        long confBefore = eval.RoomConflicts;
+
+        var hot = new List<(int ClassIdx, long Regret)>(64);
+        var cliques = new List<(int CliqueIdx, long WCost)>(8);
+        eval.CollectLiveHotspots(hot, cliques);
+        if (hot.Count == 0)
+            return null;
+
+        int pool = Math.Min(hot.Count, Math.Max(2, 16));
+        int anchor = hot[rng.Next(pool)].ClassIdx;
+        int anchorRoom = eval.GetChosenRoom(anchor);
+        int cap = Math.Max(2, maxClasses);
+
+        var ruin = new List<int>(cap);
+        var seen = new HashSet<int>();
+        if (anchorRoom >= 0)
+            eval.CollectClassesInRoom(anchorRoom, ruin, seen, cap);
+        if (seen.Add(anchor))
+            ruin.Add(anchor);
+        // Top up with the anchor's hard partners: those are the classes whose feasibility
+        // depends on where the anchor lands, so moving the cluster without them is useless.
+        var partners = model.HardNonRoomPairsOfClass[anchor];
+        for (int i = 0; i < partners.Length && ruin.Count < cap; i++)
+        {
+            int pIdx = partners[i];
+            int pa = model.PairA[pIdx];
+            int b = pa == anchor ? model.PairB[pIdx] : pa;
+            if (b == anchor || !seen.Add(b))
+                continue;
+            ruin.Add(b);
+        }
+        if (ruin.Count < Math.Min(minClasses, 2))
+            return null;
+
+        // Most-constrained-first: a class with many hard partners has the fewest legal times,
+        // so it must pick before the easy ones take its slots (the "regret" of the greedy).
+        var order = new List<int>(ruin);
+        order.Sort((x, y) => model.HardNonRoomPairsOfClass[y].Length.CompareTo(model.HardNonRoomPairsOfClass[x].Length));
+
+        var trackers = new List<SlotTracker>();
+        foreach (int ci in ruin)
+            foreach (var t in eval.GetClassTrackers(ci))
+                if (t.IsAssigned)
+                    trackers.Add(t);
+        if (trackers.Count == 0)
+            return null;
+
+        var slotSnap = CaptureTouchedSnapshot(trackers);
+        var evalSnap = eval.CaptureClassStates(ruin);
+        var ignore = new HashSet<int>(ruin);
+        bool keep = false;
+        try
+        {
+            foreach (var t in trackers)
+                SetSlotUnAssigned(t);
+            eval.ApplyClassStatesExact(BuildUnassignedStates(ruin));
+
+            var states = new List<(int ClassIdx, int TimeK, int RoomR)>(ruin.Count);
+            foreach (int ci in order)
+            {
+                ignore.Remove(ci);
+                if (TryGreedyReplaceRuinClass(eval, model, ci, ignore, out int k, out int r))
+                    states.Add((ci, k, r));
+                else
+                {
+                    Interlocked.Increment(ref ItcRuinNoPlacement);
+                    Interlocked.Increment(ref ItcRuinRolledBack);
+                    return null;
+                }
+            }
+
+            // Two-phase write. The room grid of lums is saturated, so a rebuilt class usually
+            // has no conflict-free room at any cheap time; writing the room through
+            // SetSlotAssignedGenetic would throw "аудиторія вже зайнята". The time is written
+            // first with a null room, the rooms live in the evaluator, and
+            // RunRoomConflictRepairBfs + ApplyRoomsToOwner settle them afterwards.
+            foreach (var (ci, k, _) in states)
+            {
+                var arr = eval.GetClassTrackers(ci);
+                var domains = new DomainValue[arr.Length];
+                if (!model.TryGetCandidateDomains(k, domains))
+                {
+                    Interlocked.Increment(ref ItcRuinNoPlacement);
+                    Interlocked.Increment(ref ItcRuinRolledBack);
+                    return null;
+                }
+                for (int j = 0; j < arr.Length; j++)
+                {
+                    arr[j].ScheduleSlot.Classroom = null;
+                    SetSlotAssignedGenetic(arr[j], domains[j]);
+                }
+            }
+            eval.ApplyClassStatesExact(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(states));
+            if (eval.RoomConflicts > confBefore)
+                eval.RunRoomConflictRepairBfs(maxDepth: 5, maxPasses: 64);
+            int after = eval.Estimate();
+
+            bool ok = after >= before - maxLoss &&
+                      eval.HardPenaltyTotal <= hardBefore &&
+                      eval.RoomConflicts <= confBefore;
+            if (!ok)
+            {
+                Interlocked.Increment(ref ItcRuinRejected);
+                return null;
+            }
+
+            // Phase 3: write the settled rooms back through the normal DTO path, for the
+            // ruin's own classes only. A global ApplyRoomsToOwner() here would rewrite every
+            // slot in the schedule from inside one operator, and any class whose evaluator
+            // room had drifted from its DTO would leave assignedClassrooms inconsistent —
+            // measured as "аудиторія room#86 вже зайнята" thrown by a later restore.
+            foreach (var (ci, _, r) in states)
+            {
+                var dto = r >= 0 ? eval.GetRoomDto(r) : null;
+                var arr = eval.GetClassTrackers(ci);
+                for (int j = 0; j < arr.Length; j++)
+                {
+                    if (!arr[j].IsAssigned)
+                        continue;
+                    var dom = new DomainValue { Date = arr[j].ScheduleSlot.Date, PairNumber = arr[j].ScheduleSlot.PairNumber };
+                    SetSlotUnAssigned(arr[j]);
+                    arr[j].ScheduleSlot.Classroom = dto;
+                    SetSlotAssignedGenetic(arr[j], dom);
+                }
+            }
+            currentEstimation = after;
+            keep = true;
+            Interlocked.Increment(ref ItcRuinAccepted);
+            Interlocked.Add(ref ItcRuinClassesRemoved, ruin.Count);
+            if (after < before)
+                Interlocked.Add(ref ItcRuinMagnitude, before - after);
+            return this;
+        }
+        catch (Exception ex)
+        {
+            Interlocked.Increment(ref ItcRuinThrow);
+            Interlocked.Increment(ref ItcRuinRolledBack);
+            if (ItcRuinLastError.Length == 0)
+                ItcRuinLastError = ex.GetType().Name + ": " + ex.Message;
+            return null;
+        }
+        finally
+        {
+            if (!keep)
+            {
+                RestoreTouchedSnapshotAndEval(trackers, slotSnap, evalSnap);
+                RebuildClassroomIndex();
+                currentEstimation = before;
+            }
+        }
+    }
+
+    private static (int ClassIdx, int TimeK, int RoomR)[] BuildUnassignedStates(List<int> ruin)
+    {
+        var states = new (int ClassIdx, int TimeK, int RoomR)[ruin.Count];
+        for (int i = 0; i < ruin.Count; i++)
+            states[i] = (ruin[i], -1, -1);
+        return states;
+    }
+
+    /// <summary>
+    /// Greedy reinsertion of one ruined class: cheapest hard-clean time first, and a room
+    /// with zero overlaps against everything that is already back on the grid.
+    /// </summary>
+    private static bool TryGreedyReplaceRuinClass(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        int ci,
+        HashSet<int> stillUnassigned,
+        out int bestK,
+        out int bestR)
+    {
+        bestK = -1;
+        bestR = -1;
+        int candStart = model.CandOff[ci];
+        int candEnd = model.CandOff[ci + 1];
+        // The lums/iku room grid is saturated (12821 meetings over 97 rooms), so demanding a
+        // conflict-free room for every reinsertion fails: the first version rolled 39 of 39
+        // ruins back. The greedy therefore ranks by (conflicts, cost) and the caller runs the
+        // room-conflict BFS afterwards; the exact final check still decides acceptance.
+        long bestScore = long.MaxValue;
+        int bestConf = int.MaxValue;
+        for (int k = candStart; k < candEnd; k++)
+        {
+            long pen = (long)model.CandPenalty[k] * model.WeightTime;
+            if (pen > bestScore)
+                continue;
+            if (model.HasRoom[ci] && model.CandAllRoomsBlocked[k])
+                continue;
+            if (!eval.AreHardTimePairsSatisfied(ci, k, stillUnassigned))
+                continue;
+            int r = -1;
+            int conf = 0;
+            if (model.HasRoom[ci])
+            {
+                r = eval.FindBestRoomIgnoring(ci, k, stillUnassigned, out conf);
+                if (r < 0)
+                    continue;
+                pen += (long)model.WeightRoom * model.GetClassRoomPen(ci, r);
+            }
+            if (conf > bestConf)
+                continue;
+            if (conf == bestConf && pen >= bestScore)
+                continue;
+            bestConf = conf;
+            bestScore = pen;
+            bestK = k;
+            bestR = r;
+        }
+        return bestK >= 0;
+    }
+
+    // ── Deterministic budget + index/state consistency probe ───────────────────
+    // Wall-clock budgets make two runs of the same seed diverge; ItcDeterministicEnabled
+    // replaces them with a work counter so a fixed iteration budget is reproducible.
+    [ThreadStatic] private static long _itcWorkLeft;
+
+    private bool ItcBudgetExceeded(Stopwatch sw, long budgetMs)
+        => Parameters != null && Parameters.ItcDeterministicEnabled
+            ? _itcWorkLeft <= 0
+            : sw.ElapsedMilliseconds >= budgetMs;
+
+    /// <summary>
+    /// Post-move probe: the owner's <c>assignedClassrooms</c> index must agree with the
+    /// evaluator's <c>_chosenRoom</c>/<c>_chosenTime</c>. Enabled by ITC_DIAG_CONF=1 and reports
+    /// the first operator that breaks the invariant — the "аудиторія вже зайнята" exceptions
+    /// come from this drift, not from the move that throws.
+    /// </summary>
+    internal static class ItcConsistency
+    {
+        internal static long Checks, Failures;
+        internal static string FirstFailure = "";
+
+        internal static void Reset()
+        {
+            Interlocked.Exchange(ref Checks, 0);
+            Interlocked.Exchange(ref Failures, 0);
+            FirstFailure = "";
+        }
+
+        internal static void Check(Individual ind, string tag)
+        {
+            if (!ItcMoveDiag.Enabled)
+                return;
+            var eval = ind._itcEvaluator;
+            if (eval == null)
+                return;
+            Interlocked.Increment(ref Checks);
+            if (eval.CheckOwnerRoomIndex(out var detail))
+                return;
+            if (Interlocked.Increment(ref Failures) == 1)
+                FirstFailure = $"{tag} -> {detail}";
+        }
+
+        internal static string Summary() =>
+            $"consistency checks={Interlocked.Read(ref Checks)} failures={Interlocked.Read(ref Failures)}" +
+            (FirstFailure.Length > 0 ? $" first={FirstFailure}" : "");
+    }
+
+    // ── OP:15 candidate ordering ──────────────────────────────────────────────
+    // Three independent scratch buffers: the B-side (and the room-relief pass) build their
+    // order while the A-side order is still being walked.
+    [ThreadStatic] private static int[]? _candScratchA;
+    [ThreadStatic] private static int[]? _candScratchB;
+    [ThreadStatic] private static int[]? _candScratchC;
+
+    // Seedable RNG for the opt-in ITC diversification. Everything in the OP:15/OP:14 hot
+    // path used to be ordered by regret/index only, so all three seeds walked a
+    // byte-identical trajectory and reported the same 1427 / 693.
+    [ThreadStatic] private static Random? _itcRng;
+    [ThreadStatic] private static int _itcRngSeed = int.MinValue;
+
+    private static Random ItcRng(int seed)
+    {
+        int s = seed != 0 ? seed : 12345;
+        if (_itcRng == null || _itcRngSeed != s)
+        {
+            _itcRng = new Random(s);
+            _itcRngSeed = s;
+        }
+        return _itcRng;
+    }
+
+    /// <summary>
+    /// Candidate time indices of one class, in the order OP:15 should try them, written into
+    /// <paramref name="scratch"/> (grown on demand, reused across calls).
+    /// <para>
+    /// With <paramref name="slack"/> == 0 this is exactly the historical monotone scan: every
+    /// candidate whose time penalty does not exceed the current one, in candidate-index order,
+    /// with the current candidate excluded.
+    /// </para>
+    /// <para>
+    /// With a positive slack the neighbourhood is widened: after the non-worsening candidates,
+    /// every candidate that loses at most <paramref name="slack"/> time penalty is appended,
+    /// sorted cheapest loss first. Without this the plateau acceptance had literally nothing
+    /// to accept (measured: slackWins=0 over a full 60 s run on both lums instances).
+    /// </para>
+    /// </summary>
+    /// <summary>
+    /// Diversification knobs of one OP:15 call. Returns a null RNG and a zero window when
+    /// <see cref="AlgorithmParams.ItcDiversifyEnabled"/> is off, which leaves every loop in
+    /// its historical deterministic order.
+    /// </summary>
+    private (Random? Rng, int Window) SwapDiversify()
+    {
+        var p = Parameters;
+        if (p == null || !p.ItcDiversifyEnabled)
+            return (null, 0);
+        return (ItcRng(p.RandomSeed), Math.Max(8, p.ItcTimeSwapCandLimit * 4));
+    }
+
+    private static int BuildCandOrder(
+        ItcProblemModel model, int candStart, int candEnd, int kCur, int slack,
+        Random? rng, int shuffleWindow, ref int[]? scratch)
+    {
+        int needed = Math.Max(1, candEnd - candStart);
+        if (scratch == null || scratch.Length < needed)
+            scratch = new int[Math.Max(needed, 256)];
+        var buf = scratch;
+        int cur = model.CandPenalty[kCur];
+        _itcWorkLeft -= candEnd - candStart;
+        if (_itcWorkLeft < -4096)
+            _itcWorkLeft = -4096;
+        int n = 0;
+        for (int k = candStart; k < candEnd; k++)
+        {
+            if (k == kCur)
+                continue;
+            if (model.CandPenalty[k] > cur)
+                continue;
+            buf[n++] = k;
+        }
+        if (rng != null && shuffleWindow > 1)
+        {
+            // Only a bounded prefix is shuffled: every anchor would otherwise pay O(candidates)
+            // and the tail of the list is never reached inside the per-call budget anyway.
+            int w = Math.Min(Math.Min(n, shuffleWindow), 199);
+            for (int i = w - 1; i > 0; i--)
+            {
+                int j = rng.Next(i + 1);
+                (buf[i], buf[j]) = (buf[j], buf[i]);
+            }
+        }
+        if (slack > 0)
+        {
+            int start = n;
+            for (int k = candStart; k < candEnd; k++)
+            {
+                if (k == kCur)
+                    continue;
+                int d = model.CandPenalty[k] - cur;
+                if (d <= 0 || d > slack)
+                    continue;
+                buf[n++] = k;
+            }
+            for (int i = start + 1; i < n; i++)
+            {
+                int v = buf[i];
+                int dv = model.CandPenalty[v] - cur;
+                int j = i - 1;
+                while (j >= start && model.CandPenalty[buf[j]] - cur > dv)
+                {
+                    buf[j + 1] = buf[j];
+                    j--;
+                }
+                buf[j + 1] = v;
+            }
+        }
+        return n;
+    }
+
     private Individual? TryItcTimeSwapApply(
         ItcIncrementalEvaluator eval,
         ItcProblemModel model,
@@ -2914,12 +3483,23 @@ public partial class Individual
             bool neutral = !strict && allowNeutral && after == before &&
                            eval.HardPenaltyTotal <= hardBefore &&
                            eval.RoomConflicts <= confBefore;
+            // Slack step: the pair swap is the only room-feasible flavour on a saturated
+            // lums grid, so without this branch the plateau acceptance had nothing to
+            // accept at all (measured slackWins=0 before the change).
+            bool slackStep = !strict && !neutral && acceptSlack > 0 &&
+                             after >= before - acceptSlack &&
+                             eval.HardPenaltyTotal <= hardBefore &&
+                             eval.RoomConflicts <= confBefore;
             Interlocked.Increment(ref ItcSwapScored);
             if (after - before < Interlocked.Read(ref ItcSwapBestNeg))
                 Interlocked.Exchange(ref ItcSwapBestNeg, after - before);
-            if (!strict && !neutral)
+            if (slackStep)
+                ItcSwapSlackHistogram.Record(before - after, acceptSlack);
+            if (!strict && !neutral && !slackStep)
             {
+                ItcSwapSlackHistogram.RecordRejected(before - after, acceptSlack);
                 Interlocked.Increment(ref ItcSwapNoGain);
+                ItcSwapPassStats.OnReject();
                 return null;
             }
 
@@ -2927,10 +3507,17 @@ public partial class Individual
             {
                 Interlocked.Increment(ref ItcSwapWins);
                 Interlocked.Add(ref ItcSwapTotalGain, after - before);
+                ItcSwapPassStats.OnStrict();
+            }
+            else if (neutral)
+            {
+                Interlocked.Increment(ref ItcSwapNeutralWins);
+                ItcSwapPassStats.OnNeutral();
             }
             else
             {
-                Interlocked.Increment(ref ItcSwapNeutralWins);
+                Interlocked.Increment(ref ItcSwapSlackWins);
+                ItcSwapPassStats.OnSlack();
             }
 
             if (mutateInPlace)
@@ -2938,6 +3525,7 @@ public partial class Individual
                 RebuildClassroomIndex();
                 currentEstimation = after;
                 keepOnThis = true;
+                ItcConsistency.Check(this, "OP:15 pair");
                 return this;
             }
 
@@ -3007,6 +3595,7 @@ public partial class Individual
                 PreparePrivateGeneticCache();
             var sw = Stopwatch.StartNew();
             long budget = Math.Max(1L, budgetMs);
+            long deadlineTicks = Stopwatch.GetTimestamp() + budget * Stopwatch.Frequency / 1000;
             var model = eval.Model;
 
             long hard0 = eval.CurrentHardViolations;
@@ -3037,7 +3626,11 @@ public partial class Individual
                 bool moved = false;
                 moved |= AlignHardSameRoomPairs(eval, model);
                 if (eval.CurrentRoomConflicts > 0)
-                    moved |= eval.RunRoomConflictRepairBfs(5, 64) > 0;
+                {
+                    // The deadline is what keeps one OP:16 call inside its own budget: the BFS
+                    // alone was 123 s on iku-fal17 and ate the entire 60 s search budget.
+                    moved |= eval.RunRoomConflictRepairBfs(5, 64, deadlineTicks) > 0;
+                }
                 if (eval.CurrentHardViolations > 0)
                     moved |= RelocateHardViolatedClasses(eval, model, sw, budget);
 
@@ -3177,7 +3770,7 @@ public partial class Individual
         bool moved = false;
         foreach (int ci in classes)
         {
-            if (sw.ElapsedMilliseconds >= budgetMs)
+            if (ItcBudgetExceeded(sw, budgetMs))
                 break;
 
             var unit = GetHardSyncUnit(model, ci);

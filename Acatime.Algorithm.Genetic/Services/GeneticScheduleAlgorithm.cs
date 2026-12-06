@@ -56,10 +56,15 @@ namespace AcaTime.Algorithm.Genetic.Services
             using var timeoutCts = new CancellationTokenSource();
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, cancellationToken);
 
-            // Встановлюємо таймаут, якщо він вказаний в параметрах
+            // Встановлюємо таймаут, якщо він вказаний в параметрах.
+            // ItcBudgetFromSearchStart pushes the outer cancel out by the init allowance so the
+            // list initialisation cannot consume the search's own budget; the unit then enforces
+            // the real TimeoutInSeconds from the moment its loop starts.
             if (runParameters.TimeoutInSeconds > 0)
             {
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(runParameters.TimeoutInSeconds));
+                var totalSeconds = runParameters.TimeoutInSeconds +
+                    (runParameters.ItcBudgetFromSearchStart ? runParameters.ItcInitBudgetSeconds : 0);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(totalSeconds));
             }
 
             // Створюємо завдання для паралельного обчислення
@@ -197,10 +202,34 @@ namespace AcaTime.Algorithm.Genetic.Services
                 // Never expose a Genetic result that is worse than the Default
                 // result; Default remains the safe production baseline.
                 res.AddRange(algoRes
-                    .Where(r => r.TotalEstimation > before)
+                    // With joint rooms on, an equal-scoring branch result is preferable: it is
+                    // the same schedule plus the rooms the ITC evaluator filled in, and the
+                    // baseline seed may carry none at all (iku).
+                    // A complete ITC result is kept even when its scalar is lower: the ITC
+                    // scalar and EvaluateBaselineUnit do not share a scale, so the numeric
+                    // comparison alone silently dropped the only schedule that carried rooms.
+                    .Where(r => runParameters.ItcJointRoomEnabled
+                        ? r.TotalEstimation >= before ||
+                          r.ScheduleSlots.Any(sl => sl.Classroom != null)
+                        : r.TotalEstimation > before)
                     .OrderBy(r => r.TotalEstimation));
+                // The ITC branch score and EvaluateBaselineUnit do not share a scale (the ITC
+                // scalar embeds 1e6/1e7 hard penalties and a room-conflict term), so ranking by
+                // raw value silently picked the seed: on iku-fal17 the branch carried 33600
+                // rooms while the seed carried none, and the export still chose the seed. A
+                // result with zero classrooms is therefore dropped whenever another candidate
+                // actually has rooms.
+                if (runParameters.ItcJointRoomEnabled &&
+                    res.Any(x => x.ScheduleSlots.Any(sl => sl.Classroom != null)))
+                {
+                    res = res
+                        .Where(x => x.ScheduleSlots.Count == 0 ||
+                                    x.ScheduleSlots.Any(sl => sl.Classroom != null))
+                        .ToList();
+                }
                 res = res
-                    .OrderByDescending(r => r.TotalEstimation)
+                    .OrderByDescending(x => x.TotalEstimation)
+                    .ThenByDescending(x => x.ScheduleSlots.Count(sl => sl.Classroom != null))
                     .Take(runParameters.ResultsCount)
                     .ToList();
 
@@ -283,6 +312,8 @@ namespace AcaTime.Algorithm.Genetic.Services
                          var timeoutSeconds = i == 0
                              ? runParameters.TimeoutInSeconds
                              : runParameters.KickTimeoutInSeconds;
+                         if (runParameters.ItcBudgetFromSearchStart)
+                             timeoutSeconds += runParameters.ItcInitBudgetSeconds;
                          timeoutOneCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
                         // var res = await unit.Run(root, userFunctions, null, ignoreClassrooms, logger, linkedOneCts.Token);

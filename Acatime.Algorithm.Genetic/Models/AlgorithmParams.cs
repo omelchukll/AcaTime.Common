@@ -429,6 +429,120 @@ namespace AcaTime.Algorithm.Genetic.Models
         public double ItcPlateauCoolFrac { get; set; } = 0.8;
 
         /// <summary>
+        /// Drive the plateau slack from stagnation instead of the wall clock. 0 keeps the
+        /// historical time-based cooling. When &gt; 0 the slack stays at zero while the run
+        /// is still improving, jumps to <see cref="ItcPlateauSlackStart"/> after this many
+        /// iterations without a new best, then cools linearly over the next
+        /// <see cref="ItcPlateauReheatAfter"/> iterations and repeats.
+        /// <para>
+        /// Why: on lums-fal17 every improvement lands in the first second and the remaining
+        /// 57 s are flat, so a clock-based window had already cooled to zero before any
+        /// worsening move was even tried (<c>slackWins=0</c>).
+        /// </para>
+        /// </summary>
+        public int ItcPlateauStagnationTrigger { get; set; }
+
+        /// <summary>
+        /// Length (iterations) of one stagnation-driven slack cycle: the slack cools from
+        /// <see cref="ItcPlateauSlackStart"/> to zero over this many iterations and then
+        /// re-heats. Only used when <see cref="ItcPlateauStagnationTrigger"/> &gt; 0.
+        /// </summary>
+        public int ItcPlateauReheatAfter { get; set; } = 2000;
+
+        /// <summary>
+        /// Opt-in RNG diversification of the ITC operators: the hot-class order and the
+        /// candidate order are tie-broken/shuffled from <see cref="RandomSeed"/>, so two seeds
+        /// no longer walk byte-identical trajectories. Off = deterministic order.
+        /// </summary>
+        public bool ItcDiversifyEnabled { get; set; }
+
+        /// <summary>
+        /// Opt-in ITC ruin-and-recreate: the ILS perturbation removes this many classes and
+        /// reinserts them greedily instead of moving two single-class "series" (which is a
+        /// no-op in ITC, where one series == one class).
+        /// </summary>
+        public bool ItcRuinRecreateEnabled { get; set; }
+
+        /// <summary>Lower bound of the number of classes removed by one ITC ruin.</summary>
+        public int ItcRuinRecreateMin { get; set; } = 10;
+
+        /// <summary>Upper bound of the number of classes removed by one ITC ruin.</summary>
+        public int ItcRuinRecreateMax { get; set; } = 30;
+
+        /// <summary>
+        /// Opt-in: stop spending runs on operations that cannot pay. OP:16 is skipped when the
+        /// schedule is already feasible, and any of OP:10/OP:11/OP:12 that returned zero
+        /// reward over the first <see cref="ItcUselessOpProbeCalls"/> calls is dropped from the
+        /// rotation. Off = the historical fixed rotation.
+        /// </summary>
+        public bool ItcSkipUselessOps { get; set; }
+
+        /// <summary>Number of calls after which a zero-reward operator is considered useless.</summary>
+        public int ItcUselessOpProbeCalls { get; set; } = 40;
+
+        /// <summary>
+        /// Opt-in fast list initialisation. <c>FillMissingRooms</c> used to run a depth-5 room
+        /// BFS for <em>every</em> class without a room before even trying a free one, which is
+        /// what made iku-fal17 spend 636 s before the first iteration. When on, a free room is
+        /// placed greedily first and the BFS only runs when every allowed room is occupied,
+        /// with <see cref="ItcInitBfsCap"/> bounding the total number of BFS calls.
+        /// </summary>
+        public bool ItcInitFastFill { get; set; }
+
+        /// <summary>Maximum room-BFS calls one <c>FillMissingRooms</c> pass may make.</summary>
+        public int ItcInitBfsCap { get; set; } = 200;
+
+        /// <summary>
+        /// Wall-clock budget for all room repair during initialisation (greedy placement is not
+        /// counted). A single depth-5 room BFS costs ~1.2 s on iku-fal17, so a call cap alone is
+        /// not enough: 200 calls still cost four minutes.
+        /// </summary>
+        public int ItcInitRoomBudgetMs { get; set; } = 15000;
+
+        /// <summary>
+        /// Measure the run budget from the start of the <em>search</em> instead of the start of
+        /// the process. iku-fal17 needs 636 s for the model build + seed sync, so a 180 s
+        /// timeout cancelled the token before the first iteration and the run exported an
+        /// untouched seed with zero operations.
+        /// </summary>
+        public bool ItcBudgetFromSearchStart { get; set; }
+
+        /// <summary>
+        /// Extra wall clock granted to the initialisation phase when
+        /// <see cref="ItcBudgetFromSearchStart"/> is on (the outer cancellation is pushed out by
+        /// this much so the search itself still gets its full budget).
+        /// </summary>
+        public int ItcInitBudgetSeconds { get; set; } = 300;
+
+        /// <summary>
+        /// Opt-in fair dispatch: when several periodic operators claim the same iteration, hand
+        /// it to the one that has waited longest instead of letting the first test win. With
+        /// OP:16 on period 3 and OP:14 on period 36, 36 % 3 == 0 meant OP:14 never ran at all.
+        /// </summary>
+        public bool ItcPeriodicFairDispatch { get; set; }
+
+        /// <summary>
+        /// Opt-in determinism for the ITC path: seed the search RNG from
+        /// <see cref="RandomSeed"/> and replace the per-call wall-clock budgets of OP:15 with a
+        /// deterministic work counter, so two runs with the same seed and the same iteration
+        /// budget produce the same trajectory.
+        /// </summary>
+        public bool ItcDeterministicEnabled { get; set; }
+
+        /// <summary>
+        /// Candidate evaluations allowed per OP:15 call when
+        /// <see cref="ItcDeterministicEnabled"/> is on (replaces the millisecond budget).
+        /// </summary>
+        public int ItcDeterministicWorkBudget { get; set; } = 4000;
+
+        /// <summary>
+        /// Opt-in perf: skip the per-iteration whole-schedule <c>ScheduleGenome.FromSlots</c>
+        /// snapshot and the per-offspring delta diff. Those exist only for HGT/delta transfer;
+        /// when nothing consumes them they cost ~12000 slot copies per iteration.
+        /// </summary>
+        public bool ItcSkipGenomeDelta { get; set; }
+
+        /// <summary>
         /// Opt-in lexicographic feasibility repair for hard-infeasible ITC schedules
         /// (iku-fal17: roomConf 119, hardSR 3, hardVio 4). The operator returns
         /// immediately when the schedule has no hard violation and no room conflict,
@@ -1051,6 +1165,49 @@ namespace AcaTime.Algorithm.Genetic.Models
             ItcPlateauCoolFrac = parameters.TryGetValue("ItcPlateauCoolFrac", out var plCool)
                 ? Math.Clamp(double.Parse(plCool, System.Globalization.CultureInfo.InvariantCulture), 0.0, 1.0)
                 : 0.8;
+            ItcPlateauStagnationTrigger = parameters.TryGetValue("ItcPlateauStagnationTrigger", out var plStag)
+                ? Math.Clamp(int.Parse(plStag), 0, 1_000_000)
+                : 0;
+            ItcPlateauReheatAfter = parameters.TryGetValue("ItcPlateauReheatAfter", out var plReheat)
+                ? Math.Clamp(int.Parse(plReheat), 1, 1_000_000)
+                : 2000;
+            ItcDiversifyEnabled = parameters.ContainsKey("ItcDiversifyEnabled")
+                && bool.Parse(parameters["ItcDiversifyEnabled"]);
+            ItcRuinRecreateEnabled = parameters.ContainsKey("ItcRuinRecreateEnabled")
+                && bool.Parse(parameters["ItcRuinRecreateEnabled"]);
+            ItcRuinRecreateMin = parameters.TryGetValue("ItcRuinRecreateMin", out var rrMin)
+                ? Math.Clamp(int.Parse(rrMin), 1, 4096)
+                : 10;
+            ItcRuinRecreateMax = parameters.TryGetValue("ItcRuinRecreateMax", out var rrMax)
+                ? Math.Clamp(int.Parse(rrMax), 1, 4096)
+                : 30;
+            ItcSkipUselessOps = parameters.ContainsKey("ItcSkipUselessOps")
+                && bool.Parse(parameters["ItcSkipUselessOps"]);
+            ItcUselessOpProbeCalls = parameters.TryGetValue("ItcUselessOpProbeCalls", out var uselessProbe)
+                ? Math.Clamp(int.Parse(uselessProbe), 1, 100000)
+                : 40;
+            ItcSkipGenomeDelta = parameters.ContainsKey("ItcSkipGenomeDelta")
+                && bool.Parse(parameters["ItcSkipGenomeDelta"]);
+            ItcBudgetFromSearchStart = parameters.ContainsKey("ItcBudgetFromSearchStart")
+                && bool.Parse(parameters["ItcBudgetFromSearchStart"]);
+            ItcInitFastFill = parameters.ContainsKey("ItcInitFastFill")
+                && bool.Parse(parameters["ItcInitFastFill"]);
+            ItcInitBfsCap = parameters.TryGetValue("ItcInitBfsCap", out var bfsCap)
+                ? Math.Clamp(int.Parse(bfsCap), 0, 100000)
+                : 200;
+            ItcInitRoomBudgetMs = parameters.TryGetValue("ItcInitRoomBudgetMs", out var roomBudget)
+                ? Math.Clamp(int.Parse(roomBudget), 0, 600000)
+                : 15000;
+            ItcInitBudgetSeconds = parameters.TryGetValue("ItcInitBudgetSeconds", out var initSec)
+                ? Math.Clamp(int.Parse(initSec), 0, 7200)
+                : 300;
+            ItcPeriodicFairDispatch = parameters.ContainsKey("ItcPeriodicFairDispatch")
+                && bool.Parse(parameters["ItcPeriodicFairDispatch"]);
+            ItcDeterministicEnabled = parameters.ContainsKey("ItcDeterministicEnabled")
+                && bool.Parse(parameters["ItcDeterministicEnabled"]);
+            ItcDeterministicWorkBudget = parameters.TryGetValue("ItcDeterministicWorkBudget", out var detWork)
+                ? Math.Clamp(int.Parse(detWork), 1, 10_000_000)
+                : 4000;
             ItcFeasibilityRepairEnabled = parameters.ContainsKey("ItcFeasibilityRepairEnabled")
                 && bool.Parse(parameters["ItcFeasibilityRepairEnabled"]);
             ItcFeasibilityRepairPeriod = parameters.TryGetValue("ItcFeasibilityRepairPeriod", out var frPer)

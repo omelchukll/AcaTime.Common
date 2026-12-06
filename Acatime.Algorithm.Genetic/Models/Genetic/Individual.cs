@@ -1427,7 +1427,13 @@ public partial class Individual
         // without changing which neighbourhood is searched.
         long budgetMs = 0;
         var budgetSw = default(Stopwatch);
-        if (Parameters?.ItcTimeSwapEnabled == true && Parameters.ItcEvictBudgetMs > 0)
+        if (Parameters?.ItcDeterministicEnabled == true)
+        {
+            // Deterministic mode: the eviction chain must be bounded by a count, not by the
+            // clock, or two runs of the same seed stop at different places.
+            budgetMs = long.MaxValue;
+        }
+        else if (Parameters?.ItcTimeSwapEnabled == true && Parameters.ItcEvictBudgetMs > 0)
         {
             budgetMs = Parameters.ItcEvictBudgetMs;
             budgetSw = Stopwatch.StartNew();
@@ -6231,6 +6237,22 @@ public partial class Individual
     /// (overwrite замість throw). Гарантує консистентність DTO після пакетних
     /// змін кімнат (Room Polish / cluster escape).
     /// </summary>
+    /// <summary>
+    /// True when this tracker's slot is the one actually stored in <c>assignedClassrooms</c>
+    /// for its (date, pair, room). Used by the ITC consistency probe: the index and the
+    /// evaluator can drift, and the first drift is what turns a later restore into an
+    /// "аудиторія вже зайнята" exception.
+    /// </summary>
+    internal bool IsRoomIndexedAs(SlotTracker tracker, ClassroomDTO room)
+    {
+        var slot = tracker.ScheduleSlot;
+        if (!_assignedClassrooms.TryGetValue(slot.Date, out var byPair))
+            return false;
+        if (!byPair.TryGetValue(slot.PairNumber, out var byRoom))
+            return false;
+        return byRoom.TryGetValue(room, out var stored) && ReferenceEquals(stored, slot);
+    }
+
     internal void RebuildClassroomIndex()
     {
         _assignedClassrooms.Clear();

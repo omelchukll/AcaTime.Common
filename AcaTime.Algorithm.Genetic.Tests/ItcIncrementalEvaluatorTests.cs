@@ -2481,4 +2481,380 @@ public class ItcIncrementalEvaluatorTests
             }
         }
     }
+
+    [Fact]
+    public void ItcTimeSwap_PairPath_RejectsWorseningSwapWithoutSlack_AndAcceptsItWithinSlack()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-slack-{Guid.NewGuid():N}.json");
+        try
+        {
+            // A sits on Mon (pen 4) and would rather be on Tue (pen 0); B sits on Tue (pen 0)
+            // and its only other time is Mon at pen 7. Hard NotOverlap forbids them sharing a
+            // day, so the only legal move is the exchange A<->B, and that exchange loses 3
+            // time units (6 score at weight 2). Before the fix the pair path never consulted
+            // acceptSlack at all, so the plateau acceptance had nothing to accept
+            // (measured slackWins=0 over a full 60 s lums run). A carries a non-zero penalty
+            // so it shows up in CollectLiveHotspots as an anchor.
+            var metaObj = new
+            {
+                instance = "slack-swap-test",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 2, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>(),
+                classes = new object[]
+                {
+                    new
+                    {
+                        classId = 1, meetings = 1, hasRoom = false, rooms = Array.Empty<object>(),
+                        times = new[]
+                        {
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 4 },
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        }
+                    },
+                    new
+                    {
+                        classId = 2, meetings = 1, hasRoom = false, rooms = Array.Empty<object>(),
+                        times = new[]
+                        {
+                            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 7 },
+                        }
+                    },
+                },
+                distributions = new object[]
+                {
+                    new { type = "NotOverlap", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 1) }),
+            });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ItcTimeSwapEnabled"] = "true",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+                foreach (var t in arr)
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+
+            int before = ind.Estimate();
+            ind.currentEstimation = before;
+            var eval = ind._itcEvaluator!;
+            Assert.Equal(0, eval.CurrentHardViolations);
+
+            // Monotone call: the exchange loses 6, so nothing may move.
+            var rejected = ind.TryItcTimeSwap(budgetMs: 500, hotClassLimit: 8, candLimitPerClass: 48,
+                allowNeutral: true, mutateInPlace: true, acceptSlack: 0);
+            Assert.Null(rejected);
+            Assert.Equal(before, ind.Estimate());
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+
+            // With a slack of 12 the same -6 step is inside the band and must be taken.
+            long slackWinsBefore = Individual.ItcSwapSlackWins;
+            var accepted = ind.TryItcTimeSwap(budgetMs: 500, hotClassLimit: 8, candLimitPerClass: 48,
+                allowNeutral: true, mutateInPlace: true, acceptSlack: 12);
+            Assert.True(accepted != null, $"slack swap must be taken: {Individual.ItcSwapTelemetry()}");
+            int after = ind.Estimate();
+            Assert.True(after < before, $"the slack step must actually lose score: {before} -> {after}");
+            Assert.True(before - after <= 12, $"loss {before - after} must stay inside the slack");
+            Assert.True(Individual.ItcSwapSlackWins > slackWinsBefore,
+                "the accepted step must be reported as a slack win");
+            Assert.Equal(0, eval.CurrentHardViolations);
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+            Assert.True(eval.VerifyAgainstFull(out var err), err);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void ItcRuinRecreate_EitherCommitsFeasibleState_OrRestoresExactly_WithZeroDrift()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-ruin-{Guid.NewGuid():N}.json");
+        try
+        {
+            // One room, four classes, all in the same time cell: a room cluster with an
+            // unavoidable rebuild. The ruin may or may not pay, but it must never leave a
+            // half-applied state behind.
+            var metaObj = new
+            {
+                instance = "ruin-test",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 1, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    RoomClass(1, 0, 0), RoomClass(2, 0, 0), RoomClass(3, 3, 0), RoomClass(4, 3, 0),
+                },
+                distributions = Array.Empty<object>()
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 1) }),
+                (3L, new[] { (BaseMon, 2) }),
+                (4L, new[] { (BaseMon.AddDays(1), 2) }),
+            });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ItcTimeSwapEnabled"] = "true",
+                ["ItcRuinRecreateEnabled"] = "true",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+                foreach (var t in arr)
+                {
+                    t.ScheduleSlot.Classroom = null;
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+                }
+
+            int before = ind.Estimate();
+            ind.currentEstimation = before;
+            var eval = ind._itcEvaluator!;
+            long hardBefore = eval.CurrentHardViolations;
+            long confBefore = eval.CurrentRoomConflicts;
+            var slotsBefore = ind.Slots.Values
+                .Where(t => t.IsAssigned)
+                .Select(t => (Id: t.ScheduleSlot.GroupSubject.Id, Day: t.ScheduleSlot.Date,
+                              Pair: t.ScheduleSlot.PairNumber, Room: t.ScheduleSlot.Classroom?.Id))
+                .OrderBy(x => x.Id).ThenBy(x => x.Day).ThenBy(x => x.Pair)
+                .ToList();
+
+            var outcome = ind.TryItcRuinRecreate(minClasses: 2, maxClasses: 4, maxLoss: 1000, new Random(7));
+
+            // Whatever the verdict, the schedule stays feasible-or-better and the incremental
+            // evaluator must still agree with a full recomputation.
+            Assert.True(eval.CurrentHardViolations <= hardBefore,
+                $"ruin must not add hard violations: {hardBefore} -> {eval.CurrentHardViolations}");
+            Assert.True(eval.CurrentRoomConflicts <= confBefore,
+                $"ruin must not add room conflicts: {confBefore} -> {eval.CurrentRoomConflicts}");
+            if (outcome == null)
+            {
+                // Exact rollback: same score and the same (time, room) per meeting.
+                Assert.Equal(before, ind.Estimate());
+                var slotsAfter = ind.Slots.Values
+                    .Where(t => t.IsAssigned)
+                    .Select(t => (Id: t.ScheduleSlot.GroupSubject.Id, Day: t.ScheduleSlot.Date,
+                                  Pair: t.ScheduleSlot.PairNumber, Room: t.ScheduleSlot.Classroom?.Id))
+                    .OrderBy(x => x.Id).ThenBy(x => x.Day).ThenBy(x => x.Pair)
+                    .ToList();
+                Assert.Equal(slotsBefore, slotsAfter);
+            }
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+            Assert.True(eval.VerifyAgainstFull(out var err), err);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void RoomExport_StaysComplete_WhenNoOperatorWroteRoomsAndScoreNeverImproved()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-roomexport2-{Guid.NewGuid():N}.json");
+        try
+        {
+            // iku-fal17 shape: a seed with zero classrooms. The branch may finish without a
+            // single improving move (bestEstimate == baseEstimate), and only room-writing
+            // operators ever fill ScheduleSlot.Classroom. The sync before export must not be
+            // gated on "the branch improved", or the run JSON carries 0 of 33600 rooms and
+            // score.py scores a roomless schedule.
+            var metaObj = new
+            {
+                instance = "room-export-no-improve",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 1, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["3"] = new { id = 3, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[] { RoomClass(1, 0, 0), RoomClass(2, 0, 0), RoomClass(3, 0, 0) },
+                distributions = Array.Empty<object>()
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 1) }),
+                (3L, new[] { (BaseMon.AddDays(2), 1) }),
+            });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            foreach (var arr in byClass.Values)
+                foreach (var t in arr)
+                {
+                    t.ScheduleSlot.Classroom = null;
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+                }
+
+            int baseScore = ind.Estimate();
+            ind.currentEstimation = baseScore;
+            var eval = ind._itcEvaluator!;
+
+            // The branch never improves: this is the exact situation where the room sync used
+            // to be skipped, because it sat inside `if (bestEstimate > baseEstimate)`.
+            Assert.Equal(baseScore, ind.Estimate());
+            eval.RoomExportCounts(out int withRoomBefore, out int needRoom);
+            Assert.True(needRoom > 0);
+            Assert.True(withRoomBefore < needRoom, "precondition: the slots still carry no rooms");
+
+            eval.ApplyRoomsToOwnerAndRebuildIndex();
+            eval.RoomExportCounts(out int withRoom, out int needRoomAfter);
+
+            Assert.Equal(needRoomAfter, withRoom);
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            Assert.True(eval.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+
+            // Every owner slot carries exactly the evaluator's room for its class, and the
+            // owner's assignedClassrooms index agrees with the evaluator (the drift probe).
+            for (int ci = 0; ci < 3; ci++)
+            {
+                var expected = eval.GetRoomDto(eval.GetChosenRoom(ci));
+                foreach (var t in eval.GetClassTrackers(ci))
+                {
+                    if (!t.IsAssigned)
+                        continue;
+                    Assert.Same(expected, t.ScheduleSlot.Classroom);
+                }
+            }
+            Assert.True(eval.CheckOwnerRoomIndex(out var indexErr), indexErr);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    private static object RoomClass(long id, int monPenalty, int tuePenalty) => new
+    {
+        classId = id,
+        meetings = 1,
+        hasRoom = true,
+        rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 0 } },
+        times = new[]
+        {
+            new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = monPenalty },
+            new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = tuePenalty },
+        }
+    };
+
+    [Fact]
+    public void RoomExport_SyncsEvaluatorRoomsIntoSlots_EvenWhenNoOperatorWroteThem()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-roomexport-{Guid.NewGuid():N}.json");
+        try
+        {
+            // The exported run JSON is written from ScheduleSlot.Classroom, while the
+            // evaluator keeps its own _chosenRoom. iku's seed carries zero classrooms, so a
+            // branch that never ran a room-writing operator exported 0 of 33600 rooms and
+            // score.py then scored a roomless schedule.
+            var metaObj = new
+            {
+                instance = "room-export-test",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 1, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[] { RoomClass(1, 0, 0), RoomClass(2, 0, 0) },
+                distributions = Array.Empty<object>()
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 1) }),
+            });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            // Deliberately assign with no classroom at all, like the iku seed.
+            foreach (var arr in byClass.Values)
+                foreach (var t in arr)
+                {
+                    t.ScheduleSlot.Classroom = null;
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+                }
+
+            _ = ind.Estimate();
+            var eval = ind._itcEvaluator!;
+            eval.RoomExportCounts(out int withRoomBefore, out int needRoom);
+            Assert.True(needRoom > 0, "the fixture must require rooms");
+            Assert.True(withRoomBefore < needRoom, "precondition: the slots carry no rooms");
+
+            eval.ApplyRoomsToOwner();
+            eval.RoomExportCounts(out int withRoomAfter, out int needRoomAfter);
+
+            Assert.Equal(needRoomAfter, withRoomAfter);
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            Assert.True(eval.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
 }
