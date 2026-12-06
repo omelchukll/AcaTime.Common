@@ -58,6 +58,9 @@ internal static class OnlineRuinJepa
     private static double _pFeasSum;
     private static long _swTicks;
     private static bool _autoThrottle;
+    // Номер ітерації з NoteIteration(i, best) — потрібен OP:14 Mode 3, куди номер ітерації
+    // не прокидається, але який теж руйнує кластер і має підкорятись тому самому тротлінгу.
+    private static int _lastIteration;
     // Реальна вартість моделі (а не «час від Reset»): тіки, проведені всередині lock-ів
     // SelectCluster / OnRuinOutcome / NoteMode3Outcome / RecordPair.
     private static long _modelTicks;
@@ -103,6 +106,7 @@ internal static class OnlineRuinJepa
             _swTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             _throttle = new RuinUsefulnessThrottle();
             _autoThrottle = p.ItcJepaRuinAutoThrottle;
+            _lastIteration = 0;
         }
     }
 
@@ -375,10 +379,42 @@ internal static class OnlineRuinJepa
     /// </summary>
     internal static void NoteIteration(int iteration, long bestEstimate)
     {
+        _lastIteration = iteration;
         if (!_autoThrottle) return;
         var th = _throttle;
         if (th == null) return;
         th.NoteIteration(iteration, bestEstimate);
+    }
+
+    /// <summary>Доступ до трекера P_useful для тестів (стан всередині статичний).</summary>
+    internal static RuinUsefulnessThrottle? ThrottleForTests => _throttle;
+
+    /// <summary>
+    /// Чи може OP:14 Mode 3 (RunCoupledSubproblemRuin) зараз зруйнувати кластер. Mode 3 — це той
+    /// самий ruin іншим входом: на tg-spr18 він робив 331–483 руйнувань за прогін уже після того,
+    /// як P_useful визнав ruin некорисним, і саме він з'їдав увесь виграш тротлінгу.
+    /// <para>
+    /// Поки тротлінг не ввімкнувся (<c>Interval &lt;= 1</c>), метод не споживає слот і не змінює
+    /// нічого — lums-прогони лишаються біт-в-біт такими, як були. Коли інтервал уже &gt; 1,
+    /// Mode 3 підкоряється тому самому годиннику, що й OP:15/OP:16, і теж його перезапускає.
+    /// </para>
+    /// </summary>
+    internal static bool TryTakeThrottledRuinSlot()
+    {
+        if (!Enabled || !_autoThrottle) return true;
+        var th = _throttle;
+        if (th == null) return true;
+        if (th.Interval <= 1) return true;
+        lock (_lock)
+        {
+            if (!th.ShouldCall(_lastIteration))
+            {
+                th.NoteThrottled();
+                return false;
+            }
+            th.NoteCall(_lastIteration);
+            return true;
+        }
     }
 
     /// <summary>Оновлення з OP:14 Mode 3: кластер із латентних сусідів.</summary>

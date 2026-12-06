@@ -130,6 +130,83 @@ public class OnlineRuinJepaAcaTimeTests : IDisposable
         Assert.False(OnlineRuinJepaAcaTime.Initialized, "вимкнений режим не має будувати модель");
     }
 
+    [Fact]
+    public void HybridPool_ScoresStructuralAndLatentClustersOnOneScale()
+    {
+        var parameters = JepaParams();
+        OnlineRuinJepaAcaTime.Reset(parameters);
+
+        const int n = 24;
+        var ids = new long[n];
+        for (int i = 0; i < n; i++) ids[i] = i + 1;
+        var feats = new float[n * 6];
+        var fr = new Random(7);
+        for (int i = 0; i < feats.Length; i++) feats[i] = (float)fr.NextDouble();
+        OnlineRuinJepaAcaTime.EnsureInit(ids, feats, 6);
+        Assert.True(OnlineRuinJepaAcaTime.Initialized);
+        for (int i = 0; i < 140; i++)
+            OnlineRuinJepaAcaTime.RecordPair(1, 2);
+        Assert.True(OnlineRuinJepaAcaTime.Warm);
+
+        var hot = new List<(int SeriesIdx, long Regret)>();
+        for (int i = 0; i < 8; i++)
+            hot.Add((i, 1000 - i));
+        var pool = new int[n];
+        for (int i = 0; i < n; i++) pool[i] = i;
+
+        // 6 структурних кандидатів у стилі BuildRuinCluster + латентні kNN навколо гарячих якорів.
+        var structural = new List<int[]>();
+        for (int c = 0; c < 6; c++)
+            structural.Add([c * 3, c * 3 + 1, c * 3 + 2]);
+
+        var prop = OnlineRuinJepaAcaTime.SelectCluster(
+            hot, pool, 6, new Random(3), iteration: 1, structural: structural);
+        Assert.True(prop.Valid);
+        Assert.True(prop.Cluster.Length >= 2);
+        Assert.Equal(1, OnlineRuinJepaAcaTime.PickedStructCount + OnlineRuinJepaAcaTime.PickedJepaCount);
+        if (prop.Structural)
+        {
+            Assert.Equal(1, OnlineRuinJepaAcaTime.PickedStructCount);
+            Assert.Contains(structural, s => s.Length == prop.Cluster.Length && new HashSet<int>(s).SetEquals(prop.Cluster));
+        }
+
+        // Без структурних кандидатів перемагає латентний kNN — рахунки розділені.
+        long jepaBefore = OnlineRuinJepaAcaTime.PickedJepaCount;
+        var prop2 = OnlineRuinJepaAcaTime.SelectCluster(hot, pool, 6, new Random(4), iteration: 5000);
+        Assert.True(prop2.Valid);
+        Assert.False(prop2.Structural);
+        Assert.Equal(jepaBefore + 1, OnlineRuinJepaAcaTime.PickedJepaCount);
+    }
+
+    [Fact]
+    public void DeltaNormalization_AdaptsToTheScoreScale_AndDoesNotSaturate()
+    {
+        // Стара ITC-формула на великому AcaTime-знімку: scale = max(100, 0.01*(1e6-1.6M)) = 100,
+        // тож будь-який крок у тисячі оцінок насичується в +2 і dE-голова нічого не вчить.
+        Assert.Equal(2.0, OnlineBasinJevModel.NormalizeDeltaEst(1_605_000, 1_600_000));
+
+        OnlineRuinJepaAcaTime.Reset(JepaParams());
+        var rng = new Random(5);
+        int saturated = 0;
+        var warm = new List<double>();
+        for (int i = 0; i < 400; i++)
+        {
+            // Перші 200 кроків — дрібні (як на знімку B), далі великі (як на A): шкала мусить їхати.
+            double span = i < 200 ? 1_000.0 : 20_000.0;
+            double delta = (rng.NextDouble() < 0.5 ? -1 : 1) * (span + rng.NextDouble() * span);
+            double norm = OnlineRuinJepaAcaTime.NormalizeDelta(delta);
+            bool afterWarmup = (i > 20 && i < 200) || (i > 220);
+            if (!afterWarmup)
+                continue;
+            warm.Add(norm);
+            if (Math.Abs(norm) >= 1.999)
+                saturated++;
+        }
+        Assert.True(saturated == 0, $"насичених {saturated} з {warm.Count}");
+        Assert.True(warm.Max() > 0.1 && warm.Min() < -0.1, "обидва знаки мають лишатись видимими");
+        Assert.InRange(OnlineRuinJepaAcaTime.DeltaScaleForTests, 1e3, 1e5);
+    }
+
     private static AlgorithmParams JepaParams() => new(new Dictionary<string, string>
     {
         ["ExtraItcOperators"] = "5",

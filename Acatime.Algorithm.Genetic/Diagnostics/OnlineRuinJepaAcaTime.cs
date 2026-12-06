@@ -56,6 +56,15 @@ internal static class OnlineRuinJepaAcaTime
     private static readonly float[] _zAfter = new float[Dim];
 
     private static long _pairs, _batches, _scored, _skipped, _exec, _reinsertOk, _accept, _strict, _updates;
+    // Фаза 2A: скільки разів переміг структурний кластер (сімейства BuildRuinCluster) і скільки —
+    // латентний kNN. Саме це показує, чи модель сама знаходить баланс між ними на різних знімках.
+    private static long _pickedStruct, _pickedJepa;
+    // Ковзна шкала |delta| для нормалізації цілі dE-голови. Статична формула
+    // OnlineBasinJevModel.NormalizeDeltaEst розрахована на ITC (cost = 1e6 - est): на
+    // факультетському знімку зі score ≈ 1.6M вона дає scale = max(100, 0.01*(1e6-1.6M)) = 100,
+    // тобто будь-який крок у тисячі оцінок насичується в +2 і голова нічого не вчить.
+    private static double _deltaScale;
+    private const double DeltaScaleAlpha = 0.10;
     // Власний годинник ітерацій: у AcaTime OP:13 викликається з PopulationClusterRuinRepair,
     // куди номер ітерації не прокидається, тому тротлінг бере останнє значення з
     // NoteIteration(i, best) — той самий хук, що закриває вікна P_useful.
@@ -73,6 +82,8 @@ internal static class OnlineRuinJepaAcaTime
         public bool Valid;
         public bool Skipped;
         public bool Throttled;
+        /// <summary>Кластер прийшов із структурного сімейства BuildRuinCluster, а не з латентного kNN.</summary>
+        public bool Structural;
     }
 
     internal static bool Enabled => _params != null && _params.AcaTimeJepaRuinEnabled;
@@ -111,6 +122,8 @@ internal static class OnlineRuinJepaAcaTime
             _ringCount = 0;
             _ringHead = 0;
             _pairs = _batches = _scored = _skipped = _exec = _reinsertOk = _accept = _strict = _updates = 0;
+            _pickedStruct = _pickedJepa = 0;
+            _deltaScale = 0;
             _lastIteration = 0;
             _pFeasSum = 0;
             _modelTicks = 0;
@@ -214,7 +227,8 @@ internal static class OnlineRuinJepaAcaTime
         ReadOnlySpan<int> pool,
         int cap,
         Random rng,
-        int iteration = int.MinValue)
+        int iteration = int.MinValue,
+        IReadOnlyList<int[]>? structural = null)
     {
         var result = new Proposal();
         if (!Enabled || hot.Count == 0)
@@ -255,10 +269,45 @@ internal static class OnlineRuinJepaAcaTime
             double bestScore = double.NegativeInfinity;
             float bestPFeas = 0f;
             float maxPFeas = 0f;
+            bool bestStructural = false;
             var buf = new int[Math.Max(4, cap * 4)];
             var cluster = new List<int>(Math.Max(4, cap * 4));
             var seen = new HashSet<int>();
 
+            // Оцінка одного кандидата. Головний сигнал при avgPFeas ≈ 0.99 — це не допустимість, а
+            // передбачене покращення dE_hat + beta * Novelty, тож структурні й латентні кластери
+            // конкурують на одній шкалі, і модель сама обирає тип.
+            void Consider(ReadOnlySpan<int> cand, int anchor, bool structural)
+            {
+                if (cand.Length < 2)
+                    return;
+                _basin.ComputeClusterEmbedding(_coupling, cand, _zCluster);
+                double score = _basin.ScoreRuinCluster(_zS, _zCluster, beta, _cooldown[anchor], out float pFeas);
+                if (pFeas > maxPFeas) maxPFeas = pFeas;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestPFeas = pFeas;
+                    bestAnchor = anchor;
+                    bestCluster = cand.ToArray();
+                    bestStructural = structural;
+                }
+            }
+
+            // 1) Структурні кандидати (6): domain-blockers, same-day hub, shared-resource BFS,
+            //    discipline cohort — сімейства, якими OP:13 жив до JEPA і які дали +3.7 % на знімку A.
+            if (structural != null)
+            {
+                for (int i = 0; i < structural.Count; i++)
+                {
+                    var cand = structural[i];
+                    if (cand == null || cand.Length < 2)
+                        continue;
+                    Consider(cand, cand[0], structural: true);
+                }
+            }
+
+            // 2) Латентні kNN-кластери навколо гарячих якорів.
             for (int c = 0; c < nCand; c++)
             {
                 int anchor = hot[(start + c * Math.Max(1, hot.Count / nCand)) % hot.Count].SeriesIdx;
@@ -268,19 +317,7 @@ internal static class OnlineRuinJepaAcaTime
                 for (int i = 0; i < cnt && cluster.Count < cap; i++)
                     if (seen.Add(buf[i])) cluster.Add(buf[i]);
                 if (seen.Add(anchor) && cluster.Count < cap) cluster.Add(anchor);
-                if (cluster.Count < 2)
-                    continue;
-                Span<int> clusterSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(cluster);
-                _basin.ComputeClusterEmbedding(_coupling, clusterSpan, _zCluster);
-                double score = _basin.ScoreRuinCluster(_zS, _zCluster, beta, _cooldown[anchor], out float pFeas);
-                if (pFeas > maxPFeas) maxPFeas = pFeas;
-                if (score > bestScore)
-                {
-                    bestScore = score;
-                    bestPFeas = pFeas;
-                    bestAnchor = anchor;
-                    bestCluster = cluster.ToArray();
-                }
+                Consider(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(cluster), anchor, structural: false);
             }
 
             if (bestCluster == null || bestAnchor < 0)
@@ -303,6 +340,9 @@ internal static class OnlineRuinJepaAcaTime
             result.Anchor = bestAnchor;
             result.PFeas = bestPFeas;
             result.Score = bestScore;
+            result.Structural = bestStructural;
+            if (bestStructural) _pickedStruct++;
+            else _pickedJepa++;
             result.ZBefore = new float[Dim];
             Array.Copy(_zS, result.ZBefore, Dim);
             result.Valid = true;
@@ -338,7 +378,7 @@ internal static class OnlineRuinJepaAcaTime
                 hotForState.Add((hotAfter[i].SeriesIdx, hotAfter[i].Regret));
             _basin.ComputeConflictState(_coupling, hotForState, _zAfter);
             _basin.ComputeClusterEmbedding(_coupling, proposal.Cluster, _zCluster);
-            double delta = OnlineBasinJevModel.NormalizeDeltaEst(afterEst, beforeEst);
+            double delta = NormalizeDelta(afterEst - beforeEst);
             _basin.UpdateRuinOutcome(proposal.ZBefore, _zCluster, _zAfter, reinsertOk, delta);
             _updates++;
             if (reinsertOk) _reinsertOk++;
@@ -353,6 +393,28 @@ internal static class OnlineRuinJepaAcaTime
     }
 
     internal static void NoteExec() => Interlocked.Increment(ref _exec);
+
+    /// <summary>
+    /// Нормалізація цілі dE-голови для довільного масштабу оцінки (AcaTime score — 230k на одному
+    /// знімку і 1.6M на іншому; кроки теж різні). Ділимо на ковзну EMA |delta|, а не на сталу від
+    /// 1e6: інакше на великому знімку все насичується в ±2 і голова не вчиться.
+    /// </summary>
+    internal static double NormalizeDelta(double delta)
+    {
+        double a = Math.Abs(delta);
+        if (_deltaScale <= 0.0)
+            _deltaScale = Math.Max(100.0, a);
+        else
+            _deltaScale = _deltaScale * (1.0 - DeltaScaleAlpha) + a * DeltaScaleAlpha;
+        double norm = delta / Math.Max(100.0, _deltaScale);
+        return Math.Clamp(norm, -2.0, 2.0);
+    }
+
+    internal static double DeltaScaleForTests => _deltaScale;
+
+    internal static long PickedStructCount { get { lock (_lock) return _pickedStruct; } }
+
+    internal static long PickedJepaCount { get { lock (_lock) return _pickedJepa; } }
 
     /// <summary>Щоітераційне спостереження для P_useful (no-op, коли режим вимкнений).</summary>
     internal static void NoteIteration(int iteration, long bestEstimate)
@@ -372,7 +434,8 @@ internal static class OnlineRuinJepaAcaTime
             double avgP = _scored > 0 ? _pFeasSum / _scored : 0;
             string throttle = _autoThrottle && _throttle != null ? " " + _throttle.Telemetry() : string.Empty;
             return $"pairs={_pairs} batches={_batches} scored={_scored} skipped={_skipped}" +
-                   $" exec={_exec} updates={_updates}" +
+                   $" exec={_exec} updates={_updates} pickedStruct={_pickedStruct} pickedJepa={_pickedJepa}" +
+                   $" deltaScale={_deltaScale:F0}" +
                    $" reinsertOk={_reinsertOk} accept={_accept} strict={_strict}" +
                    $" avgPFeas={avgP:F3} ms={ms:F0}" + throttle;
         }

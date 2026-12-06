@@ -365,8 +365,12 @@ public partial class Individual
                 }
 
                 // ── Mode 3: Coupled-Hotspot Subproblem Ruin-and-Repair ─────────────
+                // Фаза 2A: Mode 3 руйнує кластер тим самим механізмом, що й OP:16, тому коли
+                // P_useful уже визнав ruin некорисним (interval > 1), він підкоряється
+                // спільному годиннику — інакше на tg він робив 331–483 руйнувань повз гейт.
                 if (topClasses.Count > 0 && sw.ElapsedMilliseconds < CallBudgetMs &&
-                    (bestAfter <= before || _random.NextDouble() < 0.25))
+                    (bestAfter <= before || _random.NextDouble() < 0.25) &&
+                    (bestAfter > before || Diagnostics.OnlineRuinJepa.TryTakeThrottledRuinSlot()))
                 {
                     int anchor = SelectWeightedSingleClass(topClasses, topLimit: 16);
                     if (anchor >= 0 && skipTarget != null && skipTarget(anchor))

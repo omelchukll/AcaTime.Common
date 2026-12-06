@@ -1,4 +1,5 @@
 using AcaTime.Algorithm.Genetic.Diagnostics;
+using AcaTime.Algorithm.Genetic.Models;
 using Xunit;
 
 namespace AcaTime.Algorithm.Genetic.Tests;
@@ -8,9 +9,12 @@ namespace AcaTime.Algorithm.Genetic.Tests;
 /// ruin піднімає інтервал (кількість викликів різко падає), а одна корисна подія скидає його
 /// назад до 1, щоб пошук не «засинав» назавжди.
 /// </summary>
-public class RuinUsefulnessThrottleTests
+public class RuinUsefulnessThrottleTests : IDisposable
 {
     private const int W = RuinUsefulnessThrottle.DefaultWindowIters;
+
+    /// <summary>Статичний стан OnlineRuinJepa не має текти в інші тестові класи.</summary>
+    public void Dispose() => OnlineRuinJepa.Reset(new AlgorithmParams(new Dictionary<string, string>()));
 
     /// <summary>Один прийнятий, але некорисний ruin: вікно W ітерацій, best не змінюється.</summary>
     private static void UselessRuin(RuinUsefulnessThrottle t, ref int iteration, long best)
@@ -31,13 +35,13 @@ public class RuinUsefulnessThrottleTests
         int iteration = 0;
         const long best = 1_000_000;
 
-        // Перші 15 вікон: досягаємо порогу спостережень, інтервал ще 1 (замало даних).
-        for (int i = 0; i < 15; i++)
+        // Фаза 2A: поріг спостережень — 8 закритих вікон, тож спершу інтервал лишається 1.
+        for (int i = 0; i < RuinUsefulnessThrottle.DefaultMinClosedWindows; i++)
         {
             Assert.True(t.ShouldCall(iteration), "перші вікна не мають тротлитись");
             UselessRuin(t, ref iteration, best);
         }
-        Assert.Equal(15, t.ClosedWindows);
+        Assert.Equal(RuinUsefulnessThrottle.DefaultMinClosedWindows, t.ClosedWindows);
         Assert.Equal(0, t.UsefulWins);
         Assert.True(t.EmaUseful < 0.10, $"EMA має впасти на некорисних вікнах, а вона {t.EmaUseful:F3}");
 
@@ -49,8 +53,7 @@ public class RuinUsefulnessThrottleTests
         Assert.True(t.Interval > 1, "інтервал між ruin-викликами має зрости");
         Assert.True(t.EmaUseful < 0.04, $"EMA має бути нижче порогу 0.04, а вона {t.EmaUseful:F4}");
 
-        // Частота: після розгону на 500 ітерацій має бути не більше 500/Interval викликів,
-        // тобто в рази менше, ніж «кожна ітерація».
+        // Частота: за 500 ітерацій має бути не більше 500/Interval + 1 викликів.
         int allowed = 0;
         int start = iteration;
         for (int k = 0; k < 500; k++)
@@ -63,12 +66,29 @@ public class RuinUsefulnessThrottleTests
         }
         Assert.True(allowed <= 500 / t.Interval + 1, $"викликів {allowed} при інтервалі {t.Interval}");
 
-        // Довгий прогін без корисних вікон доводить інтервал до максимуму.
+        // Довгий прогін без корисних вікон доводить інтервал до стелі 2000.
         for (int i = 0; i < 120; i++)
         {
             UselessRuin(t, ref iteration, best);
         }
         Assert.Equal(RuinUsefulnessThrottle.DefaultMaxInterval, t.Interval);
+        Assert.Equal(2000, t.Interval);
+    }
+
+    [Fact]
+    public void IntervalRamp_IsGeometricTimesThree_AndCappedAt2000()
+    {
+        var t = new RuinUsefulnessThrottle();
+        int iteration = 0;
+        var seen = new List<int> { t.Interval };
+        for (int i = 0; i < 200; i++)
+        {
+            UselessRuin(t, ref iteration, 700);
+            if (seen[^1] != t.Interval)
+                seen.Add(t.Interval);
+        }
+        // 1 → 3 → 9 → 27 → 81 → 243 → 729 → 2000 (кожен крок ×3, стеля 2000).
+        Assert.Equal(new[] { 1, 3, 9, 27, 81, 243, 729, 2000 }, seen);
     }
 
     [Fact]
@@ -122,6 +142,62 @@ public class RuinUsefulnessThrottleTests
         Assert.Equal(1, t.ClosedWindows);
         Assert.Equal(0, t.UsefulWins);
         Assert.False(t.WindowOpen);
+    }
+
+    [Fact]
+    public void DisabledJepa_GateAlwaysAllowsMode3()
+    {
+        OnlineRuinJepa.Reset(new AlgorithmParams(new Dictionary<string, string>()));
+        Assert.False(OnlineRuinJepa.Enabled);
+        Assert.True(OnlineRuinJepa.TryTakeThrottledRuinSlot());
+    }
+
+    [Fact]
+    public void UnthrottledRuin_DoesNotConsumeTheMode3Slot()
+    {
+        OnlineRuinJepa.Reset(new AlgorithmParams(new Dictionary<string, string>
+        {
+            ["ItcJepaRuinEnabled"] = "true",
+        }));
+        Assert.True(OnlineRuinJepa.Enabled);
+        var th = OnlineRuinJepa.ThrottleForTests;
+        Assert.NotNull(th);
+        Assert.Equal(1, th!.Interval);
+
+        // Поки інтервал 1, гейт Mode 3 не споживає слот: поведінка lums не змінюється.
+        for (int i = 0; i < 5; i++)
+        {
+            OnlineRuinJepa.NoteIteration(100 + i, 500);
+            Assert.True(OnlineRuinJepa.TryTakeThrottledRuinSlot());
+        }
+        Assert.Equal(0, th.ThrottledCalls);
+        Assert.Equal(0, th.ClosedWindows);
+    }
+
+    [Fact]
+    public void ThrottledRuin_BlocksMode3_UntilTheIntervalElapses()
+    {
+        OnlineRuinJepa.Reset(new AlgorithmParams(new Dictionary<string, string>
+        {
+            ["ItcJepaRuinEnabled"] = "true",
+        }));
+        var th = OnlineRuinJepa.ThrottleForTests!;
+
+        // Доводимо трекер до стелі: 60 прийнятих, але некорисних ruin.
+        int it = 0;
+        for (int i = 0; i < 60; i++)
+            UselessRuin(th, ref it, 500);
+        Assert.True(th.Interval > 1, "тротлінг має ввімкнутись");
+
+        OnlineRuinJepa.NoteIteration(it, 500);
+        long before = th.ThrottledCalls;
+        Assert.False(OnlineRuinJepa.TryTakeThrottledRuinSlot(), "Mode 3 має бути заблокований");
+        Assert.True(th.ThrottledCalls > before);
+
+        // Годинник пішов далі за інтервал — зонд дозволено і слот спожито.
+        OnlineRuinJepa.NoteIteration(it + th.Interval, 500);
+        Assert.True(OnlineRuinJepa.TryTakeThrottledRuinSlot());
+        Assert.False(OnlineRuinJepa.TryTakeThrottledRuinSlot());
     }
 
     [Fact]

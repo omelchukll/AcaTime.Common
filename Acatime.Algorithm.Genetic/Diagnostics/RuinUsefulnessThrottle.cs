@@ -19,20 +19,28 @@ namespace AcaTime.Algorithm.Genetic.Diagnostics;
 /// майже ніколи не дає негайного strict-виграшу, але пост-ruin ремонт приносить −110.
 /// </para>
 /// <para>
-/// Тротлінг: EMA корисності (старт 0.25, alpha 0.08). Після <see cref="DefaultMinClosedWindows"/>
-/// закритих вікон з <c>ema &lt; 0.04</c> інтервал між викликами подвоюється (до
-/// <see cref="DefaultMaxInterval"/> ітерацій), тобто ruin стає рідкісним зондом; один корисний
-/// зонд миттєво повертає інтервал до 1. Ніякої прив'язки до інстансу — тільки до спостережень.
+/// Тротлінг: EMA корисності (старт 0.15, alpha 0.15). Після <see cref="DefaultMinClosedWindows"/>
+/// закритих вікон з <c>ema &lt; 0.04</c> інтервал між викликами росте в
+/// <see cref="IntervalGrowth"/> разів (до <see cref="DefaultMaxInterval"/> ітерацій), тобто ruin
+/// стає рідкісним зондом; один корисний зонд миттєво повертає інтервал до 1. Ніякої прив'язки до
+/// інстансу — тільки до спостережень.
 /// </para>
 /// </summary>
 internal sealed class RuinUsefulnessThrottle
 {
     public const int DefaultWindowIters = 25;
-    public const float DefaultAlpha = 0.08f;
-    public const int DefaultMinClosedWindows = 15;
+    // Фаза 2A: виявляти некорисний ruin швидше. Стартова EMA 0.15 замість 0.25 означає «поки що
+    // радше не вірю», alpha 0.15 — реакція за ~6 вікон замість ~12, поріг 8 закритих вікон замість
+    // 15, крок інтервалу ×3 і стеля 2000 ітерацій замість 400. На tg це різниця між «271 виклик»
+    // і «десятки викликів»: за 60 с там ~50k ітерацій, тож стеля 400 лишала ~125 викликів після
+    // розгону, а гейт Mode 3 узагалі не працював, бо інтервал не встигав вирости.
+    public const float DefaultAlpha = 0.15f;
+    public const int DefaultMinClosedWindows = 8;
     public const float DefaultUsefulFloor = 0.04f;
-    public const int DefaultMaxInterval = 400;
-    public const float DefaultInitialEma = 0.25f;
+    public const int DefaultMaxInterval = 2000;
+    public const float DefaultInitialEma = 0.15f;
+    /// <summary>У скільки разів росте інтервал між ruin-викликами на кожному кроці тротлінгу.</summary>
+    public const int IntervalGrowth = 3;
 
     // Після зміни інтервалу — пауза, щоб серія з кількох невдалих вікон не загнала
     // інтервал у максимум за три ітерації: зміни мають бути послідовними спостереженнями.
@@ -182,7 +190,7 @@ internal sealed class RuinUsefulnessThrottle
         }
         if (Interval >= _maxInterval)
             return;
-        Interval = Math.Min(_maxInterval, Interval * 2);
+        Interval = (int)Math.Min(_maxInterval, (long)Interval * IntervalGrowth);
         _windowsSinceIntervalChange = 0;
     }
 

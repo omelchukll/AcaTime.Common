@@ -5579,8 +5579,37 @@ public partial class Individual
                         int idx = Diagnostics.OnlineRuinJepaAcaTime.IndexOf(ft.ScheduleSlot.GroupSubject.Id);
                         if (idx >= 0) poolIdx[poolN++] = idx;
                     }
+                    // Фаза 2A: гібридний пул — 6 структурних кандидатів із сімейств
+                    // BuildRuinCluster (domain-blockers, same-day hub, shared-resource BFS,
+                    // discipline cohort) плюс 12–16 латентних kNN. При avgPFeas ≈ 0.99 модель
+                    // ранжує їх за передбаченим покращенням, а не за допустимістю, тож сам
+                    // обирає баланс між «структурним» і «латентним» на кожному знімку.
+                    var structural = new List<int[]>(6);
+                    ReadOnlySpan<int> structFamilies = [0, 1, 2, 4, 0, 2];
+                    for (int si = 0; si < structFamilies.Length; si++)
+                    {
+                        int fam = structFamilies[si];
+                        int k = loK >= hiK
+                            ? loK
+                            : (si % 2 == 0 ? loK : Math.Min(hiK, (loK + hiK + 1) / 2));
+                        var cand = BuildRuinCluster(
+                            fam, k, slotValTable, cache, blockerBuf, seriesMemory, movable, byDiscipline, cbs);
+                        if (cand.Count < 2)
+                            continue;
+                        var idxArr = new int[cand.Count];
+                        int n = 0;
+                        foreach (var t in cand)
+                        {
+                            int ci = Diagnostics.OnlineRuinJepaAcaTime.IndexOf(t.ScheduleSlot.GroupSubject.Id);
+                            if (ci >= 0) idxArr[n++] = ci;
+                        }
+                        if (n < 2)
+                            continue;
+                        structural.Add(n == idxArr.Length ? idxArr : idxArr[..n]);
+                    }
                     jepaProposal = Diagnostics.OnlineRuinJepaAcaTime.SelectCluster(
-                        jepaHot, new ReadOnlySpan<int>(poolIdx, 0, poolN), hiK, _random);
+                        jepaHot, new ReadOnlySpan<int>(poolIdx, 0, poolN), hiK, _random,
+                        iteration: int.MinValue, structural: structural);
                     if (jepaProposal.Throttled)
                         return null;
                     if (jepaProposal.Valid && jepaProposal.Cluster != null && jepaProposal.Cluster.Length >= 2)
