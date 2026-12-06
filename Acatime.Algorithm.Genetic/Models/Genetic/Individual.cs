@@ -60,6 +60,14 @@ public partial class Individual
     private Dictionary<long, List<SlotTracker>> firstSlotsByGroupSubjects;
     private Dictionary<DateTime, Dictionary<int, Dictionary<ClassroomDTO, ScheduleSlotDTO>>> _assignedClassrooms = new Dictionary<DateTime, Dictionary<int, Dictionary<ClassroomDTO, ScheduleSlotDTO>>>();
 
+    /// <summary>
+    /// Non-zero while a rollback is re-writing slots. The room index maps
+    /// (date, pair, room) to a single slot, so a restore that walks a snapshot can transiently
+    /// collide; a restore is not an assignment and must not throw.
+    /// </summary>
+    private int _roomIndexThrowSuppressed;
+    internal static long RoomIndexCollisionsOnRestore;
+
     internal Dictionary<long, Dictionary<DateTime, HashSet<SlotTracker>>> assignedSlotsByTeacherDate
     {
         get { EnsureIndexesBuilt(); return _assignedSlotsByTeacherDate; }
@@ -3059,10 +3067,18 @@ public partial class Individual
             if (t.IsAssigned)
                 SetSlotUnAssigned(t);
         }
-        foreach (var (t, d, c) in snap)
+        _roomIndexThrowSuppressed++;
+        try
         {
-            t.ScheduleSlot.Classroom = c;
-            SetSlotAssignedGenetic(t, d);
+            foreach (var (t, d, c) in snap)
+            {
+                t.ScheduleSlot.Classroom = c;
+                SetSlotAssignedGenetic(t, d);
+            }
+        }
+        finally
+        {
+            _roomIndexThrowSuppressed--;
         }
     }
 
@@ -3939,8 +3955,17 @@ public partial class Individual
             if (!assignedClassrooms[val.Date].ContainsKey(val.PairNumber))
                 assignedClassrooms[val.Date][val.PairNumber] = new Dictionary<ClassroomDTO, ScheduleSlotDTO>();
 
-            if (assignedClassrooms[val.Date][val.PairNumber].ContainsKey(slot.ScheduleSlot.Classroom))
-                throw new Exception($"Аудиторія {slot.ScheduleSlot.Classroom.Name} вже зайнята на {val.Date.ToShortDateString()} {val.PairNumber} парі");
+            if (assignedClassrooms[val.Date][val.PairNumber].TryGetValue(slot.ScheduleSlot.Classroom, out var occupant) &&
+                !ReferenceEquals(occupant, slot.ScheduleSlot))
+            {
+                // Rollback re-assigns a snapshot taken while the trial had more slots in
+                // flight than the final state does; the room index is a single-winner map and
+                // cannot hold two claimants, so during a restore the last writer wins and the
+                // collision is counted instead of thrown.
+                if (_roomIndexThrowSuppressed == 0)
+                    throw new Exception($"Аудиторія {slot.ScheduleSlot.Classroom.Name} вже зайнята на {val.Date.ToShortDateString()} {val.PairNumber} парі");
+                System.Threading.Interlocked.Increment(ref RoomIndexCollisionsOnRestore);
+            }
 
             assignedClassrooms[val.Date][slot.ScheduleSlot.PairNumber][slot.ScheduleSlot.Classroom] = slot.ScheduleSlot;
         }
@@ -6251,6 +6276,47 @@ public partial class Individual
         if (!byPair.TryGetValue(slot.PairNumber, out var byRoom))
             return false;
         return byRoom.TryGetValue(room, out var stored) && ReferenceEquals(stored, slot);
+    }
+
+    /// <summary>
+    /// A live slot moved in time while keeping its room: the room index is keyed by
+    /// (date, pair, room), so the entry has to move with it. Without this the index keeps a
+    /// stale claim on the old (date, pair) and a later re-assign there throws
+    /// "аудиторія вже зайнята" even though the room is free — the second half of the
+    /// DTO ↔ evaluator split. Only called from the ITC path, so non-ITC runs are untouched.
+    /// </summary>
+    internal void MoveRoomIndexEntry(SlotTracker tracker, DateTime prevDate, int prevPair)
+    {
+        var slot = tracker.ScheduleSlot;
+        var room = slot.Classroom;
+        if (room == null || !tracker.IsAssigned)
+            return;
+
+        if (_assignedClassrooms.TryGetValue(prevDate, out var oldByPair) &&
+            oldByPair.TryGetValue(prevPair, out var oldByRoom) &&
+            oldByRoom.TryGetValue(room, out var oldStored) && ReferenceEquals(oldStored, slot))
+        {
+            oldByRoom.Remove(room);
+            if (oldByRoom.Count == 0)
+                oldByPair.Remove(prevPair);
+            if (oldByPair.Count == 0)
+                _assignedClassrooms.Remove(prevDate);
+        }
+
+        var date = slot.Date;
+        var pair = slot.PairNumber;
+        if (!_assignedClassrooms.TryGetValue(date, out var byPair))
+        {
+            byPair = new Dictionary<int, Dictionary<ClassroomDTO, ScheduleSlotDTO>>();
+            _assignedClassrooms[date] = byPair;
+        }
+        if (!byPair.TryGetValue(pair, out var byRoom))
+        {
+            byRoom = new Dictionary<ClassroomDTO, ScheduleSlotDTO>();
+            byPair[pair] = byRoom;
+        }
+        // Overwrite on purpose: the evaluator, not the index, decides conflicts.
+        byRoom[room] = slot;
     }
 
     internal void RebuildClassroomIndex()

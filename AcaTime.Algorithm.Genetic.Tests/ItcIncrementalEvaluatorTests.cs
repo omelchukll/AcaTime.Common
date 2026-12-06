@@ -2727,12 +2727,6 @@ public class ItcIncrementalEvaluatorTests
                 ["ItcJointRoomEnabled"] = "true",
             });
             ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
-            foreach (var arr in byClass.Values)
-                foreach (var t in arr)
-                {
-                    t.ScheduleSlot.Classroom = null;
-                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
-                }
 
             int baseScore = ind.Estimate();
             ind.currentEstimation = baseScore;
@@ -2741,9 +2735,25 @@ public class ItcIncrementalEvaluatorTests
             // The branch never improves: this is the exact situation where the room sync used
             // to be skipped, because it sat inside `if (bestEstimate > baseEstimate)`.
             Assert.Equal(baseScore, ind.Estimate());
+
+            // Root invariant (the fix in SyncAllFromOwner): a seed with zero classrooms still
+            // leaves the DTO holding every room the evaluator assigned, from iteration 0.
+            eval.RoomExportCounts(out int withRoomAtStart, out int needRoomAtStart);
+            Assert.True(needRoomAtStart > 0);
+            Assert.Equal(needRoomAtStart, withRoomAtStart);
+
+            // Still guard the export hole: a branch that somehow lost the rooms must recover
+            // them before the run JSON is written.
+            foreach (var arr in byClass.Values)
+                foreach (var t in arr)
+                {
+                    t.ScheduleSlot.Classroom = null;
+                    ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
+                }
+
             eval.RoomExportCounts(out int withRoomBefore, out int needRoom);
             Assert.True(needRoom > 0);
-            Assert.True(withRoomBefore < needRoom, "precondition: the slots still carry no rooms");
+            Assert.True(withRoomBefore < needRoom, $"precondition: the slots still carry no rooms (withRoom={withRoomBefore} need={needRoom})");
 
             eval.ApplyRoomsToOwnerAndRebuildIndex();
             eval.RoomExportCounts(out int withRoom, out int needRoomAfter);
@@ -2766,6 +2776,106 @@ public class ItcIncrementalEvaluatorTests
                 }
             }
             Assert.True(eval.CheckOwnerRoomIndex(out var indexErr), indexErr);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    /// <summary>
+    /// The invariant the whole ITC path assumes, and the one that was broken from iteration 0:
+    /// <c>assignedClassrooms</c> and every <c>ScheduleSlot.Classroom</c> must describe the same
+    /// placement the evaluator holds. The drift used to be created by the initial room pass
+    /// (rooms in the evaluator, null in the DTO) and then by ordinary time moves, which left the
+    /// index keyed on the old (date, pair).
+    /// </summary>
+    [Fact]
+    public void RoomIndex_MatchesEvaluator_AtStartAndAfterTimeMovesSwapPolishAndRuin()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        Individual.ResetItcTelemetry();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-idx-invariant-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "index-invariant",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100, 120 },
+                weights = new { time = 2, room = 1, distribution = 20, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["3"] = new { id = 3, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    RoomClass(1, 0, 0), RoomClass(2, 0, 0), RoomClass(3, 6, 0), RoomClass(4, 6, 0),
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameRoom", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+                }
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 1) }),
+                (3L, new[] { (BaseMon.AddDays(2), 1) }),
+                (4L, new[] { (BaseMon.AddDays(3), 1) }),
+            });
+
+            int s0 = ind.Estimate();
+            ind.currentEstimation = s0;
+            var eval = ind._itcEvaluator!;
+
+            // Iteration 0: the seed carries no classrooms at all, yet every slot must already
+            // hold the room the evaluator picked.
+            Assert.True(eval.CheckOwnerRoomIndex(out var startErr), startErr);
+            for (int ci = 0; ci < 4; ci++)
+            {
+                var expected = eval.GetRoomDto(eval.GetChosenRoom(ci));
+                foreach (var t in eval.GetClassTrackers(ci))
+                {
+                    if (!t.IsAssigned) continue;
+                    Assert.Same(expected, t.ScheduleSlot.Classroom);
+                }
+            }
+
+            // A time move of an assigned slot must carry its room-index entry along: the key is
+            // (date, pair, room), so a stale key is what made the next re-assign throw.
+            byClass[3L][0].SetDomainRaw(BaseMon.AddDays(2), 2);
+            ind.currentEstimation = ind.Estimate();
+            eval.SyncOwnerRoomsFromEvaluator(forceIndexRebuild: true);
+            Assert.True(eval.CheckOwnerRoomIndex(out var moveErr), moveErr);
+
+            // Room polish, then a pair swap, then a ruin: each operator has to leave the index
+            // and the DTO in the evaluator's state.
+            ind.TryRoomPolish(16, 1000);
+            eval.SyncOwnerRoomsFromEvaluator(forceIndexRebuild: true);
+            Assert.True(eval.CheckOwnerRoomIndex(out var polishErr), polishErr);
+
+            ind.TryItcTimeSwap(budgetMs: 50, allowNeutral: true, mutateInPlace: true, acceptSlack: 1000);
+            eval.SyncOwnerRoomsFromEvaluator(forceIndexRebuild: true);
+            Assert.True(eval.CheckOwnerRoomIndex(out var swapErr), swapErr);
+
+            ind.TryItcRuinRecreate(minClasses: 2, maxClasses: 4, maxLoss: 100_000, new Random(7));
+            eval.SyncOwnerRoomsFromEvaluator(forceIndexRebuild: true);
+            Assert.True(eval.CheckOwnerRoomIndex(out var ruinErr), ruinErr);
+
+            eval.RoomExportCounts(out int withRoom, out int needRoom);
+            Assert.Equal(needRoom, withRoom);
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            Assert.True(eval.VerifyAgainstFull(out var fullErr), fullErr);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
         }
         finally
         {
@@ -2829,7 +2939,18 @@ public class ItcIncrementalEvaluatorTests
                 ["ItcJointRoomEnabled"] = "true",
             });
             ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
-            // Deliberately assign with no classroom at all, like the iku seed.
+
+            _ = ind.Estimate();
+            var eval = ind._itcEvaluator!;
+
+            // Root invariant: the DTO carries the evaluator's rooms from iteration 0, even
+            // when the seed itself had none.
+            eval.RoomExportCounts(out int withRoomAtStart, out int needRoomAtStart);
+            Assert.True(needRoomAtStart > 0, "the fixture must require rooms");
+            Assert.Equal(needRoomAtStart, withRoomAtStart);
+
+            // Deliberately drop them again, like a branch that never ran a room-writing
+            // operator, and make sure the export path puts them back.
             foreach (var arr in byClass.Values)
                 foreach (var t in arr)
                 {
@@ -2837,11 +2958,9 @@ public class ItcIncrementalEvaluatorTests
                     ind.SetSlotAssignedGenetic(t, new DomainValue { Date = t.ScheduleSlot.Date, PairNumber = t.ScheduleSlot.PairNumber });
                 }
 
-            _ = ind.Estimate();
-            var eval = ind._itcEvaluator!;
             eval.RoomExportCounts(out int withRoomBefore, out int needRoom);
             Assert.True(needRoom > 0, "the fixture must require rooms");
-            Assert.True(withRoomBefore < needRoom, "precondition: the slots carry no rooms");
+            Assert.True(withRoomBefore < needRoom, $"precondition: the slots carry no rooms (withRoom={withRoomBefore} need={needRoom})");
 
             eval.ApplyRoomsToOwner();
             eval.RoomExportCounts(out int withRoomAfter, out int needRoomAfter);

@@ -126,6 +126,10 @@ namespace AcaTime.Algorithm.Genetic.Models
                 ItcEvaluator.NoteDirty(ItcClassIdx);
             ScheduleSlot.Date = date;
             ScheduleSlot.PairNumber = pair;
+            // The room index is keyed by (date, pair, room): a time move of a slot that keeps
+            // its room has to carry the entry along, or the old key keeps a stale claim.
+            if (ItcEvaluator != null && ItcClassIdx >= 0 && (prevDate != date || prevPair != pair))
+                ItcEvaluator.NoteOwnerTimeMoved(this, prevDate, prevPair);
             // FLAT-дзеркало: живий переїзд призначеного слота (unassigned —
             // no-op усередині NoteMoved). Незалежно від CheapDirty-стану.
             CheapEngine?.FlatMoved(this, prevDate, prevPair);

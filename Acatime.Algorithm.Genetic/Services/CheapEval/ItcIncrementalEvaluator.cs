@@ -1310,10 +1310,30 @@ public sealed class ItcIncrementalEvaluator
         // 120 lums classes and 2395 iku classes with a room in the evaluator and null in the
         // DTO — the first SetSlotAssignedGenetic afterwards then hit "аудиторія вже зайнята".
         // Syncing here costs one pass over the slots and removes the drift at its source.
+        if (_jointRooms)
+        {
+            // forceIndexRebuild: the seed path assigns through the algorithm unit's own
+            // dictionaries, so the owner's assignedClassrooms is still empty here even when
+            // the DTO already carries the evaluator's rooms (changed == 0).
+            SyncOwnerRoomsFromEvaluator(forceIndexRebuild: true);
+        }
         Interlocked.Increment(ref InitSyncCalls);
+        if (diag && _logger != null && _jointRooms)
+        {
+            bool ok = CheckOwnerRoomIndex(out var syncDetail);
+            _logger.LogInformation($"ITC-SYNC-PROBE: ok={ok} {(ok ? "" : "first=" + syncDetail)}");
+        }
         if (diag && _logger != null)
             _logger.LogInformation($"ITC-SYNC: {BreakdownSummary()} missingCand={missingCandidates} missingRooms={missingRooms} rejectedSeedRooms={rejectedSeedRooms}{rejectLog}");
     }
+
+    /// <summary>
+    /// A tracked slot moved in time and kept its room. The owner's room index is keyed by
+    /// (date, pair, room), so the entry has to follow the slot; otherwise the index keeps a
+    /// stale claim on the previous (date, pair) and the next re-assign there throws.
+    /// </summary>
+    internal void NoteOwnerTimeMoved(SlotTracker tracker, DateTime prevDate, int prevPair)
+        => _owner.MoveRoomIndexEntry(tracker, prevDate, prevPair);
 
     internal int Estimate()
     {
@@ -1429,6 +1449,48 @@ public sealed class ItcIncrementalEvaluator
             for (int j = 0; j < trackers.Length; j++)
                 trackers[j].ScheduleSlot.Classroom = dto;
         }
+    }
+
+    /// <summary>
+    /// Repair the DTO ↔ evaluator room split after a bulk room pass: every assigned slot gets
+    /// the room the evaluator holds, and <c>assignedClassrooms</c> is rebuilt so the index is
+    /// true again. Only slots that actually differ are written, and the (expensive) index
+    /// rebuild is skipped when nothing changed.
+    /// Returns the number of slots that were re-pointed.
+    /// </summary>
+    internal int SyncOwnerRoomsFromEvaluator(bool forceIndexRebuild = false)
+    {
+        if (!_jointRooms)
+            return 0;
+        if (_dirtyCount > 0)
+            ProcessDirty();
+
+        int changed = 0;
+        for (int ci = 0; ci < _model.ClassCount; ci++)
+        {
+            // A class without a matched candidate keeps whatever it had: it is not placed by
+            // us, so rewriting its room would be a guess, not a sync.
+            if (_chosenTime[ci] < 0)
+                continue;
+            int r = _chosenRoom[ci];
+            ClassroomDTO? dto = (_model.HasRoom[ci] && r >= 0) ? _roomDtos[r] : null;
+            var trackers = _classTrackers[ci];
+            for (int j = 0; j < trackers.Length; j++)
+            {
+                var t = trackers[j];
+                if (!t.IsAssigned)
+                    continue;
+                var current = t.ScheduleSlot.Classroom;
+                if (ReferenceEquals(current, dto))
+                    continue;
+                t.ScheduleSlot.Classroom = dto;
+                changed++;
+            }
+        }
+
+        if (changed > 0 || forceIndexRebuild)
+            _owner.RebuildClassroomIndex();
+        return changed;
     }
 
     /// <summary>

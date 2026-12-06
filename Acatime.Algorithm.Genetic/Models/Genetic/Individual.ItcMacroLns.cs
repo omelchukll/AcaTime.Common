@@ -2279,6 +2279,12 @@ public partial class Individual
         Interlocked.Exchange(ref ItcRuinThrow, 0);
         Interlocked.Exchange(ref ItcRuinClassesRemoved, 0);
         Interlocked.Exchange(ref ItcRuinMagnitude, 0);
+        Interlocked.Exchange(ref ItcRuinReinsertOk, 0);
+        Interlocked.Exchange(ref ItcRuinReinsertTried, 0);
+        Interlocked.Exchange(ref ItcRuinRejectLoss, 0);
+        Interlocked.Exchange(ref ItcRuinRejectHard, 0);
+        Interlocked.Exchange(ref ItcRuinRejectConf, 0);
+        Interlocked.Exchange(ref ItcRuinRoomInfeasible, 0);
         ItcSwapSlackHistogram.Reset();
         ItcRuinLastError = "";
     }
@@ -2860,13 +2866,11 @@ public partial class Individual
                 RebuildClassroomIndex();
                 currentEstimation = after;
                 keepOnThis = true;
-                ItcConsistency.Check(this, "OP:15 single-class");
                 return this;
             }
 
             var clone = CloneHelper.clone(this);
             clone.currentEstimation = after;
-            ItcConsistency.Check(clone, "OP:15 single-class(clone)");
             return clone;
         }
         catch
@@ -2971,13 +2975,22 @@ public partial class Individual
     // most-constrained-first, cheapest time first, room via FindBestRoomIgnoring.
     internal static long ItcRuinCalls, ItcRuinAccepted, ItcRuinRejected, ItcRuinRolledBack,
         ItcRuinClassesRemoved, ItcRuinMagnitude, ItcRuinNoPlacement, ItcRuinThrow;
+    // Reinsertion health: a ruin that cannot even rebuild its own cluster is not a
+    // diversification, it is a wasted millisecond budget. Tracked separately from accept.
+    internal static long ItcRuinReinsertOk, ItcRuinReinsertTried;
+    internal static long ItcRuinRejectLoss, ItcRuinRejectHard, ItcRuinRejectConf;
+    internal static long ItcRuinRoomInfeasible;
     internal static string ItcRuinLastError = "";
 
     internal static string ItcRuinTelemetry() =>
         $"ruinCalls={Interlocked.Read(ref ItcRuinCalls)} accept={Interlocked.Read(ref ItcRuinAccepted)}" +
         $" reject={Interlocked.Read(ref ItcRuinRejected)} rollback={Interlocked.Read(ref ItcRuinRolledBack)}" +
         $" noPlacement={Interlocked.Read(ref ItcRuinNoPlacement)} throw={Interlocked.Read(ref ItcRuinThrow)}" +
-        $" classes={Interlocked.Read(ref ItcRuinClassesRemoved)} magnitude={Interlocked.Read(ref ItcRuinMagnitude)}";
+        $" reinsertOk={Interlocked.Read(ref ItcRuinReinsertOk)}/{Interlocked.Read(ref ItcRuinReinsertTried)}" +
+        $" rej[loss={Interlocked.Read(ref ItcRuinRejectLoss)} hard={Interlocked.Read(ref ItcRuinRejectHard)} conf={Interlocked.Read(ref ItcRuinRejectConf)}]" +
+        $" roomInfeasible={Interlocked.Read(ref ItcRuinRoomInfeasible)}" +
+        $" classes={Interlocked.Read(ref ItcRuinClassesRemoved)} magnitude={Interlocked.Read(ref ItcRuinMagnitude)}" +
+        (ItcRuinLastError.Length > 0 ? $" last=[{ItcRuinLastError}]" : "");
 
     /// <summary>
     /// Remove one cluster and rebuild it. Returns <c>this</c> (mutated in place) when the
@@ -3014,20 +3027,55 @@ public partial class Individual
             eval.CollectClassesInRoom(anchorRoom, ruin, seen, cap);
         if (seen.Add(anchor))
             ruin.Add(anchor);
-        // Top up with the anchor's hard partners: those are the classes whose feasibility
-        // depends on where the anchor lands, so moving the cluster without them is useless.
-        var partners = model.HardNonRoomPairsOfClass[anchor];
-        for (int i = 0; i < partners.Length && ruin.Count < cap; i++)
+        // Top up with the anchor's hard partners only in the roomless flavour. The
+        // room-preserving flavour below keeps the cluster inside the room it came from, and a
+        // partner that cannot take that room at all would poison the whole re-placement.
+        if (anchorRoom < 0)
         {
-            int pIdx = partners[i];
-            int pa = model.PairA[pIdx];
-            int b = pa == anchor ? model.PairB[pIdx] : pa;
-            if (b == anchor || !seen.Add(b))
+            var partners = model.HardNonRoomPairsOfClass[anchor];
+            for (int i = 0; i < partners.Length && ruin.Count < cap; i++)
+            {
+                int pIdx = partners[i];
+                int pa = model.PairA[pIdx];
+                int b = pa == anchor ? model.PairB[pIdx] : pa;
+                if (b == anchor || !seen.Add(b))
+                    continue;
+                ruin.Add(b);
+            }
+        }
+        // A hard SameRoom group is indivisible: moving one member and not the others makes the
+        // rebuilt cluster hard-infeasible by construction, which is exactly how every ruin was
+        // rejected before (measured: rej[loss=17 free, hard 0->2, conf 0->15]).
+        for (int i = 0; i < ruin.Count; i++)
+        {
+            int g = model.HardSameRoomGroup[ruin[i]];
+            if (g < 0)
                 continue;
-            ruin.Add(b);
+            var members = model.HardSameRoomMembers[g];
+            for (int mi = 0; mi < members.Length; mi++)
+                if (seen.Add(members[mi]))
+                    ruin.Add(members[mi]);
         }
         if (ruin.Count < Math.Min(minClasses, 2))
             return null;
+        // Room-preserving ruin needs the whole group; a group larger than this is a different
+        // operator's problem, not a 15 ms perturbation.
+        if (ruin.Count > cap * 4)
+            return null;
+        if (anchorRoom >= 0)
+        {
+            // Every member has to be able to sit in the anchor room, otherwise the
+            // room-preserving placement cannot finish and would silently degrade into the
+            // generic flavour, which is what produced hard 0->1 / conf 0->3 rejections.
+            foreach (int ci in ruin)
+            {
+                if (!model.HasRoom[ci] || !ClassAllowsRoomAtSomeCandidate(model, ci, anchorRoom))
+                {
+                    Interlocked.Increment(ref ItcRuinRoomInfeasible);
+                    return null;
+                }
+            }
+        }
 
         // Most-constrained-first: a class with many hard partners has the fewest legal times,
         // so it must pick before the easy ones take its slots (the "regret" of the greedy).
@@ -3042,6 +3090,13 @@ public partial class Individual
         if (trackers.Count == 0)
             return null;
 
+        // The pre-ruin placement: a group that cannot fit the room falls back to exactly this,
+        // which the ruin has just freed, so the operator degrades into a partial permutation
+        // instead of a hard-infeasible rebuild.
+        var original = new Dictionary<int, (int TimeK, int RoomR)>(ruin.Count);
+        foreach (int ci in ruin)
+            original[ci] = (eval.GetChosenTime(ci), eval.GetChosenRoom(ci));
+
         var slotSnap = CaptureTouchedSnapshot(trackers);
         var evalSnap = eval.CaptureClassStates(ruin);
         var ignore = new HashSet<int>(ruin);
@@ -3052,17 +3107,42 @@ public partial class Individual
                 SetSlotUnAssigned(t);
             eval.ApplyClassStatesExact(BuildUnassignedStates(ruin));
 
+            Interlocked.Increment(ref ItcRuinReinsertTried);
             var states = new List<(int ClassIdx, int TimeK, int RoomR)>(ruin.Count);
-            foreach (int ci in order)
+            // Two flavours, room-preserving first. The cluster came out of one room, so
+            // re-placing it into that same room needs no room search at all: the grid of that
+            // room is exactly what we just emptied, hard SameRoom groups travel together, and
+            // roomConflicts cannot grow. Only the time cost changes, which is what the plateau
+            // needs. The generic greedy (any room, conflicts allowed, BFS afterwards) is the
+            // fallback for roomless clusters.
+            bool placed = anchorRoom >= 0 &&
+                TryPlaceRuinClusterInRoom(eval, model, anchorRoom, order, ignore, original, states);
+            if (!placed)
             {
-                ignore.Remove(ci);
-                if (TryGreedyReplaceRuinClass(eval, model, ci, ignore, out int k, out int r))
-                    states.Add((ci, k, r));
-                else
+                if (anchorRoom >= 0)
                 {
+                    // The room-preserving placement could not finish: roll the whole cluster
+                    // back rather than degrade into the generic flavour, which is what turned
+                    // every attempt into `hard 0->1 / conf 0->3`.
                     Interlocked.Increment(ref ItcRuinNoPlacement);
                     Interlocked.Increment(ref ItcRuinRolledBack);
                     return null;
+                }
+                states.Clear();
+                ignore.Clear();
+                foreach (int ci in ruin)
+                    ignore.Add(ci);
+                foreach (int ci in order)
+                {
+                    ignore.Remove(ci);
+                    if (TryGreedyReplaceRuinClass(eval, model, ci, ignore, out int k, out int r))
+                        states.Add((ci, k, r));
+                    else
+                    {
+                        Interlocked.Increment(ref ItcRuinNoPlacement);
+                        Interlocked.Increment(ref ItcRuinRolledBack);
+                        return null;
+                    }
                 }
             }
 
@@ -3091,12 +3171,22 @@ public partial class Individual
             if (eval.RoomConflicts > confBefore)
                 eval.RunRoomConflictRepairBfs(maxDepth: 5, maxPasses: 64);
             int after = eval.Estimate();
+            Interlocked.Increment(ref ItcRuinReinsertOk);
+            Interlocked.Add(ref ItcRuinClassesRemoved, ruin.Count);
 
             bool ok = after >= before - maxLoss &&
                       eval.HardPenaltyTotal <= hardBefore &&
                       eval.RoomConflicts <= confBefore;
             if (!ok)
             {
+                if (after < before - maxLoss)
+                    Interlocked.Increment(ref ItcRuinRejectLoss);
+                else if (eval.HardPenaltyTotal > hardBefore)
+                    Interlocked.Increment(ref ItcRuinRejectHard);
+                else
+                    Interlocked.Increment(ref ItcRuinRejectConf);
+                ItcRuinLastError = $"loss={before - after} maxLoss={maxLoss} hard={hardBefore}->{eval.HardPenaltyTotal}" +
+                                   $" conf={confBefore}->{eval.RoomConflicts} size={ruin.Count}";
                 Interlocked.Increment(ref ItcRuinRejected);
                 return null;
             }
@@ -3106,8 +3196,12 @@ public partial class Individual
             // slot in the schedule from inside one operator, and any class whose evaluator
             // room had drifted from its DTO would leave assignedClassrooms inconsistent —
             // measured as "аудиторія room#86 вже зайнята" thrown by a later restore.
-            foreach (var (ci, _, r) in states)
+            foreach (var (ci, _, _) in states)
             {
+                // The settled room, not the greedy one: RunRoomConflictRepairBfs may have
+                // moved this class again, and writing the pre-repair room left the DTO with a
+                // claim the evaluator had already given away ("room X not indexed").
+                int r = eval.GetChosenRoom(ci);
                 var dto = r >= 0 ? eval.GetRoomDto(r) : null;
                 var arr = eval.GetClassTrackers(ci);
                 for (int j = 0; j < arr.Length; j++)
@@ -3123,7 +3217,6 @@ public partial class Individual
             currentEstimation = after;
             keep = true;
             Interlocked.Increment(ref ItcRuinAccepted);
-            Interlocked.Add(ref ItcRuinClassesRemoved, ruin.Count);
             if (after < before)
                 Interlocked.Add(ref ItcRuinMagnitude, before - after);
             return this;
@@ -3159,6 +3252,194 @@ public partial class Individual
     /// Greedy reinsertion of one ruined class: cheapest hard-clean time first, and a room
     /// with zero overlaps against everything that is already back on the grid.
     /// </summary>
+    private static bool ClassAllowsRoomAtSomeCandidate(ItcProblemModel model, int ci, int room)
+    {
+        int candStart = model.CandOff[ci];
+        int candEnd = model.CandOff[ci + 1];
+        for (int k = candStart; k < candEnd; k++)
+        {
+            if (model.CandAllRoomsBlocked[k])
+                continue;
+            if (Array.IndexOf(model.CandAllowedRooms[k], room) >= 0)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Re-place a ruined cluster into the single room it came from. The room's time grid was
+    /// just emptied by the ruin, so a member placed there cannot create a room conflict; the
+    /// only constraints left are the hard *time* pairs against classes that stay put.
+    /// <para>
+    /// Two rules keep the operator honest: a hard SameRoom group is placed, kept or moved as a
+    /// unit (a half-moved group is a hard violation by construction), and a group that cannot
+    /// fit the room falls back to its original placement, which is still free because the ruin
+    /// removed it. Only a genuine clash then fails the whole attempt.
+    /// </para>
+    /// </summary>
+    private static bool TryPlaceRuinClusterInRoom(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        int room,
+        List<int> order,
+        HashSet<int> ignore,
+        Dictionary<int, (int TimeK, int RoomR)> original,
+        List<(int ClassIdx, int TimeK, int RoomR)> states)
+    {
+        // The states reach the evaluator only once, after the loop, so it still reports the
+        // room as empty while we place. Overlaps must therefore be checked against this pass's
+        // own decisions (that omission produced conf 0->15).
+        var chosen = new List<(int ClassIdx, int TimeK, int RoomR)>(order.Count);
+        // Classes placed by this pass are still "unassigned" in the evaluator, so their times
+        // have to be handed to the pair check explicitly, or a hard pair between two cluster
+        // members is never verified (that is where `hard 0->N` came from).
+        var pending = new Dictionary<int, int>(order.Count);
+        var groups = new List<List<int>>();
+        var seenGroups = new HashSet<int>();
+        foreach (int ci in order)
+        {
+            int g = model.HardSameRoomGroup[ci];
+            if (g < 0)
+            {
+                groups.Add(new List<int> { ci });
+                continue;
+            }
+            if (!seenGroups.Add(g))
+                continue;
+            groups.Add(new List<int>(model.HardSameRoomMembers[g]));
+        }
+
+        foreach (var group in groups)
+        {
+            foreach (int ci in group)
+                ignore.Remove(ci);
+
+            var inRoom = new List<(int ClassIdx, int TimeK, int RoomR)>(group.Count);
+            bool fits = true;
+            foreach (int ci in group)
+            {
+                int k = model.HasRoom[ci] ? BestTimeInRoom(eval, model, ci, room, ignore, chosen, pending) : -1;
+                if (k < 0)
+                {
+                    fits = false;
+                    break;
+                }
+                inRoom.Add((ci, k, room));
+            }
+            if (fits)
+            {
+                foreach (var st in inRoom)
+                {
+                    if (Clashes(model, st.TimeK, st.RoomR, chosen))
+                    {
+                        fits = false;
+                        break;
+                    }
+                }
+            }
+
+            if (!fits)
+            {
+                inRoom.Clear();
+                foreach (int ci in group)
+                {
+                    if (!original.TryGetValue(ci, out var orig))
+                        return false;
+                    if (orig.RoomR < 0)
+                    {
+                        if (model.HasRoom[ci])
+                            return false;
+                        if (Clashes(model, orig.TimeK, orig.RoomR, chosen))
+                            return false;
+                        inRoom.Add((ci, orig.TimeK, orig.RoomR));
+                        continue;
+                    }
+                    // Stay in the original room, at the original time when it is still free;
+                    // otherwise take the cheapest free time there. Keeping the room is what
+                    // preserves a hard SameRoom group, and the room is not shared with the
+                    // anchor cluster's other groups unless the grid really says so.
+                    int k = orig.TimeK;
+                    if (Clashes(model, k, orig.RoomR, chosen) ||
+                        !eval.IsRoomFreeIgnoring(ci, k, orig.RoomR, ignore))
+                    {
+                        k = BestTimeInRoom(eval, model, ci, orig.RoomR, ignore, chosen, pending);
+                        if (k < 0)
+                            return false;
+                    }
+                    inRoom.Add((ci, k, orig.RoomR));
+                }
+            }
+
+            foreach (var st in inRoom)
+            {
+                chosen.Add(st);
+                states.Add(st);
+                if (st.TimeK >= 0)
+                    pending[st.ClassIdx] = st.TimeK;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Cheapest candidate of <paramref name="ci"/> that sits in <paramref name="room"/>
+    /// without overlapping anything already chosen, or -1.</summary>
+    private static int BestTimeInRoom(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        int ci,
+        int room,
+        HashSet<int> ignore,
+        List<(int ClassIdx, int TimeK, int RoomR)> chosen,
+        Dictionary<int, int> pending)
+    {
+        int bestK = -1;
+        long bestPen = long.MaxValue;
+        int candStart = model.CandOff[ci];
+        int candEnd = model.CandOff[ci + 1];
+        for (int k = candStart; k < candEnd; k++)
+        {
+            long pen = (long)model.CandPenalty[k] * model.WeightTime;
+            if (pen >= bestPen)
+                continue;
+            if (model.CandAllRoomsBlocked[k])
+                continue;
+            if (Array.IndexOf(model.CandAllowedRooms[k], room) < 0)
+                continue;
+            if (!eval.AreHardTimePairsSatisfied(ci, k, ignore, pending))
+                continue;
+            if (!eval.IsRoomFreeIgnoring(ci, k, room, ignore))
+                continue;
+            if (Clashes(model, k, room, chosen))
+                continue;
+            bestPen = pen;
+            bestK = k;
+        }
+        return bestK;
+    }
+
+    /// <summary>Time overlap of candidate <paramref name="k"/> with a class already placed in
+    /// the same room by this pass.</summary>
+    private static bool Clashes(
+        ItcProblemModel model,
+        int k,
+        int room,
+        List<(int ClassIdx, int TimeK, int RoomR)> chosen)
+    {
+        if (room < 0)
+            return false;
+        for (int c = 0; c < chosen.Count; c++)
+        {
+            if (chosen[c].RoomR != room)
+                continue;
+            int kj = chosen[c].TimeK;
+            if (model.CandStart[k] < model.CandEnd[kj] && model.CandStart[kj] < model.CandEnd[k] &&
+                (model.CandDays[k] & model.CandDays[kj]) != 0 &&
+                (model.CandWeeks[k] & model.CandWeeks[kj]) != 0)
+                return true;
+        }
+        return false;
+    }
+
     private static bool TryGreedyReplaceRuinClass(
         ItcIncrementalEvaluator eval,
         ItcProblemModel model,
@@ -3525,7 +3806,6 @@ public partial class Individual
                 RebuildClassroomIndex();
                 currentEstimation = after;
                 keepOnThis = true;
-                ItcConsistency.Check(this, "OP:15 pair");
                 return this;
             }
 

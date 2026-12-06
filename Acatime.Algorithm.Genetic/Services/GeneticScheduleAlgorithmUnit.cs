@@ -529,6 +529,17 @@ public class GeneticScheduleAlgorithmUnit
                 _operations.Run(operation, individual, output);
             }
 
+            // Mirror repair: the scope of one operator starts and ends with a DTO that agrees
+            // with the evaluator. Several legacy writers (ApplySynchronizedDomainPatternGenetic,
+            // the series re-assign paths) place a slot without a classroom, so the evaluator is
+            // the only place that knows the room. Reconciling here costs one pass over the
+            // slots per operator and removes the drift at a single point instead of at every
+            // writer; it is a no-op when the ITC evaluator is not in play (tg-* runs).
+            individual._itcEvaluator?.SyncOwnerRoomsFromEvaluator(forceIndexRebuild: true);
+
+            if (Models.Genetic.Individual.ItcMoveDiag.Enabled)
+                Models.Genetic.Individual.ItcConsistency.Check(individual, $"OP:{operation}");
+
             opStopwatch.Stop();
             var scoreAfterOperation = output
                 .Skip(generationStart)

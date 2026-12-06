@@ -464,10 +464,10 @@ namespace AcaTime.Algorithm.Genetic.Models
         public bool ItcRuinRecreateEnabled { get; set; }
 
         /// <summary>Lower bound of the number of classes removed by one ITC ruin.</summary>
-        public int ItcRuinRecreateMin { get; set; } = 10;
+        public int ItcRuinRecreateMin { get; set; } = 6;
 
         /// <summary>Upper bound of the number of classes removed by one ITC ruin.</summary>
-        public int ItcRuinRecreateMax { get; set; } = 30;
+        public int ItcRuinRecreateMax { get; set; } = 12;
 
         /// <summary>
         /// Opt-in: stop spending runs on operations that cannot pay. OP:16 is skipped when the
