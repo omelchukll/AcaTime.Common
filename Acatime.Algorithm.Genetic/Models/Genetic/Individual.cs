@@ -5607,6 +5607,14 @@ public partial class Individual
                             continue;
                         structural.Add(n == idxArr.Length ? idxArr : idxArr[..n]);
                     }
+                    // 2C: якщо модель переобрала латентні кластери (на знімку A вони гірші за
+                    // структурні), дублюємо структурні кандидати — argmax сам повертає баланс.
+                    if (Diagnostics.OnlineRuinJepaAcaTime.JepaLatentOverweight && structural.Count > 0)
+                    {
+                        int n0 = structural.Count;
+                        for (int rep = 0; rep < n0; rep++)
+                            structural.Add(structural[rep]);
+                    }
                     jepaProposal = Diagnostics.OnlineRuinJepaAcaTime.SelectCluster(
                         jepaHot, new ReadOnlySpan<int>(poolIdx, 0, poolN), hiK, _random,
                         iteration: int.MinValue, structural: structural);

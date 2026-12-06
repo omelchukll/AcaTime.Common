@@ -97,6 +97,13 @@ internal static class OnlineRuinJepaAcaTime
 
     internal static bool Warm => Enabled && _pairs >= WarmupPairs;
 
+    /// <summary>
+    /// 2C: модель переобрала латентні кластери понад 2:1 — на знімку A вони стабільно гірші за
+    /// структурні (2A: jepa_op13 −2.8 % проти rand_op13 +3.7 %), тож структурні кандидати
+    /// дублюються у пулі й argmax повертається до балансу без нових кодових шляхів.
+    /// </summary>
+    internal static bool JepaLatentOverweight => _pickedJepa >= 2 * _pickedStruct + 6;
+
     internal static long Updates
     {
         get { lock (_lock) return _updates; }

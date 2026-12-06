@@ -306,6 +306,7 @@ public class GeneticScheduleAlgorithmUnit
         private bool _metaBlockOpen;
         private int _metaBlockArm = -1;
         private readonly int[] _metaArmNoWin = new int[8];
+        private int _metaArm4Visits;
         private int _metaScoreBefore;
         // Спринт 2B, відкладений кредит: басейно-відкриваюча ручка (OP:15 slack / JEPA-ruin /
         // AcaTime OP:13) відкриває вікно W=20 ітерацій. Якщо в ньому оновився global best —
@@ -838,7 +839,12 @@ public class GeneticScheduleAlgorithmUnit
                 case 1: return 10;
                 case 2: return 11;
                 case 3: return 12;
-                default: return 13;                               // гібридний OP:13
+                default:
+                    // OP:13 коштує ~200 мс на виклик (виміряно: ms[4]=202 у 2644404), тому
+                    // в рівночасовому блоці він запускається кожен 8-й раз, а решта — cheap
+                    // room-aware chain OP:12. Інакше одна ручка з'їдає половину бюджету.
+                    _metaArm4Visits++;
+                    return _metaArm4Visits % 8 == 1 ? 13 : 12;
             }
         }
 
@@ -1201,6 +1207,7 @@ public class GeneticScheduleAlgorithmUnit
             _metaBlockArm = -1;
             _metaBlockFills = 0;
             Array.Clear(_metaArmNoWin);
+            _metaArm4Visits = 0;
             if (Parameters.JevJepaMetaEnabled)
                 _jevJepaMeta = new Diagnostics.OnlineJevJepaMetaController();
             if (Parameters.UcbMetaBanditEnabled)
@@ -2864,7 +2871,9 @@ public class GeneticScheduleAlgorithmUnit
         internal void PopulationItcRuinRecreate(Individual individual, List<Individual> output)
         {
             var eval = individual.ItcEvaluatorOrNull;
-            if (eval == null || (!Parameters.ItcRuinRecreateEnabled && !Parameters.JevJepaMetaEnabled))
+            // Те саме для ручки 3: у fixed/UCB це стандартний ruin без JEPA
+            // (OnlineRuinJepa.Enabled == false), у meta — латентний вибір кластера.
+            if (eval == null || (!Parameters.ItcRuinRecreateEnabled && !MetaSolverActive))
                 return;
             int ruinMin = Math.Max(2, Parameters.ItcRuinRecreateMin);
             int ruinMax = Math.Max(ruinMin, Parameters.ItcRuinRecreateMax);
@@ -2887,9 +2896,11 @@ public class GeneticScheduleAlgorithmUnit
 
         internal void PopulationItcTimeSwap(Individual individual, List<Individual> output)
         {
-            // У режимі 2В ручка 2 = OP:15 із внутрішнім slack: мета-солвер сам вирішує, коли
-            // вона потрібна, тому окремий ItcTimeSwapEnabled тут не потрібен.
-            if (!Parameters.ItcTimeSwapEnabled && !Parameters.JevJepaMetaEnabled)
+            // Ручка 2 = OP:15 із внутрішнім slack у ВСІХ трьох мульти-ручкових режимах
+            // (fixed rotation / UCB / meta). У 2C тут стояв лише JevJepaMetaEnabled, тому
+            // ga_all_fixed і ga_ucb таймсвапа не отримували взагалі (Arm 2 падав у OP:14),
+            // і абляція на lums була нечесною — обидва армі сиділи рівно на base.
+            if (!Parameters.ItcTimeSwapEnabled && !MetaSolverActive)
             {
                 PopulationItcMacroLns(individual, output);
                 return;
