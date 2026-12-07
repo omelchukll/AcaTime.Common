@@ -308,6 +308,13 @@ public class GeneticScheduleAlgorithmUnit
         private readonly int[] _metaArmNoWin = new int[8];
         private int _metaArm4Visits;
         private bool _metaSaturationSet;
+        // 2C-fix3: reward рахуємо ЛИШЕ за головний оператор ручки (до cheap-добивки OP:9..12),
+        // інакше кожна ручка «крала» перемоги добивки (на tg wins=[15,5,3,26,15] при нульових
+        // власних дельтах) і вибір знову ставав рівномірним.
+        private bool _metaPrimaryPending;
+        private bool _metaPrimaryMeasured;
+        private int _metaPrimaryDelta;
+        private long _metaPrimaryMs;
         private int _metaScoreBefore;
         // Спринт 2B, відкладений кредит: басейно-відкриваюча ручка (OP:15 slack / JEPA-ruin /
         // AcaTime OP:13) відкриває вікно W=20 ітерацій. Якщо в ньому оновився global best —
@@ -584,6 +591,22 @@ public class GeneticScheduleAlgorithmUnit
                 _operations.Run(operation, individual, output);
             }
 
+            // 2C-fix3: замір ЛИШЕ головного оператора блоку (добивка OP:9..12 іде пізніше й у
+            // reward цієї ручки не входить). Клони в output теж враховуємо: OP:9..12 та OP:13
+            // повертають покращення саме так, а не через currentEstimation.
+            if (_metaPrimaryPending && _metaBlockArm >= 0)
+            {
+                _metaPrimaryPending = false;
+                _metaPrimaryMeasured = true;
+                int bestAfterPrimary = CurrentMetaEstimate(individual);
+                for (int gi = generationStart; gi < output.Count; gi++)
+                    bestAfterPrimary = Math.Max(bestAfterPrimary, output[gi].currentEstimation);
+                _metaPrimaryDelta = bestAfterPrimary - _metaBlockScoreBefore;
+                _metaPrimaryMs = Math.Max(1,
+                    (System.Diagnostics.Stopwatch.GetTimestamp() - _metaBlockStartTs) * 1000
+                    / System.Diagnostics.Stopwatch.Frequency);
+            }
+
             // Mirror repair: the scope of one operator starts and ends with a DTO that agrees
             // with the evaluator. Several legacy writers (ApplySynchronizedDomainPatternGenetic,
             // the series re-assign paths) place a slot without a classroom, so the evaluator is
@@ -780,6 +803,8 @@ public class GeneticScheduleAlgorithmUnit
                 if (_metaArmNoWin[arm] >= 30 && budgetMs > minBudget)
                     budgetMs = minBudget;
             }
+            _metaPrimaryPending = true;
+            _metaPrimaryMeasured = false;
             double tsPerMs = System.Diagnostics.Stopwatch.Frequency / 1000.0;
             _metaBlockDeadlineTs = nowTs + (long)(budgetMs * tsPerMs);
         }
@@ -795,16 +820,18 @@ public class GeneticScheduleAlgorithmUnit
             long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
             long elapsedMs = Math.Max(1, (nowTs - _metaBlockStartTs) * 1000 / System.Diagnostics.Stopwatch.Frequency);
             int after = CurrentMetaEstimate(individual);
-            int delta = after - _metaBlockScoreBefore;
+            int delta = _metaPrimaryMeasured ? _metaPrimaryDelta : after - _metaBlockScoreBefore;
+            long primaryMs = _metaPrimaryMeasured ? _metaPrimaryMs : elapsedMs;
+            _metaPrimaryMeasured = false;
             if (_jevJepaMeta != null || _ucbMeta != null)
             {
                 Span<float> zAfter = stackalloc float[Diagnostics.OnlineJevJepaMetaController.Dim];
                 bool haveZ = Diagnostics.OnlineRuinJepa.TryGetLastConflictState(zAfter);
-                double rewardPerMs = MetaRewardPerMs(delta, _metaBlockScoreBefore, elapsedMs);
+                double rewardPerMs = MetaRewardPerMs(delta, _metaBlockScoreBefore, primaryMs);
                 if (_jevJepaMeta != null)
                     _jevJepaMeta.Update(
                         arm, _metaContextAtOpen, haveZ ? zAfter : default,
-                        rewardPerMs, elapsedMs, improved: delta > 0);
+                        rewardPerMs, primaryMs, improved: delta > 0);
                 else
                     _ucbMeta!.Record(arm, rewardPerMs);
             }
@@ -1253,6 +1280,10 @@ public class GeneticScheduleAlgorithmUnit
             Array.Clear(_metaArmNoWin);
             _metaArm4Visits = 0;
             _metaSaturationSet = false;
+            _metaPrimaryPending = false;
+            _metaPrimaryMeasured = false;
+            _metaPrimaryDelta = 0;
+            _metaPrimaryMs = 0;
             // 2C-fix2: ITC — 5 концентрованих ручок; AcaTime — РІВНО 2 чисті рівночасові ручки
             // (itc4-цикл і гібридний 6+6 JEPA+struct OP:13). П'ять ручок на AcaTime розмивали
             // itc4 на 4 частини, і виграш 2A (+106k / +6.7 %, 5/5) зникав.
@@ -3056,11 +3087,13 @@ public class GeneticScheduleAlgorithmUnit
             }
             var acceptFloor = CurrentAcceptFloor(individual);
             // 2C-fix2: на AcaTime OP:13 — це Arm 1 двoручкового мета-солвера, і він мусить
-            // вкладатись у 25-мс блок. Дефолтні attempts/candCap давали 202 мс на виклик
-            // (виміряно в 2644404), тому в блоці Arm 1 беремо один урізаний прохід: сам
-            // гібридний пул 6+6 лишається, а перебір кандидатів — мінімальний.
+            // вкладатись у 25-мс блок. Дефолтні attempts/candCap давали 168 мс на виклик
+            // (виміряно в 9e0a3d9: ms=[60,168]), тому в блоці Arm 1 беремо урізаний пул
+            // (2 структурні + 4 латентні кандидати) і жорсткий бюджет 25 мс на сам OP:13.
+            // Дискримінатор — НЕ Adapter (він «itc» і на AcaTime-знімках), а наявність
+            // ITC-оцінювача в індивіда.
             bool leanClusterRuin = MetaSolverActive &&
-                                   !string.Equals(Parameters.Adapter, "itc", StringComparison.OrdinalIgnoreCase) &&
+                                   individual.ItcEvaluatorOrNull == null &&
                                    _metaBlockOpen && _metaBlockArm == 1;
             int clusterAttempts = leanClusterRuin ? Math.Min(Parameters.ClusterRuinAttempts, 1) : Parameters.ClusterRuinAttempts;
             int clusterCandCap = leanClusterRuin ? Math.Min(Parameters.ClusterRuinCandCap, 8) : Parameters.ClusterRuinCandCap;
@@ -3073,7 +3106,9 @@ public class GeneticScheduleAlgorithmUnit
                 _onlineSeriesMemory,
                 acceptFloor,
                 _conflictMemory,
-                mutateInPlace: _canMutateInPlace);
+                mutateInPlace: _canMutateInPlace,
+                leanPool: leanClusterRuin,
+                budgetMs: leanClusterRuin ? 25 : 0);
             if (clone == null)
                 return;
             if (clone.currentEstimation >= acceptFloor)

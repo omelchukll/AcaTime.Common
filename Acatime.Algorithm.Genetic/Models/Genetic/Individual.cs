@@ -3103,6 +3103,13 @@ public partial class Individual
         RestoreTouchedSnapshot(trackers, snap);
         if (savedEvalStates != null && _itcEvaluator != null)
             _itcEvaluator.RestoreClassStatesExact(savedEvalStates);
+        // Відкат пише DTO і стан evaluator-а, але assignedClassrooms — single-winner map
+        // (date, pair) → room: під час відновлення останній запис перемагає, і клас, чию кімнату
+        // на тій самій парі забрав інший відновлений слот, лишається БЕЗ запису. Саме це давало
+        // ITC-CONSISTENCY failures=5..23 з first=OP:18 навіть після точкового ремонту в
+        // TryRoomPolish (той ремонтує лише свої touched-класи, а відкат зачіпає ширший набір).
+        if (_itcEvaluator != null && trackers.Count > 0)
+            RepairRoomIndexEntries(trackers);
     }
 
     private bool TryExecuteEvictChainMoveInPlace(
@@ -5577,7 +5584,9 @@ public partial class Individual
         OnlineSeriesMemory? seriesMemory = null,
         int acceptFloor = int.MinValue,
         ConflictMemory? cbs = null,
-        bool mutateInPlace = false)
+        bool mutateInPlace = false,
+        bool leanPool = false,
+        int budgetMs = 0)
     {
         if (!isInit)
             PreparePrivateGeneticCache();
@@ -5650,7 +5659,12 @@ public partial class Individual
                     // ранжує їх за передбаченим покращенням, а не за допустимістю, тож сам
                     // обирає баланс між «структурним» і «латентним» на кожному знімку.
                     var structural = new List<int[]>(6);
-                    ReadOnlySpan<int> structFamilies = [0, 1, 2, 4, 0, 2];
+                    // 2C-fix2: у мета-блоці AcaTime Arm 1 (25 мс) гібридний пул урізається до
+                    // 2 структурних + 4 латентних кандидатів: 6 × BuildRuinCluster із повним
+                    // сортуванням slotValTable коштували 168 мс на блок (заміряно на 9e0a3d9).
+                    ReadOnlySpan<int> structFamilies = leanPool
+                        ? new ReadOnlySpan<int>(new[] { 0, 2 })
+                        : new ReadOnlySpan<int>(new[] { 0, 1, 2, 4, 0, 2 });
                     for (int si = 0; si < structFamilies.Length; si++)
                     {
                         int fam = structFamilies[si];
@@ -5682,7 +5696,8 @@ public partial class Individual
                     }
                     jepaProposal = Diagnostics.OnlineRuinJepaAcaTime.SelectCluster(
                         jepaHot, new ReadOnlySpan<int>(poolIdx, 0, poolN), hiK, _random,
-                        iteration: int.MinValue, structural: structural);
+                        iteration: int.MinValue, structural: structural,
+                        maxCandidates: leanPool ? 4 : 0);
                     if (jepaProposal.Throttled)
                         return null;
                     if (jepaProposal.Valid && jepaProposal.Cluster != null && jepaProposal.Cluster.Length >= 2)
@@ -5747,9 +5762,14 @@ public partial class Individual
         // ScanVerifyGuard MUST be disposed before cloning the winning candidate.
         {
             using var scanGuard = BeginScanVerifyGuard();
+            // 2C-fix2: жорсткий бюджет виклику (мета-блок AcaTime Arm 1 = 25 мс). Перевіряємо
+            // перед кожним наступним attempt, тож жоден блок не розтягується на 168 мс.
+            var ruinSw = budgetMs > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
 
             for (var attempt = 0; attempt < Math.Max(1, attempts); attempt++)
             {
+                if (ruinSw != null && attempt > 0 && ruinSw.ElapsedMilliseconds >= budgetMs)
+                    break;
                 var family = familyOverride >= 0
                     ? (familyOverride <= 4 ? familyOverride : familyOverride % 5)
                     : _random.Next(4);

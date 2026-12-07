@@ -44,7 +44,12 @@ internal sealed class OnlineJevJepaMetaController
     private const double CUcb = 0.05;
     private const double BetaShift = 0.15;
     private const double RewardWeight = 0.5;
-    private const double Epsilon = 0.08;
+    private const double Epsilon = 0.06;
+    // Повільне згасання оцінки внеску (пам'ять ~200 блоків замість ~10): при decay=0.9 EMA
+    // ручки, що дала 15 перемог за 170 блоків (сигнал раз на 12 кроків), падала до 0.000 і
+    // вибір знову ставав рівномірним.
+    private const double RateDecay = 0.995;
+    private const double RewardWeightValue = 0.35;
     // Перші WarmupBlocks блоків досліджуємо агресивніше: контекстна голова вчиться лише на
     // викликаних ручках, і при epsilon=8 % із самого початку одна ручка встигає набрати
     // високий b_u й залишити інші невивченими (саме так ламався тест на перемикання
@@ -77,9 +82,10 @@ internal sealed class OnlineJevJepaMetaController
     private readonly long[] _wins = new long[Arms];
     private readonly long[] _delayedWins = new long[Arms];
     private readonly double[] _emaMs = new double[Arms];
-    // Експоненційна оцінка РЕАЛЬНОГО вкладу ручки (reward за мс, з відкладеним кредитом):
-    // головний сигнал концентрації, бо він не залежить від того, чи u_hat устиг навчитись.
-    private readonly double[] _emaRpm = new double[Arms];
+    // Згасаючі суми РЕАЛЬНОГО вкладу ручки (reward і час ТІЛЬКИ головного оператора ручки,
+    // без cheap-добивки OP:9..12). Оцінка = сума/час, нормована між ручками в SelectArm.
+    private readonly double[] _decayedReward = new double[Arms];
+    private readonly double[] _decayedMs = new double[Arms];
     private readonly int[] _lastCallIteration = new int[Arms];
     private readonly double[] _valueSum = new double[Arms];
 
@@ -112,7 +118,10 @@ internal sealed class OnlineJevJepaMetaController
     public long Wins(int arm) => _wins[arm];
     public long DelayedWins(int arm) => _delayedWins[arm];
     public double EmaMs(int arm) => _emaMs[arm];
-    public double EmaRpm(int arm) => _emaRpm[arm];
+    /// <summary>Нормований внесок ручки (доля сумарного rate); заповнюється в SelectArm.</summary>
+    public double RelRate(int arm) => _relRate[arm];
+    public double Rate(int arm) => _decayedReward[arm] / Math.Max(5.0, _decayedMs[arm]);
+    private readonly double[] _relRate = new double[Arms];
     /// <summary>Скільки ручок реально бере участь у виборі (ITC 5, AcaTime 2).</summary>
     public int ArmCount => _armCount;
 
@@ -139,7 +148,9 @@ internal sealed class OnlineJevJepaMetaController
         Array.Clear(_wins);
         Array.Clear(_delayedWins);
         Array.Clear(_emaMs);
-        Array.Clear(_emaRpm);
+        Array.Clear(_decayedReward);
+        Array.Clear(_decayedMs);
+        Array.Clear(_relRate);
         Array.Clear(_valueSum);
         for (int a = 0; a < Arms; a++)
             _lastCallIteration[a] = int.MinValue / 2;
@@ -310,11 +321,15 @@ internal sealed class OnlineJevJepaMetaController
             _wins[arm]++;
         _valueSum[arm] += rewardPerMs;
         _blocks++;
-        // alpha = 0.1: одна вдала подія піднімає оцінку на ~10 %, а 30 нулів опускають її до 4 %
-        // початкового рівня — саме та швидкість, з якою tg-ручки мають віддавати бюджет.
-        _emaRpm[arm] = _updates <= Arms
-            ? rewardPerMs
-            : _emaRpm[arm] * 0.9 + rewardPerMs * 0.1;
+        // Повільне згасання для ВСІХ ручок (щоб «давно не кликали» не виглядало краще) плюс
+        // внесок цього блоку: reward = rate · час, тому суми лишаються в тих самих одиницях.
+        for (int a = 0; a < Arms; a++)
+        {
+            _decayedReward[a] *= RateDecay;
+            _decayedMs[a] *= RateDecay;
+        }
+        _decayedReward[arm] += rewardPerMs * Math.Max(0.0, elapsedMs);
+        _decayedMs[arm] += Math.Max(0.0, elapsedMs);
         if (elapsedMs > 0)
         {
             _emaMs[arm] = _emaMs[arm] <= 0 ? elapsedMs : _emaMs[arm] * 0.9 + elapsedMs * 0.1;
@@ -380,8 +395,7 @@ internal sealed class OnlineJevJepaMetaController
                 return stalest;
         }
 
-        // 3) epsilon-greedy: 8 % блоків — випадкова дозволена ручка (щоб жодна не залипла
-        //    назавжди), решта — argmax концентрованої оцінки.
+        // 3) epsilon-greedy: 6 % блоків — випадкова дозволена ручка.
         double epsilon = _blocks < WarmupBlocks ? EpsilonWarm : Epsilon;
         if (rng.NextDouble() < epsilon)
         {
@@ -402,42 +416,43 @@ internal sealed class OnlineJevJepaMetaController
             }
         }
 
-        // 4) argmax: контекстна цінність + РЕАЛЬНИЙ внесок за мс + майже вимкнене дослідження.
+        // 4) Нормований внесок: relRate ∈ [0,1] — головний сигнал. Він рахується з ЧАСТКИ
+        //    сумарного rate, тому «раз на 12 блоків, але велика перемога» важить більше за
+        //    «щоблокові дрібні кроки», і жодна ручка не згасає в 0.000.
+        double rateSum = 0.0;
+        int allowedCount = 0;
+        for (int a = 0; a < _armCount; a++)
+        {
+            if (_armAllowed != null && !_armAllowed(a))
+                continue;
+            rateSum += Rate(a);
+            allowedCount++;
+        }
+        for (int a = 0; a < _armCount; a++)
+        {
+            _relRate[a] = rateSum > 1e-9
+                ? Rate(a) / rateSum
+                : (allowedCount > 0 ? 1.0 / allowedCount : 0.0);
+        }
+
         Span<float> zS = stackalloc float[Dim];
         Span<float> zHat = stackalloc float[Dim];
         for (int i = 0; i < Dim; i++)
             zS[i] = i < xMeta.Length ? xMeta[i] : 0f;
 
         long total = 0;
-        double rpmSum = 0.0;
-        int rpmCount = 0;
-        for (int a = 0; a < _armCount; a++)
-        {
-            total += _calls[a];
-            if (_armAllowed == null || _armAllowed(a))
-            {
-                rpmSum += _emaRpm[a];
-                rpmCount++;
-            }
-        }
-        double logTotal = Math.Log(total + 1.0);
-        // Внесок рахуємо ВІДНОСНО середнього по ручках: інакше ручка, яку просто частіше
-        // викликали, набирає вищу EMA (0.70 проти 0.55 у тесті на перемикання контекстів) і
-        // глушить контекстну голову, яка єдиfhна знає, що в ЦЬОМУ стані вигідна інша ручка.
-        double rpmMean = rpmCount > 0 ? rpmSum / rpmCount : 0.0;
-        // Пріор вмикається ЛИШЕ коли онлайн-сигнал плаский (усі внески ≈ 0 — саме tg/lums, де
-        // блокові дельти 1–5 пунктів). Якщо ж ручки реально розрізняються (навчальний тест:
-        // 0.40 проти 0.10), пріор вимкнений і рішення ухвалює вивчена голова.
         double rpmMin = double.MaxValue, rpmMax = double.MinValue;
         for (int a = 0; a < _armCount; a++)
         {
+            total += _calls[a];
             if (_armAllowed != null && !_armAllowed(a))
                 continue;
-            rpmMin = Math.Min(rpmMin, _emaRpm[a]);
-            rpmMax = Math.Max(rpmMax, _emaRpm[a]);
+            rpmMin = Math.Min(rpmMin, Rate(a));
+            rpmMax = Math.Max(rpmMax, Rate(a));
         }
-        double rpmSpread = rpmMax > rpmMin ? rpmMax - rpmMin : 0.0;
-        double priorWeight = rpmSpread < 0.05 ? PriorWeight : 0.0;
+        double logTotal = Math.Log(total + 1.0);
+        double rateSpread = rpmMax > rpmMin ? rpmMax - rpmMin : 0.0;
+        double priorWeight = rateSpread < 0.05 ? PriorWeight : 0.0;
 
         int best = -1;
         double bestScore = double.NegativeInfinity;
@@ -446,14 +461,13 @@ internal sealed class OnlineJevJepaMetaController
             if (_armAllowed != null && !_armAllowed(a))
                 continue;
             PredictNext(a, xMeta, zS, zHat);
-            double u = PredictValue(a, zHat, xMeta);
-            double earned = RewardWeight * (_emaRpm[a] - rpmMean);
-            double explore = CUcb * Math.Sqrt(logTotal / (1.0 + _calls[a]));
+            double u = Math.Tanh(PredictValue(a, zHat, xMeta));
+            double explore = 0.04 * Math.Sqrt(logTotal / (1.0 + _calls[a]));
             double shift = 0.0;
             if (stagnationNorm > 0.3)
-                shift = BetaShift * (1.0 - Dot(zHat, zS));
+                shift = 0.08 * (1.0 - Dot(zHat, zS));
             double prior = priorWeight * ArmPrior(a, stagnationNorm);
-            double score = u + earned + explore + shift + prior;
+            double score = _relRate[a] + RewardWeightValue * u + explore + shift + prior;
             if (score > bestScore)
             {
                 bestScore = score;
@@ -462,7 +476,6 @@ internal sealed class OnlineJevJepaMetaController
         }
         if (best < 0)
         {
-            // Усі ручки заборонені фільтром — повертаємо найменш використану.
             best = 0;
             for (int a = 1; a < _armCount; a++)
                 if (_calls[a] < _calls[best]) best = a;
@@ -525,10 +538,10 @@ internal sealed class OnlineJevJepaMetaController
         for (int a = 0; a < _armCount; a++)
         {
             if (a > 0) rpm.Append(',');
-            rpm.Append(_emaRpm[a].ToString("F3"));
+            rpm.Append(_relRate[a].ToString("F3"));
         }
         return $"calls=[{calls}] ms=[{ms}] wins=[{wins}] delayed=[{delayed}]" +
-               $" rpm=[{rpm}] sat={InstanceSaturation:F2} prior={PriorWeight:F2}" +
+               $" relRate=[{rpm}] sat={InstanceSaturation:F2} prior={PriorWeight:F2}" +
                $" arms={_armCount} updates={_updates} modelMs={_modelMs:F1}";
     }
 }

@@ -244,7 +244,8 @@ internal static class OnlineRuinJepaAcaTime
         int cap,
         Random rng,
         int iteration = int.MinValue,
-        IReadOnlyList<int[]>? structural = null)
+        IReadOnlyList<int[]>? structural = null,
+        int maxCandidates = 0)
     {
         var result = new Proposal();
         if (!Enabled || hot.Count == 0)
@@ -277,6 +278,10 @@ internal static class OnlineRuinJepaAcaTime
             _basin.ComputeConflictState(_coupling, hotForState, _zS);
 
             int nCand = Math.Min(Math.Max(MinCandidates, 0), Math.Max(1, Math.Min(MaxCandidates, hot.Count)));
+            // 2C-fix2: у мета-блоці AcaTime Arm 1 мусить вкладатись у 25 мс, тому генерацію
+            // латентних кандидатів можна урізати (4 замість 12–16) без зміни логіки вибору.
+            if (maxCandidates > 0 && nCand > maxCandidates)
+                nCand = Math.Max(1, maxCandidates);
             int start = rng.Next(Math.Max(1, hot.Count));
             double beta = _params!.ItcJepaRuinBeta;
 

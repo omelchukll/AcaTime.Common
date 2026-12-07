@@ -220,7 +220,43 @@ public class OnlineJevJepaMetaControllerTests
             $"ручки 2–3 мають бути < 10 % разом, а мають {starved}/{blocks}");
         // Жодна з них не «мертва» назовсім: warmup + зонд дають хоча б один виклик.
         Assert.True(ctrl.Calls(2) > 0 && ctrl.Calls(3) > 0);
-        Assert.Contains("rpm=[", ctrl.Telemetry());
+        Assert.Contains("relRate=[", ctrl.Telemetry());
+    }
+
+    [Fact]
+    public void RareWinsInStarvedArms_ConcentrateBudgetThere()
+    {
+        // 2C-fix2: на tg ручки 2–3 (TimeSwap/Ruin) перемагають рідко — приблизно 15 разів
+        // на 170 блоків, тоді як Arm 0 (OP:9..12) не дає нового best взагалі. Повільне
+        // згасання (decay 0.995 ≈ пам'ять 200 блоків) має зробити ці рідкісні перемоги
+        // головним сигналом: ручки 2+3 забирають > 75 % бюджету, Arm 0 падає < 10 %.
+        var ctrl = new OnlineJevJepaMetaController();
+        var ctx = MakeContext(9, armBias: 0);
+        var rng = new Random(17);
+        const int blocks = 170;
+        int rareCalls = 0;
+        for (int i = 0; i < blocks; i++)
+        {
+            ctrl.NoteIteration(i * 4);
+            int arm = ctrl.SelectArm(ctx, 0.0, rng);
+            double reward = 0.0;
+            if (arm is 2 or 3)
+            {
+                rareCalls++;
+                // 6-та власна спроба дає перемогу: ~1 win на 12 блоків при 85 % частці.
+                if (rareCalls % 6 == 0)
+                    reward = 0.9;
+            }
+            ctrl.Update(arm, ctx, Unit(Dim, arm), reward, elapsedMs: 15);
+        }
+
+        int rare = ctrl.Calls(2) + ctrl.Calls(3);
+        Assert.True(rare > blocks * 3 / 4,
+            $"ручки 2+3 мусять забирати > 75 % блоків, а мають {rare}/{blocks}");
+        Assert.True(ctrl.Calls(0) < blocks / 10,
+            $"Arm 0 без перемог має падати < 10 %, а має {ctrl.Calls(0)}/{blocks}");
+        Assert.True(ctrl.RelRate(2) + ctrl.RelRate(3) > 0.6,
+            $"relRate ручок 2+3 має бути > 0.6, а він {ctrl.RelRate(2) + ctrl.RelRate(3):F3}");
     }
 
     [Fact]
