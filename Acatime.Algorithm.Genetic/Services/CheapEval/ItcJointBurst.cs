@@ -78,6 +78,16 @@ internal sealed class ItcJointBurstState
     internal long DirectTimeSwaps;
     internal long TwoRoomBlockerMoves;
 
+    // ── room-focused pools for Move B / Move E ────────────────────────────────
+    internal int[] RoomHotClasses = Array.Empty<int>();
+    internal int RoomHotCount;
+    internal int[] TopRoomHotClasses = Array.Empty<int>();
+    internal int TopRoomHotCount;
+    internal int[] HotSameRoomGroups = Array.Empty<int>();
+    internal int HotSameRoomGroupCount;
+    internal long FixedTimeRoomEvictions;
+    internal long GroupRoomChanges;
+
     // ── reusable move buffers (no allocation in the loop) ────────────────────
     internal (int ClassIdx, int TimeK, int RoomR)[] MoveOld = Array.Empty<(int, int, int)>();
     internal (int ClassIdx, int TimeK, int RoomR)[] MoveNew = Array.Empty<(int, int, int)>();
@@ -126,6 +136,11 @@ internal sealed class ItcJointBurstState
         TopHotCount = 0;
         DirectTimeSwaps = 0;
         TwoRoomBlockerMoves = 0;
+        RoomHotCount = 0;
+        TopRoomHotCount = 0;
+        HotSameRoomGroupCount = 0;
+        FixedTimeRoomEvictions = 0;
+        GroupRoomChanges = 0;
         Calls = 0;
         Commits = 0;
         ChangedClasses = 0;
@@ -142,6 +157,9 @@ internal sealed class ItcJointBurstState
         HotClasses = Array.Empty<int>();
         TopHotClasses = Array.Empty<int>();
         _hotRegret = Array.Empty<long>();
+        RoomHotClasses = Array.Empty<int>();
+        TopRoomHotClasses = Array.Empty<int>();
+        HotSameRoomGroups = Array.Empty<int>();
         ConflictClasses = Array.Empty<int>();
         ConflictMark = Array.Empty<bool>();
         ConflictCount = 0;
@@ -174,6 +192,8 @@ internal sealed class ItcJointBurstState
         if (BestTime.Length == n && LahcHist.Length == LahcLength &&
             P1Hist.Length == P1LahcLength && ConflictClasses.Length == n &&
             TopHotClasses.Length == n && _hotRegret.Length == n &&
+            RoomHotClasses.Length == n && TopRoomHotClasses.Length == n &&
+            HotSameRoomGroups.Length == model.HardSameRoomMembers.Length &&
             MoveOld.Length >= moveCap)
             return;
         BestTime = new int[n];
@@ -183,6 +203,9 @@ internal sealed class ItcJointBurstState
         HotClasses = new int[n];
         TopHotClasses = new int[n];
         _hotRegret = new long[n];
+        RoomHotClasses = new int[n];
+        TopRoomHotClasses = new int[n];
+        HotSameRoomGroups = new int[model.HardSameRoomMembers.Length];
         ConflictClasses = new int[n];
         ConflictMark = new bool[n];
         ConflictScratch.Capacity = Math.Max(ConflictScratch.Capacity, 512);
@@ -213,6 +236,8 @@ internal sealed class ItcJointBurstState
         int n = model.ClassCount;
         var regret = _hotRegret;
         Array.Clear(regret);
+        int roomCount = 0;
+        long roomSum = 0;
 
         for (int ci = 0; ci < n; ci++)
         {
@@ -230,7 +255,15 @@ internal sealed class ItcJointBurstState
                 {
                     long roomExcess = (long)model.GetClassRoomPen(ci, r) - model.MinRoomPen[ci];
                     if (roomExcess > 0)
+                    {
                         reg += model.WeightRoom * roomExcess;
+                        if (model.HardSameRoomGroup[ci] < 0 &&
+                            model.ClassAllowedRooms[ci].Length > 1)
+                        {
+                            RoomHotClasses[roomCount++] = ci;
+                            roomSum += roomExcess;
+                        }
+                    }
                 }
             }
             regret[ci] = reg;
@@ -261,15 +294,62 @@ internal sealed class ItcJointBurstState
         HotCount = count;
 
         TopHotCount = 0;
-        if (count == 0)
-            return;
-        long avgReg = sum / count;
-        long threshold = Math.Max(1L, avgReg * 3 / 2);
-        for (int i = 0; i < count; i++)
+        if (count > 0)
         {
-            int ci = HotClasses[i];
-            if (regret[ci] >= threshold)
-                TopHotClasses[TopHotCount++] = ci;
+            long avgReg = sum / count;
+            long threshold = Math.Max(1L, avgReg * 3 / 2);
+            for (int i = 0; i < count; i++)
+            {
+                int ci = HotClasses[i];
+                if (regret[ci] >= threshold)
+                    TopHotClasses[TopHotCount++] = ci;
+            }
+        }
+
+        RoomHotCount = roomCount;
+        TopRoomHotCount = 0;
+        if (roomCount > 0)
+        {
+            long avgRoom = roomSum / roomCount;
+            long roomThreshold = Math.Max(1L, avgRoom * 3 / 2);
+            for (int i = 0; i < roomCount; i++)
+            {
+                int ci = RoomHotClasses[i];
+                int r = shadow.GetChosenRoom(ci);
+                long roomExcess = r >= 0
+                    ? (long)model.GetClassRoomPen(ci, r) - model.MinRoomPen[ci]
+                    : 0;
+                if (roomExcess >= roomThreshold)
+                    TopRoomHotClasses[TopRoomHotCount++] = ci;
+            }
+        }
+
+        // HardSameRoom groups whose current total room penalty is above the cheapest
+        // common-room sum. At most ~102 groups, one ascending pass, no allocation.
+        HotSameRoomGroupCount = 0;
+        for (int g = 0; g < model.HardSameRoomMembers.Length; g++)
+        {
+            var common = model.HardSameRoomCommonRooms[g];
+            if (common.Length == 0)
+                continue;
+            var members = model.HardSameRoomMembers[g];
+            long minSum = 0;
+            for (int i = 0; i < members.Length; i++)
+                minSum += model.GetClassRoomPen(members[i], common[0]);
+            long curSum = 0;
+            bool missing = false;
+            for (int i = 0; i < members.Length; i++)
+            {
+                int r = shadow.GetChosenRoom(members[i]);
+                if (r < 0)
+                {
+                    missing = true;
+                    break;
+                }
+                curSum += model.GetClassRoomPen(members[i], r);
+            }
+            if (missing || curSum > minSum)
+                HotSameRoomGroups[HotSameRoomGroupCount++] = g;
         }
     }
 
@@ -326,6 +406,8 @@ internal sealed class ItcJointBurstState
                $"reheats={Reheats} bestEst={LastBestEst} ms={TotalMs} " +
                $"p1Steps={P1Steps} p1Infeas={P1InfeasStart}->{P1InfeasBest} p1Ms={P1Ms} " +
                $"p1Reheats={P1Reheats} topHot={TopHotCount}/{HotCount} " +
-               $"timeSwap={DirectTimeSwaps} twoRoom={TwoRoomBlockerMoves}";
+               $"roomHot={TopRoomHotCount}/{RoomHotCount} sameRoomHot={HotSameRoomGroupCount} " +
+               $"timeSwap={DirectTimeSwaps} twoRoom={TwoRoomBlockerMoves} " +
+               $"roomEvict={FixedTimeRoomEvictions} groupRoom={GroupRoomChanges}";
     }
 }

@@ -378,7 +378,22 @@ public class ItcJointBurstTests
                 }
             }
 
+            var minStates = new List<(int ClassIdx, int TimeK, int RoomR)>();
+            for (int c = 0; c < model.ClassCount; c++)
+            {
+                int k = st.Shadow.GetChosenTime(c);
+                if (k >= 0 && model.HasRoom[c] && model.CandAllowedRooms[k].Length > 0)
+                    minStates.Add((c, k, model.CandAllowedRooms[k][0]));
+            }
+            st.Shadow.ApplyClassStatesExact(minStates.ToArray());
+
             st.Shadow.ApplyClassStatesExact(new[] { (ci, kHigh, rHigh) });
+            int ciRoom = 2;
+            int kRoom = st.Shadow.GetChosenTime(ciRoom);
+            var roomChoices = model.CandAllowedRooms[kRoom];
+            Assert.True(roomChoices.Length > 1);
+            int rRoom = roomChoices[1];
+            st.Shadow.ApplyClassStatesExact(new[] { (ciRoom, kRoom, rRoom) });
             st.RefreshHot(st.Shadow, model);
 
             Assert.True(st.HotCount > 1, $"hot={st.HotCount}");
@@ -387,6 +402,12 @@ public class ItcJointBurstTests
             Assert.True(st.TopHotCount < st.HotCount,
                 $"top should be a strict subset: hot={st.HotCount} top={st.TopHotCount}");
             Assert.Contains(ci, st.TopHotClasses.Take(st.TopHotCount));
+            Assert.True(st.RoomHotCount > 1, $"roomHot={st.RoomHotCount}");
+            Assert.True(st.TopRoomHotCount > 0,
+                $"top room hot is empty: roomHot={st.RoomHotCount}");
+            Assert.True(st.TopRoomHotCount < st.RoomHotCount,
+                $"room top should be a strict subset: roomHot={st.RoomHotCount} top={st.TopRoomHotCount}");
+            Assert.Contains(ci, st.TopRoomHotClasses.Take(st.TopRoomHotCount));
         }
         finally
         {
@@ -453,6 +474,68 @@ public class ItcJointBurstTests
             Assert.Equal(3, st.LastMoveCount);
             Assert.Equal(0, st.Shadow.GetChosenRoom(0));
             Assert.Equal(120, model.CandStart[st.Shadow.GetChosenTime(0)]);
+            Assert.True(st.Shadow.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, st.Shadow.CurrentHardViolations);
+            Assert.Equal(0, st.Shadow.CurrentRoomConflicts);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void FixedTimeTwoRoomBlockerRoomMove_KeepsTimesAndZeroDrift()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = WriteTwoRoomBlockerMeta();
+        try
+        {
+            var ind = ItcIncrementalEvaluatorTests.BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[]
+                {
+                    (ItcIncrementalEvaluatorTests.BaseMon, 1),
+                    (ItcIncrementalEvaluatorTests.BaseMon.AddDays(1), 1),
+                }),
+                (2L, new[] { (ItcIncrementalEvaluatorTests.BaseMon, 1) }),
+                (3L, new[] { (ItcIncrementalEvaluatorTests.BaseMon.AddDays(1), 1) }),
+            }).Ind;
+            ind.currentEstimation = ind.Estimate();
+            var eval = ind._itcEvaluator!;
+            var model = eval.Model;
+
+            int k1 = eval.GetChosenTime(0);
+            int k2 = eval.GetChosenTime(1);
+            int k3 = eval.GetChosenTime(2);
+            Assert.Equal(100, model.CandStart[k1]);
+            Assert.Equal(100, model.CandStart[k2]);
+            Assert.Equal(100, model.CandStart[k3]);
+
+            // ci leaves room 3; cj/ck block room 1 at the same time on different days.
+            eval.ApplyClassStatesExact(new[] { (0, k1, 2), (1, k2, 0), (2, k3, 0) });
+            eval.ApplyRoomsToOwner();
+            Assert.Equal(0, eval.CurrentHardViolations);
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+
+            var st = new ItcJointBurstState();
+            st.EnsureCapacity(model);
+            st.Shadow = eval.CloneDetached();
+            st.Shadow.GetRoomOverlappingClasses(0, k1, 0, st.Blockers);
+            Assert.Equal(2, st.Blockers.Count);
+            Assert.Contains(1, st.Blockers);
+            Assert.Contains(2, st.Blockers);
+
+            int result = Individual.TryBurstTwoRoomBlockerFixedTimeRoomMove(
+                st, st.Shadow, model, 0, k1, 2, 0);
+            Assert.NotEqual(int.MinValue, result);
+            Assert.Equal(3, st.LastMoveCount);
+            Assert.Equal(0, st.Shadow.GetChosenRoom(0));
+            Assert.Equal(k1, st.Shadow.GetChosenTime(0));
+            Assert.Equal(k2, st.Shadow.GetChosenTime(1));
+            Assert.Equal(k3, st.Shadow.GetChosenTime(2));
+            Assert.Equal(1, st.FixedTimeRoomEvictions);
             Assert.True(st.Shadow.VerifyAgainstFull(out var err), err);
             Assert.Equal(0, st.Shadow.CurrentHardViolations);
             Assert.Equal(0, st.Shadow.CurrentRoomConflicts);

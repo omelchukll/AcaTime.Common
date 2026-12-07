@@ -570,6 +570,9 @@ public partial class Individual
             return ApplyBurstSingleRoomMove(st, shadow, ci, curK, oldR, r2);
 
         shadow.GetRoomOverlappingClasses(ci, curK, r2, st.Blockers);
+        if (st.Blockers.Count == 2 && model.ClassCount >= 1500)
+            return TryBurstTwoRoomBlockerFixedTimeRoomMove(
+                st, shadow, model, ci, curK, oldR, r2);
         if (st.Blockers.Count != 1)
             return BurstNoMove;
         int cj = st.Blockers[0];
@@ -646,6 +649,78 @@ public partial class Individual
         st.MoveNew[2] = (bestCk, bestKk, bestRC);
         st.LastMoveCount = 3;
         shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, 3));
+        return shadow.CurrentScalarScore();
+    }
+
+    /// <summary>
+    /// Fixed-time room eviction when the target room has two blockers. Both blockers move
+    /// to the cheapest free rooms that do not overlap the target or each other; times do
+    /// not change, so the time structure (and time cost) stays intact.
+    /// </summary>
+    internal static int TryBurstTwoRoomBlockerFixedTimeRoomMove(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        int ci, int curK, int oldR, int r2)
+    {
+        if (st.Blockers.Count != 2)
+            return BurstNoMove;
+        int cj = st.Blockers[0];
+        int ck = st.Blockers[1];
+        if (cj == ck || cj == ci || ck == ci ||
+            model.HardSameRoomGroup[cj] >= 0 || model.HardSameRoomGroup[ck] >= 0)
+            return BurstNoMove;
+
+        int kj = shadow.GetChosenTime(cj);
+        int kk = shadow.GetChosenTime(ck);
+        if (kj < 0 || kk < 0)
+            return BurstNoMove;
+
+        st.Ignored.Clear();
+        st.Ignored.Add(ci);
+        st.Ignored.Add(cj);
+        st.Ignored.Add(ck);
+
+        int oldCjR = shadow.GetChosenRoom(cj);
+        int oldCkR = shadow.GetChosenRoom(ck);
+
+        int candCjOld = oldCjR >= 0 && RoomAllowed(model, cj, kj, oldCjR) &&
+                        shadow.IsRoomFreeIgnoring(cj, kj, oldCjR, st.Ignored) &&
+                        !RoomMoveConflict(model, curK, r2, kj, oldCjR)
+            ? oldCjR
+            : -1;
+        int candCjFree = FindBurstFreeRoomAvoiding(
+            shadow, model, cj, kj, st.Ignored,
+            forbiddenA: r2, kA: curK, forbiddenB: -1, kB: -1);
+        int rB = ChooseCheaperRoom(model, cj, candCjOld, candCjFree);
+        if (rB < 0 && model.HasRoom[cj])
+            return BurstNoMove;
+        if (RoomMoveConflict(model, curK, r2, kj, rB))
+            return BurstNoMove;
+
+        int candCkOld = oldCkR >= 0 && RoomAllowed(model, ck, kk, oldCkR) &&
+                        shadow.IsRoomFreeIgnoring(ck, kk, oldCkR, st.Ignored) &&
+                        !RoomMoveConflict(model, curK, r2, kk, oldCkR) &&
+                        !RoomMoveConflict(model, kj, rB, kk, oldCkR)
+            ? oldCkR
+            : -1;
+        int candCkFree = FindBurstFreeRoomAvoiding(
+            shadow, model, ck, kk, st.Ignored,
+            forbiddenA: r2, kA: curK, forbiddenB: rB, kB: kj);
+        int rC = ChooseCheaperRoom(model, ck, candCkOld, candCkFree);
+        if (rC < 0 && model.HasRoom[ck])
+            return BurstNoMove;
+        if (RoomMoveConflict(model, curK, r2, kk, rC) ||
+            RoomMoveConflict(model, kj, rB, kk, rC))
+            return BurstNoMove;
+
+        st.MoveOld[0] = (ci, curK, oldR);
+        st.MoveOld[1] = (cj, kj, oldCjR);
+        st.MoveOld[2] = (ck, kk, oldCkR);
+        st.MoveNew[0] = (ci, curK, r2);
+        st.MoveNew[1] = (cj, kj, rB);
+        st.MoveNew[2] = (ck, kk, rC);
+        st.LastMoveCount = 3;
+        shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, 3));
+        st.FixedTimeRoomEvictions++;
         return shadow.CurrentScalarScore();
     }
 
@@ -2214,6 +2289,9 @@ public partial class Individual
         int count = model.HardSameRoomMembers.Length;
         if (count == 0)
             return -1;
+        if (!phase1 && model.ClassCount >= 1500 &&
+            st.HotSameRoomGroupCount > 0 && rng.Next(100) < 75)
+            return st.HotSameRoomGroups[rng.Next(st.HotSameRoomGroupCount)];
         int pick = -1;
         int seen = 0;
         for (int g = 0; g < count; g++)
@@ -2264,36 +2342,46 @@ public partial class Individual
             }
         }
 
-        int target = -1;
-        long bestSum = long.MaxValue;
-        for (int ri = 0; ri < common.Length; ri++)
+        bool CommonAllowed(int r, out long sum)
         {
-            int r = common[ri];
-            if (r == curR && allInCur)
-                continue;
-            bool allowed = true;
-            long sum = 0;
+            sum = 0;
             for (int i = 0; i < members.Length; i++)
             {
                 int k = shadow.GetChosenTime(members[i]);
                 if (k < 0 || model.CandAllRoomsBlocked[k] ||
                     Array.IndexOf(model.CandAllowedRooms[k], r) < 0)
-                {
-                    allowed = false;
-                    break;
-                }
+                    return false;
                 int pen = model.GetClassRoomPen(members[i], r);
                 if (pen < 0)
-                {
-                    allowed = false;
-                    break;
-                }
+                    return false;
                 sum += pen;
             }
-            if (allowed && sum < bestSum)
-            {
-                bestSum = sum;
+            return true;
+        }
+
+        int target = -1;
+        int curRank = Array.IndexOf(common, curR);
+        if (!phase1 && model.ClassCount >= 1500 && curRank > 0 && rng.Next(100) < 75)
+        {
+            // common[] is sorted by PenSum, so any index below curRank is strictly
+            // cheaper for the group. Fall back to the full scan if that room is illegal.
+            int r = common[rng.Next(curRank)];
+            if (r != curR && CommonAllowed(r, out _))
                 target = r;
+        }
+        if (target < 0)
+        {
+            long bestSum = long.MaxValue;
+            for (int ri = 0; ri < common.Length; ri++)
+            {
+                int r = common[ri];
+                if (r == curR && allInCur)
+                    continue;
+                if (CommonAllowed(r, out long sum) && sum < bestSum)
+                {
+                    bestSum = sum;
+                    target = r;
+                }
             }
         }
         if (target < 0)
@@ -2361,6 +2449,7 @@ public partial class Individual
 
         st.LastMoveCount = count;
         shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, count));
+        st.GroupRoomChanges++;
         return shadow.CurrentScalarScore();
     }
 
@@ -2488,14 +2577,36 @@ public partial class Individual
 
     private static int PickBurstRoomClass(ItcJointBurstState st, ItcProblemModel model, Random rng)
     {
+        // The room-regret pools target the 1500+-class iku landscape. Smaller lums/tg
+        // instances keep the 6d73476 selection, where their room cost was lower.
+        if (model.ClassCount < 1500)
+        {
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                int ci = PickBurstClass(st, model, rng);
+                if (ci >= 0 && model.HasRoom[ci])
+                    return ci;
+            }
+            return -1;
+        }
+        int roll = rng.Next(100);
+        if (roll < 45 && st.TopRoomHotCount > 0)
+            return st.TopRoomHotClasses[rng.Next(st.TopRoomHotCount)];
+        if (roll < 80 && st.RoomHotCount > 0)
+            return st.RoomHotClasses[rng.Next(st.RoomHotCount)];
         for (int attempt = 0; attempt < 8; attempt++)
         {
-            int ci = PickBurstClass(st, model, rng);
-            if (ci >= 0 && model.HasRoom[ci])
+            int ci = rng.Next(model.ClassCount);
+            if (IsBurstRoomClass(model, ci))
                 return ci;
         }
         return -1;
     }
+
+    private static bool IsBurstRoomClass(ItcProblemModel model, int ci)
+        => ci >= 0 && ci < model.ClassCount &&
+           model.HasRoom[ci] && model.HardSameRoomGroup[ci] < 0 &&
+           model.ClassAllowedRooms[ci].Length > 1;
 
     /// <summary>
     /// Candidate of <paramref name="ci"/> with the same time grid as <paramref name="sourceK"/>
