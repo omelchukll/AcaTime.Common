@@ -94,6 +94,11 @@ internal sealed class SeriesOperations : IGeneticOperations
                 // зняття двох НЕперетинних time-клік і перевирівнювання обох у патерни
                 _unit.PopulationItcJepaMultiClique(individual, output);
                 break;
+            case 20:
+                // OP:20 CLASS-LEVEL JOINT LAHC BURST (ручка 5 мета-солвера): detached
+                // class-level (time, room) пошук з персистентною траєкторією
+                _unit.PopulationItcClassJointBurst(individual, output);
+                break;
             default:
                 _unit.PopulationChainRelocate(individual, output);
                 break;

@@ -113,6 +113,11 @@ public class OnlineJevJepaMetaControllerTests
     {
         var ctrl = new OnlineJevJepaMetaController();
         var bandit = new Ucb1OperatorBandit();
+        // This test isolates the original 5-arm context-learning property; the 6th arm
+        // (OP:20 burst) is covered by ItcJointBurstTests. Keeping the portfolio at five
+        // preserves the original comparison with the context-free UCB1 bandit.
+        ctrl.SetActiveArms(5);
+        bandit.SetActiveArms(5);
 
         // Контекст S1: ручка 1 дає 0.9/мс, ручка 2 — 0.0; контекст S2 — навпаки.
         var s1 = MakeContext(101, armBias: 0);

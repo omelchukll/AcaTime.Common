@@ -1075,6 +1075,85 @@ public sealed class ItcIncrementalEvaluator
         }
     }
 
+    /// <summary>
+    /// Detached copy for the class-level joint burst (OP:20): same model and room DTOs,
+    /// but no owner and no slot trackers. Only the class-level state is copied, so the
+    /// copy can run thousands of <see cref="ApplyClassStatesExact"/> moves without any
+    /// ScheduleSlotDTO / SlotTracker work. The detached copy must never call the owner
+    /// sync paths; the burst only reads it and commits the winning state back to the
+    /// real evaluator/owner at the end of the block.
+    /// </summary>
+    internal ItcIncrementalEvaluator CloneDetached()
+    {
+        if (_dirtyCount > 0)
+            ProcessDirty();
+        int n = _model.ClassCount;
+        var empty = new SlotTracker[n][];
+        for (int ci = 0; ci < n; ci++)
+            empty[ci] = Array.Empty<SlotTracker>();
+        var copy = new ItcIncrementalEvaluator(
+            null!, _model, _jointRooms, _logger, _roomDtos, empty, allocateFreshState: false);
+        copy.CopyStateFrom(this);
+        return copy;
+    }
+
+    /// <summary>
+    /// Re-synchronises a detached burst copy with a live evaluator without allocating the
+    /// class arrays again: same <c>Array.Copy</c> set as <see cref="CloneFor"/>, minus the
+    /// owner trackers. The source is flushed first so its scalars match its arrays.
+    /// </summary>
+    internal void CopyStateFrom(ItcIncrementalEvaluator src)
+    {
+        if (ReferenceEquals(src, this))
+            return;
+        if (src._dirtyCount > 0)
+            src.ProcessDirty();
+
+        int n = _model.ClassCount;
+        if (src._model.ClassCount != n)
+            throw new ArgumentException("CopyStateFrom: class count mismatch", nameof(src));
+
+        Array.Copy(src._chosenTime, _chosenTime, n);
+        Array.Copy(src._chosenRoom, _chosenRoom, n);
+
+        for (int m = 0; m < _model.MdlCount; m++)
+        {
+            if (_mdlLoad[m] == null || _mdlLoad[m].Length != _model.TotalDays)
+                _mdlLoad[m] = new int[_model.TotalDays];
+        }
+
+        // Rebuild the room chains, MaxDayLoad mirrors and every scalar total from the chosen
+        // state in class-index order. Copying the source chains instead would carry the
+        // insertion history: two runs with the same (time, room) assignment can still have a
+        // different chain order, and the burst's room scans would then start differently.
+        RebuildRoomListsAndTotals();
+        _estimatesSinceVerify = 0;
+
+        // The detached copy never accumulates dirty classes: every move is applied exact.
+        _dirtyCount = 0;
+        Array.Clear(_dirtyFlags);
+        _pendingVirtualDelta = 0L;
+        _lastShiftBlocker = -1;
+        _lastShiftPrevRoom = -1;
+    }
+
+    /// <summary>Copies the chosen <c>(time, room)</c> state into caller buffers (no allocation).</summary>
+    internal void CopyChosenState(int[] dstTime, int[] dstRoom)
+    {
+        if (_dirtyCount > 0)
+            ProcessDirty();
+        int n = _model.ClassCount;
+        Array.Copy(_chosenTime, dstTime, n);
+        Array.Copy(_chosenRoom, dstRoom, n);
+    }
+
+    /// <summary>
+    /// O(1) scalar total for the burst inner loop. The detached copy is always dirty-free
+    /// (moves are applied through <see cref="ApplyClassStatesExact"/>), so this deliberately
+    /// skips the periodic full verify — the burst calls it thousands of times per block.
+    /// </summary>
+    internal int CurrentScalarScore() => ComputeScalarScore();
+
     internal void NoteDirty(int ci)
     {
         if (_dirtyFlags[ci]) return;
@@ -1632,6 +1711,14 @@ public sealed class ItcIncrementalEvaluator
     internal SlotTracker? GetClassFirstTracker(int ci) => _classFirstTracker[ci];
     internal SlotTracker[] GetClassTrackers(int ci) => _classTrackers[ci];
     internal bool IsPairViolatedTime(int pIdx, int ka, int kb) => IsHardPairTimeConflict(pIdx, ka, kb);
+
+    /// <summary>Violation of one distribution pair at the current chosen state (hot-class scan).</summary>
+    internal bool IsPairViolatedNow(int pIdx)
+    {
+        int a = _model.PairA[pIdx];
+        int b = _model.PairB[pIdx];
+        return IsPairViolated(pIdx, _chosenTime[a], _chosenTime[b], _chosenRoom[a], _chosenRoom[b]);
+    }
 
     internal bool IsHardPairTimeConflict(int pIdx, int ka, int kb)
     {

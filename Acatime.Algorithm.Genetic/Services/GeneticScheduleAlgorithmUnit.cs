@@ -307,6 +307,9 @@ public class GeneticScheduleAlgorithmUnit
         // стіною-годинником (0 = звичайний 15-мс дедлайн).
         private int _metaBlockFillCap;
         private const int MetaDeterministicBlockFills = 4;
+        // OP:20 (Arm 5): неперервна LAHC-траєкторія між блоками; скидається на старті кожного
+        // запуску разом з рештою стану мета-блоків.
+        private readonly Services.CheapEval.ItcJointBurstState _jointBurstState = new();
         private bool _metaBlockOpen;
         private int _metaBlockArm = -1;
         private readonly int[] _metaArmNoWin = new int[8];
@@ -760,11 +763,14 @@ public class GeneticScheduleAlgorithmUnit
 
         // ---- 2C: рівночасові макро-блоки ------------------------------------------
 
-        /// <summary>Бюджет блоку в мс: ITC 15 мс (Room Polish 12 мс), AcaTime 22 мс.</summary>
+        /// <summary>Бюджет блоку в мс: ITC 15 мс (Room Polish 12 мс, Joint Burst 20 мс), AcaTime 22 мс.</summary>
         private static int MetaBlockBudgetMsFor(bool itc, int arm)
         {
             if (itc)
+            {
+                if (arm == 5) return 20;
                 return arm == 4 ? 12 : 15;
+            }
             // AcaTime: обидві ручки рівночасові (~20–25 мс). Arm 1 містить OP:13, тому бюджет
             // трохи більший — але сам OP:13 викликається з урізаними attempts/candCap, інакше
             // блок розтягувався до 202 мс (виміряно в 2644404).
@@ -786,7 +792,7 @@ public class GeneticScheduleAlgorithmUnit
             {
                 _metaSaturationSet = true;
                 var eval0 = individual.ItcEvaluatorOrNull;
-                int arms = eval0 != null ? 5 : 2;
+                int arms = eval0 != null ? 6 : 2;
                 _jevJepaMeta?.SetActiveArms(arms);
                 _ucbMeta?.SetActiveArms(arms);
                 if (_jevJepaMeta != null && eval0 != null)
@@ -951,7 +957,8 @@ public class GeneticScheduleAlgorithmUnit
                     case 1: return 14;                            // OP:14 macro-LNS
                     case 2: return 15;                            // OP:15 TimeSwap (+ slack всередині)
                     case 3: return 17;                            // JEPA Cluster Ruin
-                    default: return 18;                           // Room Polish
+                    case 4: return 18;                            // Room Polish
+                    default: return 20;                           // Class-Level Joint LAHC Burst
                 }
             }
             // AcaTime, 2 ручки: Arm 0 — чистий цикл itc4, Arm 1 — 1 гібридний OP:13 (у мета-режимі
@@ -1386,6 +1393,7 @@ public class GeneticScheduleAlgorithmUnit
             _metaBlockArm = -1;
             _metaBlockFills = 0;
             _metaBlockFillCap = 0;
+            _jointBurstState.Reset();
             Array.Clear(_metaArmNoWin);
             _metaArm4Visits = 0;
             _metaSaturationSet = false;
@@ -2381,6 +2389,8 @@ public class GeneticScheduleAlgorithmUnit
                         $"ITC-INC: {Services.CheapEval.ItcIncrementalEvaluator.ProfilingSummary()} | {best._itcEvaluator.BreakdownSummary()}");
                     if (Interlocked.Read(ref Models.Genetic.Individual.LnsCalls) > 0)
                         logger.LogInformation($"ITC-LNS: {Models.Genetic.Individual.ItcLnsTelemetrySummary()}");
+                    if (_jointBurstState.Calls > 0)
+                        logger.LogInformation($"ITC-JOINT-BURST: {_jointBurstState.Summary()}");
                     if (Diagnostics.OnlineRuinJepa.MultiCliqueEnabled)
                         logger.LogInformation($"MC-JEPA: {Diagnostics.OnlineRuinJepa.MultiCliqueTelemetry()}");
                 }
@@ -3101,6 +3111,32 @@ public class GeneticScheduleAlgorithmUnit
                 Parameters.ItcRoomPolishMaxClasses,
                 Parameters.ItcDeterministicEnabled ? long.MaxValue : Parameters.ItcRoomPolishBudgetMs,
                 CurrentPlateauSlack());
+        }
+
+        /// <summary>
+        /// OP:20 — ручка 5: persistent class-level joint (time, room) LAHC burst поверх
+        /// detached-копії ItcIncrementalEvaluator. Мутує індивіда in-place лише коли detached
+        /// best строго кращий; жодних клонів 12k слотів у внутрішньому циклі.
+        /// </summary>
+        internal void PopulationItcClassJointBurst(Individual individual, List<Individual> output)
+        {
+            if (individual.ItcEvaluatorOrNull == null)
+                return;
+            int budgetMs = MetaBlockBudgetMsFor(itc: true, arm: 5);
+            int stepCap = Parameters.ItcDeterministicEnabled
+                ? Services.CheapEval.ItcJointBurstState.DeterministicStepCap
+                : 0;
+            // Deterministic mode: the shared RNG is polluted by wall-clock-bounded loops of
+            // other arms (they can stop after a different number of draws while producing the
+            // same score). The burst therefore owns a dedicated stream seeded from RandomSeed.
+            Random rng = _random;
+            if (Parameters.ItcDeterministicEnabled)
+            {
+                _jointBurstState.DeterministicRng ??= new Random(
+                    (Parameters.RandomSeed != 0 ? Parameters.RandomSeed : 12345) ^ 0x5EEDB005);
+                rng = _jointBurstState.DeterministicRng;
+            }
+            individual.TryItcClassJointBurst(_jointBurstState, rng, budgetMs, stepCap);
         }
 
         internal void PopulationItcTimeSwap(Individual individual, List<Individual> output)

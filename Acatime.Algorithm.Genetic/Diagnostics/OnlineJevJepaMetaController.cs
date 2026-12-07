@@ -31,7 +31,7 @@ internal sealed class OnlineJevJepaMetaController
     public const int Dim = 16;
     public const int DynDim = 8;
     public const int MetaDim = Dim + DynDim; // 24
-    public const int Arms = 5;
+    public const int Arms = 6;
 
     private const float LrJepa = 0.05f;
     private const float LrVal = 0.15f;
