@@ -113,9 +113,10 @@ def main():
 
     print("## Оцінки (ITC — direct score.py, менше = краще; AcaTime — STATS, більше = краще)")
     print()
-    hdr = "| датасет | arm | " + " | ".join(f"s{s}" for s in seeds) + " | mean | vs ga_base | перемог |"
+    hdr = ("| датасет | arm | " + " | ".join(f"s{s}" for s in seeds) +
+           " | mean | sd | vs base | win/base | win/fixed | win/ucb | win/hand |")
     print(hdr)
-    print("|---|---|" + "---|" * len(seeds) + "---|---|---|")
+    print("|---|---|" + "---|" * len(seeds) + "---|---|---|---|---|---|")
     summary = {}
     for ds, kind in DATASETS:
         base = {r["seed"]: r["score"] for r in rows
@@ -123,18 +124,31 @@ def main():
         base_mean = mean(list(base.values()))
         ucb = {r["seed"]: r["score"] for r in rows
                if r["ds"] == ds and r["arm"] == "ga_ucb" and not r.get("missing")}
+        others = {}
+        for other in ARMS:
+            if other != "ga_base":
+                others[other] = {r["seed"]: r["score"] for r in rows
+                                 if r["ds"] == ds and r["arm"] == other and not r.get("missing")}
         for arm in ARMS:
             sel = [r for r in rows if r["ds"] == ds and r["arm"] == arm and not r.get("missing")]
             per = {r["seed"]: r["score"] for r in sel}
             sign = 1.0 if kind == "acatime" else -1.0
-            wins = sum(1 for s, v in per.items() if s in base and sign * (v - base[s]) > 0)
+
+            def win_against(ref):
+                return sum(1 for s, v in per.items() if s in ref and sign * (v - ref[s]) > 0)
             m = mean(list(per.values()))
+            vals = list(per.values())
+            sd = (sum((v - m) ** 2 for v in vals) / (len(vals) - 1)) ** 0.5 if len(vals) > 1 else 0.0
             diff = (m - base_mean) if (m is not None and base_mean is not None) else None
             cells = " | ".join(str(per[s]) if s in per else "—" for s in seeds)
             print(f"| {ds} | {arm} | {cells} | "
                   f"{('%.1f' % m) if m is not None else '—'} | "
+                  f"{('%.1f' % sd) if m is not None else '—'} | "
                   f"{('%+.1f' % diff) if diff is not None else '—'} | "
-                  f"{wins}/{len(per)} |")
+                  f"{win_against(base)}/{len(per)} | "
+                  f"{win_against(others['ga_all_fixed'])}/{len(per)} | "
+                  f"{win_against(others['ga_ucb'])}/{len(per)} | "
+                  f"{win_against(others['ga_hand_tuned'])}/{len(per)} |")
             summary[(ds, arm)] = (m, per, ucb, kind)
         print(f"| {ds} | _довідка 2B (ga_base)_ | — | — | — | — | {REF_2B[ds]} | — | — |")
         print()
