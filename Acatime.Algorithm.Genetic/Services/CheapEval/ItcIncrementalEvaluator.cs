@@ -3772,7 +3772,10 @@ public sealed class ItcIncrementalEvaluator
         if (_dirtyCount > 0)
             ProcessDirty();
         var model = _model;
-        long deadline = budgetMs > 0
+        // long.MaxValue is the deterministic-mode "no wall-clock budget" sentinel; the old
+        // multiplication overflowed and produced a varying deadline (room polish then stopped
+        // at different points in two runs of one seed).
+        long deadline = budgetMs > 0 && budgetMs < long.MaxValue / Stopwatch.Frequency
             ? Stopwatch.GetTimestamp() + budgetMs * Stopwatch.Frequency / 1000
             : 0L;
 

@@ -103,6 +103,9 @@ public class ItcJointBurstTests
             ind.TryItcClassJointBurst(st, new Random(4242), budgetMs: 10_000, stepCap: 5_000);
 
             Assert.Equal(5_000, st.Steps);
+            Assert.True(st.ValidSteps > 0 && st.ValidSteps <= st.Steps,
+                $"validSteps={st.ValidSteps} steps={st.Steps}");
+            Assert.True(st.Accepted > 0, $"no accepted moves: {st.Summary()}");
             Assert.NotNull(st.Shadow);
             Assert.True(st.Shadow!.VerifyAgainstFull(out var shadowErr), shadowErr);
             Assert.Equal(0, st.Shadow.CurrentHardViolations);

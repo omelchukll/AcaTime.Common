@@ -19,9 +19,14 @@ namespace AcaTime.Algorithm.Genetic.Services.CheapEval;
 /// </summary>
 internal sealed class ItcJointBurstState
 {
-    internal const int LahcLength = 400;
+    internal const int LahcLength = 10_000;
     internal const int HotRefreshEvery = 256;
-    internal const int ReheatAfterSteps = 15_000;
+    /// <summary>
+    /// Reheat after this many <em>evaluated</em> moves (not raw loop iterations, which include
+    /// BurstNoMove probes). At 300–380k evals/s this is one deep cycle every ~0.5–0.7 s, not
+    /// the 902 restarts a 15k raw-step counter produced on lums.
+    /// </summary>
+    internal const int ReheatAfterSteps = 200_000;
     internal const int DeterministicStepCap = 4_000;
 
     // ── trajectory ───────────────────────────────────────────────────────────
@@ -31,7 +36,11 @@ internal sealed class ItcJointBurstState
     internal int BestEst = int.MinValue;
     internal int[] LahcHist = Array.Empty<int>();
     internal long Steps;
+    /// <summary>Raw loop iterations that produced an evaluated move (LAHC index + reheat clock).</summary>
+    internal long ValidSteps;
     internal long StepsSinceBest;
+    /// <summary>Moves accepted by LAHC (telemetry only).</summary>
+    internal long Accepted;
 
     // ── hot-class pool (68 % focused / 32 % uniform) ─────────────────────────
     internal int[] HotClasses = Array.Empty<int>();
@@ -45,6 +54,7 @@ internal sealed class ItcJointBurstState
     internal int[] RuinClasses = new int[8];
     internal (int ClassIdx, int TimeK, int RoomR)[] RuinSnap = new (int, int, int)[8];
     internal List<int> Blockers = new(16);
+    internal List<int> Blockers2 = new(8);
     internal List<int> RuinList = new(8);
     internal HashSet<int> Ignored = new();
     internal Dictionary<int, int> PendingTimes = new();
@@ -69,7 +79,9 @@ internal sealed class ItcJointBurstState
         Shadow = null;
         BestEst = int.MinValue;
         Steps = 0;
+        ValidSteps = 0;
         StepsSinceBest = 0;
+        Accepted = 0;
         HotCount = 0;
         Calls = 0;
         Commits = 0;
@@ -172,7 +184,8 @@ internal sealed class ItcJointBurstState
     internal string Summary()
     {
         long estsPerSec = TotalMs > 0 ? TotalSteps * 1000 / TotalMs : 0;
-        return $"calls={Calls} steps={TotalSteps} evalsPerSec={estsPerSec} commits={Commits} " +
-               $"changedCls={ChangedClasses} reheats={Reheats} bestEst={LastBestEst} ms={TotalMs}";
+        return $"calls={Calls} steps={TotalSteps} validSteps={ValidSteps} acc={Accepted} " +
+               $"evalsPerSec={estsPerSec} commits={Commits} changedCls={ChangedClasses} " +
+               $"reheats={Reheats} bestEst={LastBestEst} ms={TotalMs}";
     }
 }

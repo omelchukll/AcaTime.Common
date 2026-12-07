@@ -154,6 +154,11 @@ public partial class Individual
         this.logger = logger;
         UserFunctions = userFunctions;
         Parameters = parameters;
+        // The per-individual RNG is otherwise time-seeded (new Random()). In deterministic
+        // mode every individual (initial + clones) must start from a fixed stream, or ops
+        // that use _random (OP:11 evict-chain, mutations) make two runs of one seed diverge.
+        if (parameters is { ItcDeterministicEnabled: true })
+            _random = new Random(parameters.RandomSeed != 0 ? parameters.RandomSeed : 12345);
     }
 
     /// <summary>

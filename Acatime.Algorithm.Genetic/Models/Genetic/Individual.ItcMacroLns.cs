@@ -175,7 +175,11 @@ public partial class Individual
             EnsureConflictIndexes();
 
             var sw = Stopwatch.StartNew();
-            const long CallBudgetMs = 25;
+            // Deterministic mode must not stop the macro loop on wall-clock: the number of
+            // RNG draws would then depend on machine speed and diverge two runs of one seed
+            // (measured: first score divergence at iteration 40, long before OP:20). With
+            // MaxValue every loop below is bounded only by its own candidate/node cap.
+            long CallBudgetMs = Parameters?.ItcDeterministicEnabled == true ? long.MaxValue : 25;
             const int ReinsertNodeCap = 200;
 
             var model = eval.Model;
