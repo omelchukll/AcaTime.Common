@@ -6535,6 +6535,45 @@ public partial class Individual
         byRoom[room] = slot;
     }
 
+    /// <summary>
+    /// Точкове оновлення індексу зайнятих аудиторій: прибирає стару пару (date, pair, oldRoom)
+    /// і додає актуальну (date, pair, room) — O(1) замість повного RebuildClassroomIndex().
+    /// Викликається лише з ITC-шляху (delta-sync кімнат), тож не-ITC прогони не зачеплені.
+    /// </summary>
+    internal void UpdateRoomIndexEntry(SlotTracker tracker, ClassroomDTO? oldRoom)
+    {
+        var slot = tracker.ScheduleSlot;
+        if (!tracker.IsAssigned)
+            return;
+        var date = slot.Date;
+        int pair = slot.PairNumber;
+        if (oldRoom != null &&
+            _assignedClassrooms.TryGetValue(date, out var oldByPair) &&
+            oldByPair.TryGetValue(pair, out var oldByRoom) &&
+            oldByRoom.TryGetValue(oldRoom, out var oldStored) && ReferenceEquals(oldStored, slot))
+        {
+            oldByRoom.Remove(oldRoom);
+            if (oldByRoom.Count == 0)
+                oldByPair.Remove(pair);
+            if (oldByPair.Count == 0)
+                _assignedClassrooms.Remove(date);
+        }
+        var newRoom = slot.Classroom;
+        if (newRoom == null)
+            return;
+        if (!_assignedClassrooms.TryGetValue(date, out var byPair))
+        {
+            byPair = new Dictionary<int, Dictionary<ClassroomDTO, ScheduleSlotDTO>>();
+            _assignedClassrooms[date] = byPair;
+        }
+        if (!byPair.TryGetValue(pair, out var byRoom))
+        {
+            byRoom = new Dictionary<ClassroomDTO, ScheduleSlotDTO>();
+            byPair[pair] = byRoom;
+        }
+        byRoom[newRoom] = slot;
+    }
+
     internal void RebuildClassroomIndex()
     {
         _assignedClassrooms.Clear();

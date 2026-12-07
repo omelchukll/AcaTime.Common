@@ -589,7 +589,11 @@ public class GeneticScheduleAlgorithmUnit
             // the only place that knows the room. Reconciling here costs one pass over the
             // slots per operator and removes the drift at a single point instead of at every
             // writer; it is a no-op when the ITC evaluator is not in play (tg-* runs).
-            individual._itcEvaluator?.SyncOwnerRoomsFromEvaluator(forceIndexRebuild: true);
+            // 2C-fix: класовий скан лишаємо (він ловить і легасі-письменники, які не позначають
+            // класи dirty), але без forceIndexRebuild: повний RebuildClassroomIndex() на
+            // КОЖНОМУ операторі — це і був −34 % ітерацій у 20c71c0. Тепер індекс
+            // перебудовується лише коли DTO реально змінився (changed > 0).
+            individual._itcEvaluator?.SyncOwnerRoomsFromEvaluator(forceIndexRebuild: false);
 
             if (Models.Genetic.Individual.ItcMoveDiag.Enabled)
                 Models.Genetic.Individual.ItcConsistency.Check(individual, $"OP:{operation}");
@@ -2109,8 +2113,10 @@ public class GeneticScheduleAlgorithmUnit
                         $" slackIters={Interlocked.Read(ref _plateauSlackHotIters)}" +
                         $" zeroIters={Interlocked.Read(ref _plateauSlackZeroIters)}" +
                         $" maxSlack={Interlocked.Read(ref _plateauSlackMax)}");
-                    logger.LogInformation($"ITC-CONSISTENCY: {Models.Genetic.Individual.ItcConsistency.Summary()}");
                 }
+                // CONSISTENCY invariant is not OP:15-specific: with the flags OFF nobody saw the
+                // counter at all (2C). Print it whenever the ITC evaluator is in play.
+                logger.LogInformation($"ITC-CONSISTENCY: {Models.Genetic.Individual.ItcConsistency.Summary()}");
                 // Ruin telemetry is not OP:15-specific: the tg profile runs ruin without OP:15,
                 // and gating the counters on the plateau acceptance is how the first 1A sweep
                 // ended up with "—" in every tg row.

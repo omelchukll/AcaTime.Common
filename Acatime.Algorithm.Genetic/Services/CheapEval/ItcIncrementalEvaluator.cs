@@ -882,6 +882,9 @@ public sealed class ItcIncrementalEvaluator
         _mdlLoad = new int[model.MdlCount][];
         _mdlOverSum = new int[model.MdlCount];
         _dirtyFlags = new bool[n];
+        _roomSyncFlag = new bool[n];
+        _roomSyncList.Capacity = Math.Max(16, n / 64);
+        _roomSyncCount = 0;
         _dirtyList = new int[n];
 
         if (allocateFreshState)
@@ -1333,7 +1336,13 @@ public sealed class ItcIncrementalEvaluator
     /// stale claim on the previous (date, pair) and the next re-assign there throws.
     /// </summary>
     internal void NoteOwnerTimeMoved(SlotTracker tracker, DateTime prevDate, int prevPair)
-        => _owner.MoveRoomIndexEntry(tracker, prevDate, prevPair);
+    {
+        // Точкове перенесення запису індексу лишається (його перевіряють юніт-тести і ним
+        // користуються негайні читачі), але додатково позначаємо клас: на межі оператора індекс
+        // один раз перебудовується, тож жоден легасі-письменник не лишить його застарілим.
+        MarkRoomSyncDirty(tracker.ItcClassIdx);
+        _owner.MoveRoomIndexEntry(tracker, prevDate, prevPair);
+    }
 
     internal int Estimate()
     {
@@ -1458,6 +1467,55 @@ public sealed class ItcIncrementalEvaluator
     /// rebuild is skipped when nothing changed.
     /// Returns the number of slots that were re-pointed.
     /// </summary>
+    /// <summary>
+    /// Інкрементальний варіант <see cref="SyncOwnerRoomsFromEvaluator"/>: синхронізує DTO і
+    /// індекс кімнат лише для класів, у яких з моменту останнього виклику змінювались обрані
+    /// час/кімната (0–12 класів замість повного скану). Індекс правиться за O(1) на запис через
+    /// <c>Individual.UpdateRoomIndexEntry</c>, без RebuildClassroomIndex().
+    /// </summary>
+    internal int SyncOwnerRoomsDelta()
+    {
+        if (!_jointRooms)
+            return 0;
+        if (_dirtyCount > 0)
+            ProcessDirty();
+        int n = _roomSyncCount;
+        if (n == 0)
+            return 0;
+        _roomSyncCount = 0;
+        int changed = 0;
+        for (int i = 0; i < n; i++)
+        {
+            int ci = _roomSyncList[i];
+            _roomSyncFlag[ci] = false;
+            if (_chosenTime[ci] < 0)
+                continue;
+            int r = _chosenRoom[ci];
+            ClassroomDTO? dto = (_model.HasRoom[ci] && r >= 0) ? _roomDtos[r] : null;
+            var trackers = _classTrackers[ci];
+            for (int j = 0; j < trackers.Length; j++)
+            {
+                var t = trackers[j];
+                if (!t.IsAssigned)
+                    continue;
+                var current = t.ScheduleSlot.Classroom;
+                if (ReferenceEquals(current, dto))
+                    continue;
+                t.ScheduleSlot.Classroom = dto;
+                _owner.UpdateRoomIndexEntry(t, current);
+                changed++;
+            }
+        }
+        _roomSyncList.Clear();
+        // DTO-кімнати пишуть і інші легасі-шляхи (ApplyRoomsToOwner, room polish), які не
+        // позначають класи dirty, тож точкового оновлення індексу недостатньо для інваріанта
+        // CheckOwnerRoomIndex. Повний rebuild робимо ЛИШЕ коли щось реально змінилось:
+        // саме «rebuild на кожному операторі» коштувало −34 % ітерацій у 20c71c0.
+        if (changed > 0)
+            _owner.RebuildClassroomIndex();
+        return changed;
+    }
+
     internal int SyncOwnerRoomsFromEvaluator(bool forceIndexRebuild = false)
     {
         if (!_jointRooms)
@@ -1488,7 +1546,15 @@ public sealed class ItcIncrementalEvaluator
             }
         }
 
-        if (changed > 0 || forceIndexRebuild)
+        bool anyTimeMoved = _roomSyncCount > 0;
+        if (anyTimeMoved)
+        {
+            for (int i = 0; i < _roomSyncCount; i++)
+                _roomSyncFlag[_roomSyncList[i]] = false;
+            _roomSyncList.Clear();
+            _roomSyncCount = 0;
+        }
+        if (changed > 0 || forceIndexRebuild || anyTimeMoved)
             _owner.RebuildClassroomIndex();
         return changed;
     }
@@ -2563,6 +2629,22 @@ public sealed class ItcIncrementalEvaluator
         return (int)Math.Clamp(score, int.MinValue + 1L, int.MaxValue);
     }
 
+    // 2C-fix: класи, у яких з моменту останнього sync МІГ змінитись _chosenRoom/_chosenTime.
+    // Замість O(N)-скану всіх класів після кожного оператора (20c71c0 коштував −34 % ітерацій)
+    // синхронізуємо DTO лише для цих 0–12 класів і правимо індекс кімнат за O(1) на запис.
+    private readonly List<int> _roomSyncList = new();
+    private readonly bool[] _roomSyncFlag = Array.Empty<bool>();
+    private int _roomSyncCount;
+
+    private void MarkRoomSyncDirty(int ci)
+    {
+        if (ci < 0 || ci >= _roomSyncFlag.Length || _roomSyncFlag[ci])
+            return;
+        _roomSyncFlag[ci] = true;
+        _roomSyncList.Add(ci);
+        _roomSyncCount++;
+    }
+
     private void ProcessDirty()
     {
         _pendingVirtualDelta = 0L;
@@ -2572,6 +2654,9 @@ public sealed class ItcIncrementalEvaluator
         if (cnt == 0) return;
 
         Interlocked.Add(ref NDirtyClasses, cnt);
+        // Кожен оброблений клас може змінити обрані час/кімнату — саме він і потребує sync.
+        for (int i = 0; i < cnt; i++)
+            MarkRoomSyncDirty(_dirtyList[i]);
 
         if (cnt == 1)
         {
