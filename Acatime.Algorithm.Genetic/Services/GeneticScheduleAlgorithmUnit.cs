@@ -307,6 +307,7 @@ public class GeneticScheduleAlgorithmUnit
         private int _metaBlockArm = -1;
         private readonly int[] _metaArmNoWin = new int[8];
         private int _metaArm4Visits;
+        private bool _metaSaturationSet;
         private int _metaScoreBefore;
         // Спринт 2B, відкладений кредит: басейно-відкриваюча ручка (OP:15 slack / JEPA-ruin /
         // AcaTime OP:13) відкриває вікно W=20 ітерацій. Якщо в ньому оновився global best —
@@ -736,7 +737,10 @@ public class GeneticScheduleAlgorithmUnit
         {
             if (itc)
                 return arm == 4 ? 12 : 15;
-            return 22;
+            // AcaTime: обидві ручки рівночасові (~20–25 мс). Arm 1 містить OP:13, тому бюджет
+            // трохи більший — але сам OP:13 викликається з урізаними attempts/candCap, інакше
+            // блок розтягувався до 202 мс (виміряно в 2644404).
+            return arm == 1 ? 25 : 20;
         }
 
         private int CurrentMetaEstimate(Individual individual)
@@ -747,6 +751,19 @@ public class GeneticScheduleAlgorithmUnit
 
         private void OpenMetaBlock(int arm, ReadOnlySpan<float> ctx, Individual individual, long nowTs)
         {
+            // Перший блок: визначаємо реальну кількість ручок і статичну насиченість сітки.
+            // Parameters.Adapter тут не годиться (у наших прогонах Adapter=itc стоїть і на
+            // AcaTime-снапшотах) — справжній дискримінатор це наявність ITC-evaluator-а.
+            if (!_metaSaturationSet)
+            {
+                _metaSaturationSet = true;
+                var eval0 = individual.ItcEvaluatorOrNull;
+                int arms = eval0 != null ? 5 : 2;
+                _jevJepaMeta?.SetActiveArms(arms);
+                _ucbMeta?.SetActiveArms(arms);
+                if (_jevJepaMeta != null && eval0 != null)
+                    _jevJepaMeta.InstanceSaturation = InstanceSaturation(eval0.Model);
+            }
             _metaArm = arm;
             _metaBlockArm = arm;
             _metaBlockOpen = true;
@@ -812,9 +829,8 @@ public class GeneticScheduleAlgorithmUnit
                     return 18;
                 return 9 + (fill % 4);
             }
-            // AcaTime: ручка 2 — фокус на room-aware/hotspot (OP:12 + OP:9), решта — цикл itc4.
-            if (arm == 2)
-                return (fill % 2 == 0) ? 12 : 9;
+            // AcaTime: обидві ручки добивають блок циклом itc4 (OP:9..12); Arm 1 робить це
+            // після одного OP:13, тобто «OP:13 + 10 мс дотискання» замість окремої ручки.
             return 9 + (fill % 4);
         }
 
@@ -837,19 +853,11 @@ public class GeneticScheduleAlgorithmUnit
                     default: return 18;                           // Room Polish
                 }
             }
-            switch (arm)
-            {
-                case 0: return 9;
-                case 1: return 10;
-                case 2: return 11;
-                case 3: return 12;
-                default:
-                    // OP:13 коштує ~200 мс на виклик (виміряно: ms[4]=202 у 2644404), тому
-                    // в рівночасовому блоці він запускається кожен 8-й раз, а решта — cheap
-                    // room-aware chain OP:12. Інакше одна ручка з'їдає половину бюджету.
-                    _metaArm4Visits++;
-                    return _metaArm4Visits % 8 == 1 ? 13 : 12;
-            }
+            // AcaTime, 2 ручки: Arm 0 — чистий цикл itc4, Arm 1 — 1 гібридний OP:13 (у мета-режимі
+            // JEPA+struct 6+6; у ga_ucb — звичайний OP:13, бо JEPA вмикає лише JevJepaMetaEnabled).
+            if (arm == 1)
+                return 13;
+            return 9 + (iteration % 4);
         }
 
         /// <summary>
@@ -890,11 +898,32 @@ public class GeneticScheduleAlgorithmUnit
 
         /// <summary>Reward за мілісекунду для контролера: нормований дельта-ест / час ручки.</summary>
         /// <summary>Ручки, що відкривають новий басейн: OP:15 slack, JEPA-ruin (ITC) та OP:13 (AcaTime).</summary>
+        /// <summary>
+        /// Частка класів, у яких сітка справді затиснута: >= 6 hard-партнерів або <= 2 кандидатів.
+        /// lums ≈ 0.9 (виміряно: 90.8 % поодиноких ходів hard-заблоковані), tg — низька.
+        /// </summary>
+        private static double InstanceSaturation(Services.CheapEval.ItcProblemModel model)
+        {
+            if (model.ClassCount <= 0)
+                return 0.5;
+            int sat = 0;
+            for (int ci = 0; ci < model.ClassCount; ci++)
+            {
+                int hard = model.HardNonRoomPairsOfClass[ci].Length;
+                int cands = model.CandOff[ci + 1] - model.CandOff[ci];
+                if (hard >= 6 || cands <= 2)
+                    sat++;
+            }
+            return (double)sat / model.ClassCount;
+        }
+
         private bool IsBasinOpeningArm(int arm)
         {
             if (arm < 0)
                 return false;
-            return _itcMeta ? (arm == 2 || arm == 3) : (arm == 4);
+            // ITC: OP:15 (slack) і JEPA-Ruin відкривають басейн. AcaTime (2 ручки): це Arm 1 —
+            // саме OP:13, після якого ремонт дотискає score в наступних блоках.
+            return _itcMeta ? (arm == 2 || arm == 3) : (arm == 1);
         }
 
         private double MetaRewardPerMs(int delta, int before, long elapsedMs)        {
@@ -1223,6 +1252,10 @@ public class GeneticScheduleAlgorithmUnit
             _metaBlockFills = 0;
             Array.Clear(_metaArmNoWin);
             _metaArm4Visits = 0;
+            _metaSaturationSet = false;
+            // 2C-fix2: ITC — 5 концентрованих ручок; AcaTime — РІВНО 2 чисті рівночасові ручки
+            // (itc4-цикл і гібридний 6+6 JEPA+struct OP:13). П'ять ручок на AcaTime розмивали
+            // itc4 на 4 частини, і виграш 2A (+106k / +6.7 %, 5/5) зникав.
             if (Parameters.JevJepaMetaEnabled)
                 _jevJepaMeta = new Diagnostics.OnlineJevJepaMetaController();
             if (Parameters.UcbMetaBanditEnabled)
@@ -3022,11 +3055,20 @@ public class GeneticScheduleAlgorithmUnit
                 return;
             }
             var acceptFloor = CurrentAcceptFloor(individual);
+            // 2C-fix2: на AcaTime OP:13 — це Arm 1 двoручкового мета-солвера, і він мусить
+            // вкладатись у 25-мс блок. Дефолтні attempts/candCap давали 202 мс на виклик
+            // (виміряно в 2644404), тому в блоці Arm 1 беремо один урізаний прохід: сам
+            // гібридний пул 6+6 лишається, а перебір кандидатів — мінімальний.
+            bool leanClusterRuin = MetaSolverActive &&
+                                   !string.Equals(Parameters.Adapter, "itc", StringComparison.OrdinalIgnoreCase) &&
+                                   _metaBlockOpen && _metaBlockArm == 1;
+            int clusterAttempts = leanClusterRuin ? Math.Min(Parameters.ClusterRuinAttempts, 1) : Parameters.ClusterRuinAttempts;
+            int clusterCandCap = leanClusterRuin ? Math.Min(Parameters.ClusterRuinCandCap, 8) : Parameters.ClusterRuinCandCap;
             var clone = individual.TryClusterRuinRepair(
                 minKOverride ?? Parameters.ClusterRuinMinClasses,
                 maxKOverride ?? Parameters.ClusterRuinMaxClasses,
-                Parameters.ClusterRuinAttempts,
-                Parameters.ClusterRuinCandCap,
+                clusterAttempts,
+                clusterCandCap,
                 familyOverride,
                 _onlineSeriesMemory,
                 acceptFloor,

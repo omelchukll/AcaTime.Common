@@ -191,6 +191,58 @@ public class OnlineJevJepaMetaControllerTests
     }
 
     [Fact]
+    public void Concentration_StarvedArmsFallBelowTenPercent()
+    {
+        // 2C-fix: на tg усі 5 ручок отримували по 860 блоків, бо при 99 % нульових кроків
+        // u_hat ≈ 0, і UCB-дослідження вирівнювало вибір. Тепер ручка 0 (єдина, що дає
+        // reward) мусить забирати бюджет, а 2–3 (Ruin/TimeSwap на tg) — падати нижче 10 %
+        // РАЗОМ (не 20 %), при цьому warmup (3 виклики) і рідкісний зонд лишають їх живими.
+        var ctrl = new OnlineJevJepaMetaController();
+        var ctx = MakeContext(7, armBias: 0);
+        var rng = new Random(11);
+        int calls2 = 0, calls3 = 0;
+        const int blocks = 200;
+        for (int i = 0; i < blocks; i++)
+        {
+            ctrl.NoteIteration(i * 3);
+            int arm = ctrl.SelectArm(ctx, 0.0, rng);
+            if (arm == 2) calls2++;
+            if (arm == 3) calls3++;
+            // Ручка 0 корисна (0.8 за мс), ручки 2–3 — рівно нуль, решта — дрібний шум.
+            double reward = arm == 0 ? 0.8 : (arm is 2 or 3 ? 0.0 : 0.05);
+            ctrl.Update(arm, ctx, Unit(Dim, arm), reward, elapsedMs: 15);
+        }
+
+        int starved = calls2 + calls3;
+        Assert.True(ctrl.Calls(0) > blocks / 2,
+            $"arm 0 мусить забирати більшість блоків, а має {ctrl.Calls(0)}/{blocks}");
+        Assert.True(starved < blocks / 10,
+            $"ручки 2–3 мають бути < 10 % разом, а мають {starved}/{blocks}");
+        // Жодна з них не «мертва» назовсім: warmup + зонд дають хоча б один виклик.
+        Assert.True(ctrl.Calls(2) > 0 && ctrl.Calls(3) > 0);
+        Assert.Contains("rpm=[", ctrl.Telemetry());
+    }
+
+    [Fact]
+    public void AcaTimeTwoArmMode_OnlyUsesTwoArms()
+    {
+        var ctrl = new OnlineJevJepaMetaController(armCount: 2);
+        Assert.Equal(2, ctrl.ArmCount);
+        var ctx = MakeContext(3, armBias: 0);
+        var rng = new Random(5);
+        for (int i = 0; i < 60; i++)
+        {
+            ctrl.NoteIteration(i);
+            int arm = ctrl.SelectArm(ctx, 0.0, rng);
+            Assert.InRange(arm, 0, 1);
+            ctrl.Update(arm, ctx, Unit(Dim, arm), arm == 1 ? 0.4 : 0.05, elapsedMs: 22);
+        }
+        Assert.Equal(0, ctrl.Calls(2));
+        Assert.Equal(0, ctrl.Calls(3));
+        Assert.Contains("arms=2", ctrl.Telemetry());
+    }
+
+    [Fact]
     public void ArmAllowedFilter_IsRespected()
     {
         // Ручка 4 завжди заборонена (наприклад, ruin у cooldown) — її не має бути чути.

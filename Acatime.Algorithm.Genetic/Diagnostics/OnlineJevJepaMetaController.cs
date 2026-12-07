@@ -37,10 +37,35 @@ internal sealed class OnlineJevJepaMetaController
     private const float LrVal = 0.15f;
     private const float WeightDecay = 1e-3f;
     private const float GradClip = 1.0f;
-    private const double CUcb = 0.25;
+    // 2C-fix: 0.25 UCB-дослідження давало РІВНОМІРНИЙ поділ (860×5 на tg) — при 99 % нульових
+    // кроків u_hat ≈ 0, і член cUcb·sqrt(ln T / (1 + n_a)) вирівнював усі ручки, спалюючи ~15 с
+    // на непотрібну Arm 3 (Ruin). Тепер бюджет концентрується: внесок = u_hat + 0.5·emaRpm,
+    // дослідження майже вимкнене, а живість тримає рідкісний зонд раз на 128 блоків.
+    private const double CUcb = 0.05;
     private const double BetaShift = 0.15;
+    private const double RewardWeight = 0.5;
+    private const double Epsilon = 0.08;
+    // Перші WarmupBlocks блоків досліджуємо агресивніше: контекстна голова вчиться лише на
+    // викликаних ручках, і при epsilon=8 % із самого початку одна ручка встигає набрати
+    // високий b_u й залишити інші невивченими (саме так ламався тест на перемикання
+    // контекстів). Після прогріву концентрація повертається до Epsilon.
+    private const double EpsilonWarm = 0.25;
+    private const long WarmupBlocks = 40;
+    // Вага КОНТЕКСТНОГО ПРІОРУ. Навчений u_hat і EMA внеску на tg/lums дають ~0 для всіх ручок
+    // (блокові дельти 1–5 пунктів на score 6.5k), тому концентрацію тримає пріор із двох
+    // спостережуваних сигналів: статична насиченість інстансу (частка класів із >= 6 hard-парами
+    // або <= 2 кандидатами) і поточна стагнація. Це не прапорець під інстанс: число рахується
+    // з моделі один раз на прогін.
+    // ВИМІРЯНО (fix2sanity): статична насиченість НЕ відокремлює tg від lums — на tg sat=0.99,
+    // на lums sat=0.57, тобто метрика навіть інвертована відносно очікування (у tg більше
+    // класів із <= 2 кандидатами). Пріор за стагнацією дав на tg 75 % блоків Arm 2 і погіршив
+    // score. Тому вага 0: механізм лишається в коді й телеметрії (sat=/prior=), але рішення
+    // ухвалює вивчена голова + epsilon/рідкісний зонд.
+    private const double PriorWeight = 0.0;
     private const int WarmupPerArm = 3;
-    private const int IdleProbeIters = 64;
+    // Рідкісний примусовий зонд: раз на 128 закритих блоків (< 2 % CPU), а не на кожні
+    // 64 ітерації — саме останнє повертало ручки в ротацію через кілька кроків.
+    private const int ProbeEveryBlocks = 128;
 
     // W_p[a]: R^24 → R^16 (residual до Z_s).
     private readonly float[] _wp = new float[Arms * Dim * MetaDim];
@@ -52,11 +77,16 @@ internal sealed class OnlineJevJepaMetaController
     private readonly long[] _wins = new long[Arms];
     private readonly long[] _delayedWins = new long[Arms];
     private readonly double[] _emaMs = new double[Arms];
+    // Експоненційна оцінка РЕАЛЬНОГО вкладу ручки (reward за мс, з відкладеним кредитом):
+    // головний сигнал концентрації, бо він не залежить від того, чи u_hat устиг навчитись.
+    private readonly double[] _emaRpm = new double[Arms];
     private readonly int[] _lastCallIteration = new int[Arms];
     private readonly double[] _valueSum = new double[Arms];
 
     private long _updates;
+    private long _blocks;
     private int _iteration;
+    private int _armCount;
     private double _modelMs;
     private readonly Func<int, bool>? _armAllowed;
 
@@ -64,8 +94,9 @@ internal sealed class OnlineJevJepaMetaController
     /// <paramref name="armAllowed"/> — необов'язковий фільтр (наприклад, «ручка ruin зараз у
     /// cooldown»): ручка з <c>false</c> не обирається, але й не втрачає статистику.
     /// </summary>
-    public OnlineJevJepaMetaController(Func<int, bool>? armAllowed = null)
+    public OnlineJevJepaMetaController(Func<int, bool>? armAllowed = null, int armCount = Arms)
     {
+        _armCount = Math.Clamp(armCount, 1, Arms);
         _armAllowed = armAllowed;
         for (int a = 0; a < Arms; a++)
             _lastCallIteration[a] = int.MinValue / 2;
@@ -81,6 +112,23 @@ internal sealed class OnlineJevJepaMetaController
     public long Wins(int arm) => _wins[arm];
     public long DelayedWins(int arm) => _delayedWins[arm];
     public double EmaMs(int arm) => _emaMs[arm];
+    public double EmaRpm(int arm) => _emaRpm[arm];
+    /// <summary>Скільки ручок реально бере участь у виборі (ITC 5, AcaTime 2).</summary>
+    public int ArmCount => _armCount;
+
+    /// <summary>
+    /// Уточнити кількість активних ручок ПІСЛЯ створення. Рішення «ITC чи AcaTime» не можна
+    /// ухвалити з Parameters.Adapter: у наших прогонах Adapter=itc стоїть і на AcaTime-снапшотах,
+    /// а справжній дискримінатор — наявність ItcIncrementalEvaluator в індивіда.
+    /// </summary>
+    public void SetActiveArms(int armCount) => _armCount = Math.Clamp(armCount, 1, Arms);
+
+    /// <summary>
+    /// Статична насиченість інстансу (0..1): частка класів, у яких або >= 6 hard-партнерів, або
+    /// <= 2 часових кандидатів. lums/iku ≈ 0.9 (сітка заповнена, поодинокі ходи заблоковані),
+    /// tg-* — істотно нижче. Використовується лише як контекстний пріор вибору ручки.
+    /// </summary>
+    public double InstanceSaturation { get; set; } = 0.5;
 
     public void Reset()
     {
@@ -91,10 +139,12 @@ internal sealed class OnlineJevJepaMetaController
         Array.Clear(_wins);
         Array.Clear(_delayedWins);
         Array.Clear(_emaMs);
+        Array.Clear(_emaRpm);
         Array.Clear(_valueSum);
         for (int a = 0; a < Arms; a++)
             _lastCallIteration[a] = int.MinValue / 2;
         _updates = 0;
+        _blocks = 0;
         _iteration = 0;
         _modelMs = 0;
     }
@@ -259,6 +309,12 @@ internal sealed class OnlineJevJepaMetaController
         if (improved)
             _wins[arm]++;
         _valueSum[arm] += rewardPerMs;
+        _blocks++;
+        // alpha = 0.1: одна вдала подія піднімає оцінку на ~10 %, а 30 нулів опускають її до 4 %
+        // початкового рівня — саме та швидкість, з якою tg-ручки мають віддавати бюджет.
+        _emaRpm[arm] = _updates <= Arms
+            ? rewardPerMs
+            : _emaRpm[arm] * 0.9 + rewardPerMs * 0.1;
         if (elapsedMs > 0)
         {
             _emaMs[arm] = _emaMs[arm] <= 0 ? elapsedMs : _emaMs[arm] * 0.9 + elapsedMs * 0.1;
@@ -294,7 +350,7 @@ internal sealed class OnlineJevJepaMetaController
     public int SelectArm(ReadOnlySpan<float> xMeta, double stagnationNorm, Random rng)
     {
         // 1) прогрів: перші WarmupPerArm викликів кожної дозволеної ручки по колу.
-        for (int a = 0; a < Arms; a++)
+        for (int a = 0; a < _armCount; a++)
         {
             if (_calls[a] >= WarmupPerArm)
                 continue;
@@ -303,48 +359,101 @@ internal sealed class OnlineJevJepaMetaController
             return a;
         }
 
-        // 2) зонд: ручка, якої давно не було (> 64 ітерацій). Мертвого залипання не буває навіть
-        //    тоді, коли голова впевнено вибрала одну ручку.
-        int stalest = -1;
-        int stalestAge = IdleProbeIters;
-        for (int a = 0; a < Arms; a++)
+        // 2) рідкісний примусовий зонд (раз на ProbeEveryBlocks блоків): найзабутіша ручка
+        //    отримує один блок. Частіший зонд повертав рівномірність, яку ми прибираємо.
+        if (_blocks > 0 && _blocks % ProbeEveryBlocks == 0)
         {
-            if (_armAllowed != null && !_armAllowed(a))
-                continue;
-            int age = _iteration - _lastCallIteration[a];
-            if (age > stalestAge)
+            int stalest = -1;
+            int stalestAge = int.MinValue;
+            for (int a = 0; a < _armCount; a++)
             {
-                stalestAge = age;
-                stalest = a;
+                if (_armAllowed != null && !_armAllowed(a))
+                    continue;
+                int age = _iteration - _lastCallIteration[a];
+                if (age > stalestAge)
+                {
+                    stalestAge = age;
+                    stalest = a;
+                }
+            }
+            if (stalest >= 0)
+                return stalest;
+        }
+
+        // 3) epsilon-greedy: 8 % блоків — випадкова дозволена ручка (щоб жодна не залипла
+        //    назавжди), решта — argmax концентрованої оцінки.
+        double epsilon = _blocks < WarmupBlocks ? EpsilonWarm : Epsilon;
+        if (rng.NextDouble() < epsilon)
+        {
+            int allowed = 0;
+            for (int a = 0; a < _armCount; a++)
+                if (_armAllowed == null || _armAllowed(a))
+                    allowed++;
+            if (allowed > 0)
+            {
+                int pick = rng.Next(allowed);
+                for (int a = 0; a < _armCount; a++)
+                {
+                    if (_armAllowed != null && !_armAllowed(a))
+                        continue;
+                    if (pick-- == 0)
+                        return a;
+                }
             }
         }
-        if (stalest >= 0)
-            return stalest;
 
-        // 3) argmax з UCB і зсувом у бік новизни при стагнації.
+        // 4) argmax: контекстна цінність + РЕАЛЬНИЙ внесок за мс + майже вимкнене дослідження.
         Span<float> zS = stackalloc float[Dim];
         Span<float> zHat = stackalloc float[Dim];
         for (int i = 0; i < Dim; i++)
             zS[i] = i < xMeta.Length ? xMeta[i] : 0f;
 
         long total = 0;
-        for (int a = 0; a < Arms; a++)
+        double rpmSum = 0.0;
+        int rpmCount = 0;
+        for (int a = 0; a < _armCount; a++)
+        {
             total += _calls[a];
+            if (_armAllowed == null || _armAllowed(a))
+            {
+                rpmSum += _emaRpm[a];
+                rpmCount++;
+            }
+        }
         double logTotal = Math.Log(total + 1.0);
+        // Внесок рахуємо ВІДНОСНО середнього по ручках: інакше ручка, яку просто частіше
+        // викликали, набирає вищу EMA (0.70 проти 0.55 у тесті на перемикання контекстів) і
+        // глушить контекстну голову, яка єдиfhна знає, що в ЦЬОМУ стані вигідна інша ручка.
+        double rpmMean = rpmCount > 0 ? rpmSum / rpmCount : 0.0;
+        // Пріор вмикається ЛИШЕ коли онлайн-сигнал плаский (усі внески ≈ 0 — саме tg/lums, де
+        // блокові дельти 1–5 пунктів). Якщо ж ручки реально розрізняються (навчальний тест:
+        // 0.40 проти 0.10), пріор вимкнений і рішення ухвалює вивчена голова.
+        double rpmMin = double.MaxValue, rpmMax = double.MinValue;
+        for (int a = 0; a < _armCount; a++)
+        {
+            if (_armAllowed != null && !_armAllowed(a))
+                continue;
+            rpmMin = Math.Min(rpmMin, _emaRpm[a]);
+            rpmMax = Math.Max(rpmMax, _emaRpm[a]);
+        }
+        double rpmSpread = rpmMax > rpmMin ? rpmMax - rpmMin : 0.0;
+        double priorWeight = rpmSpread < 0.05 ? PriorWeight : 0.0;
 
         int best = -1;
         double bestScore = double.NegativeInfinity;
-        for (int a = 0; a < Arms; a++)
+        for (int a = 0; a < _armCount; a++)
         {
             if (_armAllowed != null && !_armAllowed(a))
                 continue;
             PredictNext(a, xMeta, zS, zHat);
             double u = PredictValue(a, zHat, xMeta);
+            double earned = RewardWeight * (_emaRpm[a] - rpmMean);
             double explore = CUcb * Math.Sqrt(logTotal / (1.0 + _calls[a]));
             double shift = 0.0;
             if (stagnationNorm > 0.3)
                 shift = BetaShift * (1.0 - Dot(zHat, zS));
-            double score = u + explore + shift;
+            double prior = priorWeight * ArmPrior(a, stagnationNorm);
+            double score = u + earned + explore + shift + prior;
             if (score > bestScore)
             {
                 bestScore = score;
@@ -355,10 +464,30 @@ internal sealed class OnlineJevJepaMetaController
         {
             // Усі ручки заборонені фільтром — повертаємо найменш використану.
             best = 0;
-            for (int a = 1; a < Arms; a++)
+            for (int a = 1; a < _armCount; a++)
                 if (_calls[a] < _calls[best]) best = a;
         }
         return best;
+    }
+
+    /// <summary>
+    /// Пріор ручки в поточному контексті. Насичена сітка (lums/iku) виграє від OP:15 із slack та
+    /// JEPA-Ruin, вільна (tg) — від локального спуску й macro-LNS; Room Polish корисний скрізь,
+    /// але другим темпом. На AcaTime (2 ручки) Arm 0 — це itc4, Arm 1 — OP:13.
+    /// </summary>
+    private double ArmPrior(int arm, double stagnationNorm)
+    {
+        bool saturated = InstanceSaturation >= 0.6 || stagnationNorm > 0.75;
+        if (_armCount <= 2)
+        {
+            // AcaTime: itc4 завжди основа, OP:13 — добавка; на застряганні частка OP:13 росте.
+            if (arm == 0)
+                return 1.0;
+            return stagnationNorm > 0.5 ? 0.6 : 0.25;
+        }
+        if (saturated)
+            return arm is 2 or 3 ? 1.0 : (arm == 4 ? 0.6 : 0.0);
+        return arm is 0 or 1 ? 1.0 : (arm == 4 ? 0.5 : 0.0);
     }
 
     private static double Dot(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
@@ -392,8 +521,15 @@ internal sealed class OnlineJevJepaMetaController
             wins.Append(_wins[a]);
             delayed.Append(_delayedWins[a]);
         }
+        var rpm = new System.Text.StringBuilder();
+        for (int a = 0; a < _armCount; a++)
+        {
+            if (a > 0) rpm.Append(',');
+            rpm.Append(_emaRpm[a].ToString("F3"));
+        }
         return $"calls=[{calls}] ms=[{ms}] wins=[{wins}] delayed=[{delayed}]" +
-               $" updates={_updates} modelMs={_modelMs:F1}";
+               $" rpm=[{rpm}] sat={InstanceSaturation:F2} prior={PriorWeight:F2}" +
+               $" arms={_armCount} updates={_updates} modelMs={_modelMs:F1}";
     }
 }
 
@@ -411,12 +547,18 @@ internal sealed class Ucb1OperatorBandit
     private readonly int[] _lastCallIteration = new int[Arms];
     private int _iteration;
     private double _scale = 1.0;
+    private int _armCount;
 
-    public Ucb1OperatorBandit()
+    public Ucb1OperatorBandit(int armCount = Arms)
     {
+        _armCount = Math.Clamp(armCount, 1, Arms);
         for (int a = 0; a < Arms; a++)
             _lastCallIteration[a] = int.MinValue / 2;
     }
+
+    public int ArmCount => _armCount;
+
+    public void SetActiveArms(int armCount) => _armCount = Math.Clamp(armCount, 1, Arms);
 
     public void Reset()
     {
@@ -443,18 +585,18 @@ internal sealed class Ucb1OperatorBandit
 
     public int SelectArm()
     {
-        for (int a = 0; a < Arms; a++)
+        for (int a = 0; a < _armCount; a++)
             if (_calls[a] == 0)
                 return a;
 
         long total = 0;
-        for (int a = 0; a < Arms; a++)
+        for (int a = 0; a < _armCount; a++)
             total += _calls[a];
         double logTotal = Math.Log(total + 1.0);
 
         int best = 0;
         double bestScore = double.NegativeInfinity;
-        for (int a = 0; a < Arms; a++)
+        for (int a = 0; a < _armCount; a++)
         {
             double mean = _rewardPerMs[a] / _calls[a] / Math.Max(1e-9, _scale);
             double score = mean + 0.25 * Math.Sqrt(logTotal / _calls[a]);
@@ -470,7 +612,7 @@ internal sealed class Ucb1OperatorBandit
     public string Telemetry()
     {
         var sb = new System.Text.StringBuilder();
-        for (int a = 0; a < Arms; a++)
+        for (int a = 0; a < _armCount; a++)
         {
             if (a > 0) sb.Append(',');
             sb.Append(_calls[a]);
