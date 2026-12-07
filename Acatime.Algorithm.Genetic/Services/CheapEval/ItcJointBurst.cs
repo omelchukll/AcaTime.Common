@@ -64,10 +64,19 @@ internal sealed class ItcJointBurstState
     internal List<int> ConflictScratch = new(256);
     internal List<(int PairIdx, int A, int B)> ConflictPairs = new(32);
 
-    // ── hot-class pool (68 % focused / 32 % uniform) ─────────────────────────
+    // ── hot-class pool (top-regret 40 % / hot 35 % / uniform 25 %) ───────────
     internal int[] HotClasses = Array.Empty<int>();
     internal int HotCount;
-    private bool[] _hotMark = Array.Empty<bool>();
+    /// <summary>
+    /// Subset of <see cref="HotClasses"/> whose local excess regret is at least
+    /// 1.5× the hot-pool average. Filled by the same ascending scan as HotClasses:
+    /// deterministic, no sorting and no per-refresh allocation.
+    /// </summary>
+    internal int[] TopHotClasses = Array.Empty<int>();
+    internal int TopHotCount;
+    private long[] _hotRegret = Array.Empty<long>();
+    internal long DirectTimeSwaps;
+    internal long TwoRoomBlockerMoves;
 
     // ── reusable move buffers (no allocation in the loop) ────────────────────
     internal (int ClassIdx, int TimeK, int RoomR)[] MoveOld = Array.Empty<(int, int, int)>();
@@ -114,6 +123,9 @@ internal sealed class ItcJointBurstState
         BestInfeas = long.MaxValue;
         BestSoft = 0;
         HotCount = 0;
+        TopHotCount = 0;
+        DirectTimeSwaps = 0;
+        TwoRoomBlockerMoves = 0;
         Calls = 0;
         Commits = 0;
         ChangedClasses = 0;
@@ -128,7 +140,8 @@ internal sealed class ItcJointBurstState
         LahcHist = Array.Empty<int>();
         P1Hist = Array.Empty<long>();
         HotClasses = Array.Empty<int>();
-        _hotMark = Array.Empty<bool>();
+        TopHotClasses = Array.Empty<int>();
+        _hotRegret = Array.Empty<long>();
         ConflictClasses = Array.Empty<int>();
         ConflictMark = Array.Empty<bool>();
         ConflictCount = 0;
@@ -160,6 +173,7 @@ internal sealed class ItcJointBurstState
         int moveCap = Math.Max(8, Math.Max(maxGroup * 2 + 4, maxSync + 4));
         if (BestTime.Length == n && LahcHist.Length == LahcLength &&
             P1Hist.Length == P1LahcLength && ConflictClasses.Length == n &&
+            TopHotClasses.Length == n && _hotRegret.Length == n &&
             MoveOld.Length >= moveCap)
             return;
         BestTime = new int[n];
@@ -167,7 +181,8 @@ internal sealed class ItcJointBurstState
         LahcHist = new int[LahcLength];
         P1Hist = new long[P1LahcLength];
         HotClasses = new int[n];
-        _hotMark = new bool[n];
+        TopHotClasses = new int[n];
+        _hotRegret = new long[n];
         ConflictClasses = new int[n];
         ConflictMark = new bool[n];
         ConflictScratch.Capacity = Math.Max(ConflictScratch.Capacity, 512);
@@ -188,35 +203,37 @@ internal sealed class ItcJointBurstState
     }
 
     /// <summary>
-    /// Rebuilds the focused class pool: classes with excess time penalty, excess room penalty,
-    /// or an endpoint of a violated soft distribution pair. Refreshed every
-    /// <see cref="HotRefreshEvery"/> steps (and on a new best), never inside a move.
+    /// Rebuilds the focused class pool from the local excess regret of each class:
+    /// time/room penalty above its own floor plus the distribution penalty of every
+    /// violated soft pair it belongs to. The top pool is the O(N) subset at or above
+    /// 1.5× the hot-pool average (no sorting, ascending scan, deterministic).
     /// </summary>
     internal void RefreshHot(ItcIncrementalEvaluator shadow, ItcProblemModel model)
     {
         int n = model.ClassCount;
-        var mark = _hotMark;
-        Array.Clear(mark);
+        var regret = _hotRegret;
+        Array.Clear(regret);
 
         for (int ci = 0; ci < n; ci++)
         {
             int k = shadow.GetChosenTime(ci);
             if (k < 0)
                 continue;
-            if (model.CandPenalty[k] > model.MinTimePen[ci])
-            {
-                mark[ci] = true;
-                continue;
-            }
+            long reg = 0;
+            long timeExcess = (long)model.CandPenalty[k] - model.MinTimePen[ci];
+            if (timeExcess > 0)
+                reg += model.WeightTime * timeExcess;
             if (model.HasRoom[ci])
             {
                 int r = shadow.GetChosenRoom(ci);
-                if (r >= 0 && model.GetClassRoomPen(ci, r) > model.MinRoomPen[ci])
+                if (r >= 0)
                 {
-                    mark[ci] = true;
-                    continue;
+                    long roomExcess = (long)model.GetClassRoomPen(ci, r) - model.MinRoomPen[ci];
+                    if (roomExcess > 0)
+                        reg += model.WeightRoom * roomExcess;
                 }
             }
+            regret[ci] = reg;
         }
 
         // Soft distribution violations are not visible in the time/room totals, so a class
@@ -225,17 +242,35 @@ internal sealed class ItcJointBurstState
         {
             if (model.PairHard[pIdx])
                 continue;
-            if (!shadow.IsPairViolatedNow(pIdx))
+            long add = model.WeightDist * model.PairPenalty[pIdx];
+            if (add <= 0 || !shadow.IsPairViolatedNow(pIdx))
                 continue;
-            mark[model.PairA[pIdx]] = true;
-            mark[model.PairB[pIdx]] = true;
+            regret[model.PairA[pIdx]] += add;
+            regret[model.PairB[pIdx]] += add;
         }
 
         int count = 0;
+        long sum = 0;
         for (int ci = 0; ci < n; ci++)
-            if (mark[ci])
-                HotClasses[count++] = ci;
+        {
+            if (regret[ci] <= 0)
+                continue;
+            HotClasses[count++] = ci;
+            sum += regret[ci];
+        }
         HotCount = count;
+
+        TopHotCount = 0;
+        if (count == 0)
+            return;
+        long avgReg = sum / count;
+        long threshold = Math.Max(1L, avgReg * 3 / 2);
+        for (int i = 0; i < count; i++)
+        {
+            int ci = HotClasses[i];
+            if (regret[ci] >= threshold)
+                TopHotClasses[TopHotCount++] = ci;
+        }
     }
 
     /// <summary>
@@ -290,6 +325,7 @@ internal sealed class ItcJointBurstState
                $"evalsPerSec={estsPerSec} commits={Commits} changedCls={ChangedClasses} " +
                $"reheats={Reheats} bestEst={LastBestEst} ms={TotalMs} " +
                $"p1Steps={P1Steps} p1Infeas={P1InfeasStart}->{P1InfeasBest} p1Ms={P1Ms} " +
-               $"p1Reheats={P1Reheats}";
+               $"p1Reheats={P1Reheats} topHot={TopHotCount}/{HotCount} " +
+               $"timeSwap={DirectTimeSwaps} twoRoom={TwoRoomBlockerMoves}";
     }
 }

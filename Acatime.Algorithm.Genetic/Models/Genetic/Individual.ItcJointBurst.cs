@@ -786,17 +786,62 @@ public partial class Individual
 
         int kA = curK;
         int curPen = model.CandPenalty[curK];
-        for (int tries = 0; tries < 10; tries++)
+        if (curPen > model.MinTimePen[ci])
         {
-            int k = lo + rng.Next(hi - lo);
-            if (k == curK)
-                continue;
-            if (model.HasRoom[ci] && model.CandAllRoomsBlocked[k])
-                continue;
-            if (rng.Next(100) < 30 || model.CandPenalty[k] <= curPen || tries >= 6)
+            int span = hi - lo;
+            int picked = -1;
+            bool diversify = rng.Next(100) < 15;
+            if (span <= 80)
             {
-                kA = k;
-                break;
+                int start = rng.Next(span);
+                int scan = Math.Min(span, 24);
+                for (int t = 0; t < scan; t++)
+                {
+                    int k = lo + (start + t) % span;
+                    if (k == curK)
+                        continue;
+                    if (model.HasRoom[ci] && model.CandAllRoomsBlocked[k])
+                        continue;
+                    if (diversify || model.CandPenalty[k] < curPen)
+                    {
+                        picked = k;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                for (int tries = 0; tries < 16; tries++)
+                {
+                    int k = lo + rng.Next(span);
+                    if (k == curK)
+                        continue;
+                    if (model.HasRoom[ci] && model.CandAllRoomsBlocked[k])
+                        continue;
+                    if (model.CandPenalty[k] < curPen)
+                    {
+                        picked = k;
+                        break;
+                    }
+                }
+            }
+            if (picked >= 0)
+                kA = picked;
+        }
+        if (kA == curK)
+        {
+            for (int tries = 0; tries < 10; tries++)
+            {
+                int k = lo + rng.Next(hi - lo);
+                if (k == curK)
+                    continue;
+                if (model.HasRoom[ci] && model.CandAllRoomsBlocked[k])
+                    continue;
+                if (rng.Next(100) < 30 || model.CandPenalty[k] <= curPen || tries >= 6)
+                {
+                    kA = k;
+                    break;
+                }
             }
         }
         if (kA == curK)
@@ -923,6 +968,16 @@ public partial class Individual
         shadow.GetRoomOverlappingClasses(ci, kA, rA, st.Blockers);
         if (st.Blockers.Count == 0)
             return ApplyBurstSingleJointMove(st, shadow, ci, curK, curR, kA, rA);
+        if (st.Blockers.Count == 2)
+        {
+            int moved = TryBurstTwoRoomBlockerMove(
+                st, shadow, model, ci, curK, kA, curR, rA, rng);
+            if (moved != BurstNoMove)
+                return moved;
+            return freeR >= 0
+                ? ApplyBurstSingleJointMove(st, shadow, ci, curK, curR, kA, freeR)
+                : BurstNoMove;
+        }
         if (st.Blockers.Count != 1)
             return freeR >= 0
                 ? ApplyBurstSingleJointMove(st, shadow, ci, curK, curR, kA, freeR)
@@ -946,15 +1001,23 @@ public partial class Individual
         int oldCjR = shadow.GetChosenRoom(cj);
         int rB = FindBurstFreeRoom(shadow, model, cj, kj, st.Ignored, rA);
 
+        bool smallRoomSet = model.ClassAllowedRooms[cj].Length <= 3;
         bool needTime = rB < 0 ||
-            (oldCjR >= 0 &&
-             model.GetClassRoomPen(cj, rB) > model.GetClassRoomPen(cj, oldCjR) &&
-             rng.Next(100) < 30);
+            (rB >= 0 && oldCjR >= 0 &&
+             model.GetClassRoomPen(cj, rB) > model.GetClassRoomPen(cj, oldCjR)) ||
+            (smallRoomSet && rng.Next(100) < 40);
         if (needTime)
         {
+            // Direct time swap: cj takes ci's vacated time/room, so a one-room lab no
+            // longer needs a second free room at cj's current time.
+            int direct = TryApplyDirectTimeSwap(
+                st, shadow, model, ci, curK, kA, curR, rA, cj, kjOld, oldCjR);
+            if (direct != BurstNoMove)
+                return direct;
+
             int cjLo = model.CandOff[cj];
             int cjHi = model.CandOff[cj + 1];
-            for (int t = 0; t < 4 && cjHi > cjLo; t++)
+            for (int t = 0; t < 8 && cjHi > cjLo; t++)
             {
                 int kB = cjLo + rng.Next(cjHi - cjLo);
                 if (kB == kj)
@@ -985,6 +1048,186 @@ public partial class Individual
         st.LastMoveCount = 2;
         shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, 2));
         return shadow.CurrentScalarScore();
+    }
+
+    private static bool RoomMoveConflict(
+        ItcProblemModel model, int ka, int ra, int kb, int rb)
+        => ra >= 0 && ra == rb && BurstTimesOverlap(model, ka, kb);
+
+    /// <summary>
+    /// Single-blocker time swap: the blocker takes ci's vacated time and, preferentially,
+    /// ci's old room. This is the move that makes one-room labs movable when the blocker's
+    /// current time has no second free room.
+    /// </summary>
+    private static int TryApplyDirectTimeSwap(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        int ci, int curK, int kA, int curR, int rA,
+        int cj, int kjOld, int oldCjR)
+    {
+        int kCjSwap = FindEquivalentCandidate(model, cj, curK);
+        if (kCjSwap < 0 ||
+            !shadow.AreHardPairCompatibleTwo(ci, kA, cj, kCjSwap) ||
+            !shadow.AreHardTimePairsSatisfied(cj, kCjSwap, st.Ignored, null))
+            return BurstNoMove;
+
+        int rB = -1;
+        if (curR >= 0 && RoomAllowed(model, cj, kCjSwap, curR) &&
+            shadow.IsRoomFreeIgnoring(cj, kCjSwap, curR, st.Ignored) &&
+            !RoomMoveConflict(model, kA, rA, kCjSwap, curR))
+        {
+            rB = curR;
+        }
+        else
+        {
+            rB = FindBurstFreeRoomAvoiding(
+                shadow, model, cj, kCjSwap, st.Ignored,
+                forbiddenA: rA, kA: kA, forbiddenB: -1, kB: -1);
+        }
+        if (rB < 0 && model.HasRoom[cj])
+            return BurstNoMove;
+        if (RoomMoveConflict(model, kA, rA, kCjSwap, rB))
+            return BurstNoMove;
+
+        st.MoveOld[0] = (ci, curK, curR);
+        st.MoveOld[1] = (cj, kjOld, oldCjR);
+        st.MoveNew[0] = (ci, kA, rA);
+        st.MoveNew[1] = (cj, kCjSwap, rB);
+        st.LastMoveCount = 2;
+        shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, 2));
+        st.DirectTimeSwaps++;
+        return shadow.CurrentScalarScore();
+    }
+
+    /// <summary>
+    /// Two room blockers on the target room: place both blockers elsewhere in one atomic
+    /// three-class move. Each blocker is tried at its current time, at ci's old time
+    /// (preferring ci's vacated room), then at up to six random/cheap candidates.
+    /// </summary>
+    internal static int TryBurstTwoRoomBlockerMove(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        int ci, int curK, int kA, int curR, int rA, Random rng)
+    {
+        if (st.Blockers.Count != 2)
+            return BurstNoMove;
+        int cj = st.Blockers[0];
+        int ck = st.Blockers[1];
+        if (cj == ck || cj == ci || ck == ci ||
+            model.HardSyncGroup[cj] >= 0 || model.HardSameRoomGroup[cj] >= 0 ||
+            model.HardSyncGroup[ck] >= 0 || model.HardSameRoomGroup[ck] >= 0)
+            return BurstNoMove;
+
+        int kj = shadow.GetChosenTime(cj);
+        int kk = shadow.GetChosenTime(ck);
+        if (kj < 0 || kk < 0)
+            return BurstNoMove;
+
+        st.Ignored.Clear();
+        st.Ignored.Add(ci);
+        st.Ignored.Add(cj);
+        st.Ignored.Add(ck);
+
+        if (!TryPlaceBlocker(
+                st, shadow, model, ci, kA, rA, curR, cj, curK,
+                other: -1, otherK: -1, otherR: -1, rng,
+                out int kB, out int rB))
+            return BurstNoMove;
+        if (!TryPlaceBlocker(
+                st, shadow, model, ci, kA, rA, curR, ck, curK,
+                other: cj, otherK: kB, otherR: rB, rng,
+                out int kC, out int rC))
+            return BurstNoMove;
+
+        int oldCjR = shadow.GetChosenRoom(cj);
+        int oldCkR = shadow.GetChosenRoom(ck);
+        st.MoveOld[0] = (ci, curK, curR);
+        st.MoveOld[1] = (cj, kj, oldCjR);
+        st.MoveOld[2] = (ck, kk, oldCkR);
+        st.MoveNew[0] = (ci, kA, rA);
+        st.MoveNew[1] = (cj, kB, rB);
+        st.MoveNew[2] = (ck, kC, rC);
+        st.LastMoveCount = 3;
+        shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, 3));
+        st.TwoRoomBlockerMoves++;
+        return shadow.CurrentScalarScore();
+    }
+
+    private static bool TryPlaceBlocker(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        int ci, int kA, int rA, int ciOldRoom, int blocker, int curK,
+        int other, int otherK, int otherR, Random rng,
+        out int kPick, out int rPick)
+    {
+        kPick = -1;
+        rPick = -1;
+
+        bool TryCandidate(int k, int preferredRoom, out int chosenRoom)
+        {
+            chosenRoom = -1;
+            if (k < 0 ||
+                !shadow.AreHardPairCompatibleTwo(ci, kA, blocker, k) ||
+                (other >= 0 &&
+                 !shadow.AreHardPairCompatibleTwo(other, otherK, blocker, k)) ||
+                !shadow.AreHardTimePairsSatisfied(blocker, k, st.Ignored, null))
+                return false;
+
+            if (preferredRoom >= 0 &&
+                RoomAllowed(model, blocker, k, preferredRoom) &&
+                shadow.IsRoomFreeIgnoring(blocker, k, preferredRoom, st.Ignored) &&
+                !RoomMoveConflict(model, kA, rA, k, preferredRoom) &&
+                (other < 0 ||
+                 !RoomMoveConflict(model, otherK, otherR, k, preferredRoom)))
+            {
+                chosenRoom = preferredRoom;
+                return true;
+            }
+
+            int rr = FindBurstFreeRoomAvoiding(
+                shadow, model, blocker, k, st.Ignored,
+                forbiddenA: rA, kA: kA,
+                forbiddenB: other >= 0 ? otherR : -1,
+                kB: other >= 0 ? otherK : -1);
+            if (rr < 0 && model.HasRoom[blocker])
+                return false;
+            if (RoomMoveConflict(model, kA, rA, k, rr) ||
+                (other >= 0 && RoomMoveConflict(model, otherK, otherR, k, rr)))
+                return false;
+            chosenRoom = rr;
+            return true;
+        }
+
+        int kb = shadow.GetChosenTime(blocker);
+        if (kb < 0)
+            return false;
+        if (TryCandidate(kb, preferredRoom: -1, out rPick))
+        {
+            kPick = kb;
+            return true;
+        }
+
+        int kSwap = FindEquivalentCandidate(model, blocker, curK);
+        if (kSwap >= 0 &&
+            TryCandidate(kSwap, preferredRoom: ciOldRoom, out rPick))
+        {
+            kPick = kSwap;
+            return true;
+        }
+
+        int lo = model.CandOff[blocker];
+        int hi = model.CandOff[blocker + 1];
+        for (int t = 0; t < 6 && hi > lo; t++)
+        {
+            int k = lo + rng.Next(hi - lo);
+            if (k == kb)
+                continue;
+            if (model.HasRoom[blocker] && model.CandAllRoomsBlocked[k])
+                continue;
+            if (TryCandidate(k, preferredRoom: -1, out rPick))
+            {
+                kPick = k;
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int ApplyBurstSingleJointMove(
@@ -2235,7 +2478,10 @@ public partial class Individual
 
     private static int PickBurstClass(ItcJointBurstState st, ItcProblemModel model, Random rng)
     {
-        if (st.HotCount > 0 && rng.Next(100) < 68)
+        int roll = rng.Next(100);
+        if (roll < 40 && st.TopHotCount > 0)
+            return st.TopHotClasses[rng.Next(st.TopHotCount)];
+        if (roll < 75 && st.HotCount > 0)
             return st.HotClasses[rng.Next(st.HotCount)];
         return rng.Next(model.ClassCount);
     }

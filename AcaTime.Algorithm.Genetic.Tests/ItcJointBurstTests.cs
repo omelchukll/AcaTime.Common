@@ -339,6 +339,194 @@ public class ItcJointBurstTests
         }
     }
 
+    [Fact]
+    public void RefreshHot_HighRegretClass_EntersTopHotPool()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = WriteBurstMeta();
+        try
+        {
+            var ind = Build(metaPath);
+            var eval = ind._itcEvaluator!;
+            var model = eval.Model;
+            var st = new ItcJointBurstState();
+            st.EnsureCapacity(model);
+            st.Shadow = eval.CloneDetached();
+
+            int ci = 1;
+            int kHigh = -1;
+            int bestTimePen = -1;
+            for (int k = model.CandOff[ci]; k < model.CandOff[ci + 1]; k++)
+            {
+                if (model.CandPenalty[k] > bestTimePen)
+                {
+                    bestTimePen = model.CandPenalty[k];
+                    kHigh = k;
+                }
+            }
+            Assert.True(kHigh >= 0);
+            int rHigh = model.CandAllowedRooms[kHigh][0];
+            int bestRoomPen = -1;
+            var allowed = model.CandAllowedRooms[kHigh];
+            for (int i = 0; i < allowed.Length; i++)
+            {
+                int pen = model.GetClassRoomPen(ci, allowed[i]);
+                if (pen > bestRoomPen)
+                {
+                    bestRoomPen = pen;
+                    rHigh = allowed[i];
+                }
+            }
+
+            st.Shadow.ApplyClassStatesExact(new[] { (ci, kHigh, rHigh) });
+            st.RefreshHot(st.Shadow, model);
+
+            Assert.True(st.HotCount > 1, $"hot={st.HotCount}");
+            Assert.True(st.TopHotCount > 0,
+                $"top hot is empty: hot={st.HotCount}");
+            Assert.True(st.TopHotCount < st.HotCount,
+                $"top should be a strict subset: hot={st.HotCount} top={st.TopHotCount}");
+            Assert.Contains(ci, st.TopHotClasses.Take(st.TopHotCount));
+        }
+        finally
+        {
+            File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void TwoRoomBlockerEviction_MovesThreeClassesDriftFree()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = WriteTwoRoomBlockerMeta();
+        try
+        {
+            var ind = ItcIncrementalEvaluatorTests.BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[]
+                {
+                    (ItcIncrementalEvaluatorTests.BaseMon, 1),
+                    (ItcIncrementalEvaluatorTests.BaseMon.AddDays(1), 1),
+                }),
+                (2L, new[] { (ItcIncrementalEvaluatorTests.BaseMon, 2) }),
+                (3L, new[] { (ItcIncrementalEvaluatorTests.BaseMon.AddDays(1), 2) }),
+            }).Ind;
+            ind.currentEstimation = ind.Estimate();
+            var eval = ind._itcEvaluator!;
+            var model = eval.Model;
+
+            int kTarget = -1;
+            for (int k = model.CandOff[0]; k < model.CandOff[1]; k++)
+            {
+                if (model.CandStart[k] == 120 && model.CandMeetingDays[k].Length == 2)
+                {
+                    kTarget = k;
+                    break;
+                }
+            }
+            Assert.True(kTarget >= 0);
+            int k1 = eval.GetChosenTime(0);
+            int k2 = eval.GetChosenTime(1);
+            int k3 = eval.GetChosenTime(2);
+            Assert.Equal(100, model.CandStart[k1]);
+            Assert.Equal(120, model.CandStart[k2]);
+            Assert.Equal(120, model.CandStart[k3]);
+
+            // ci leaves room 3; cj/ck block room 1 at the target time (different days,
+            // so the starting state itself remains feasible).
+            eval.ApplyClassStatesExact(new[] { (0, k1, 2), (1, k2, 0), (2, k3, 0) });
+            eval.ApplyRoomsToOwner();
+            Assert.Equal(0, eval.CurrentHardViolations);
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+
+            var st = new ItcJointBurstState();
+            st.EnsureCapacity(model);
+            st.Shadow = eval.CloneDetached();
+            st.Shadow.GetRoomOverlappingClasses(0, kTarget, 0, st.Blockers);
+            Assert.Equal(2, st.Blockers.Count);
+            Assert.Contains(1, st.Blockers);
+            Assert.Contains(2, st.Blockers);
+
+            int result = Individual.TryBurstTwoRoomBlockerMove(
+                st, st.Shadow, model, 0, k1, kTarget, 2, 0, new Random(7));
+            Assert.NotEqual(int.MinValue, result);
+            Assert.Equal(3, st.LastMoveCount);
+            Assert.Equal(0, st.Shadow.GetChosenRoom(0));
+            Assert.Equal(120, model.CandStart[st.Shadow.GetChosenTime(0)]);
+            Assert.True(st.Shadow.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, st.Shadow.CurrentHardViolations);
+            Assert.Equal(0, st.Shadow.CurrentRoomConflicts);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            File.Delete(metaPath);
+        }
+    }
+
+    private static string WriteTwoRoomBlockerMeta()
+    {
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-burst-2block-{Guid.NewGuid():N}.json");
+        var metaObj = new
+        {
+            instance = "burst-two-room-blockers",
+            nrDays = 7,
+            nrWeeks = 1,
+            slotsPerDay = 288,
+            baseDate = new[] { 2026, 9, 7 },
+            starts = new[] { 100, 120 },
+            weights = new { time = 1, room = 1, distribution = 20, student = 0 },
+            rooms = new Dictionary<string, object>
+            {
+                ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                ["3"] = new { id = 3, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+            },
+            classes = new object[]
+            {
+                new
+                {
+                    classId = 1,
+                    meetings = 2,
+                    hasRoom = true,
+                    rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 0 }, new { id = 3, penalty = 4 } },
+                    times = new[]
+                    {
+                        new { days = "1100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        new { days = "1100000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                    }
+                },
+                new
+                {
+                    classId = 2,
+                    meetings = 1,
+                    hasRoom = true,
+                    rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 0 }, new { id = 3, penalty = 4 } },
+                    times = new[]
+                    {
+                        new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        new { days = "1000000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                    }
+                },
+                new
+                {
+                    classId = 3,
+                    meetings = 1,
+                    hasRoom = true,
+                    rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 0 }, new { id = 3, penalty = 4 } },
+                    times = new[]
+                    {
+                        new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        new { days = "0100000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                    }
+                },
+            },
+            distributions = Array.Empty<object>()
+        };
+        File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+        return metaPath;
+    }
+
     private static string WriteHardSyncMeta()
     {
         var metaPath = Path.Combine(Path.GetTempPath(), $"itc-burst-sync-{Guid.NewGuid():N}.json");
