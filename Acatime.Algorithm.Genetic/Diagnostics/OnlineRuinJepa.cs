@@ -86,14 +86,24 @@ internal static class OnlineRuinJepa
     }
 
     // Універсальний режим 2B вмикає латентну ручку сам: на ITC це arm 3 мета-солвера.
+    // OP:19 (multi-clique LNS) читає той самий латентний простір, тож пари витіснень
+    // з OP:11/OP:12/OP:14 мусять писатись і в режимі ItcMultiCliqueMode="jepa".
     internal static bool Enabled => _params != null &&
-        (_params.ItcJepaRuinEnabled || _params.JevJepaMetaEnabled);
+        (_params.ItcJepaRuinEnabled || _params.JevJepaMetaEnabled || MultiCliqueEnabled);
+
+    /// <summary>OP:19 увімкнено ("random" або "jepa"); дефолт "none" → мертвий код.</summary>
+    internal static bool MultiCliqueEnabled => _params != null &&
+        (_params.ItcMultiCliqueMode == "jepa" || _params.ItcMultiCliqueMode == "random");
+
+    /// <summary>OP:19 вибирає партнера і пару кластерів латентною моделлю.</summary>
+    internal static bool MultiCliqueJepa => _params != null && _params.ItcMultiCliqueMode == "jepa";
 
     /// <summary>Після прогріву coupling-моделі реальними парами витіснень.</summary>
     /// <summary>Мета-режим прогрівається вдвічі швидше: 64 пари замість 128.</summary>
     private const int WarmupPairsMeta = 64;
     internal static bool Warm => Enabled && _pairs >=
-        (_params != null && !_params.ItcJepaRuinEnabled && _params.JevJepaMetaEnabled ? WarmupPairsMeta : WarmupPairs);
+        (_params != null && !_params.ItcJepaRuinEnabled &&
+         (_params.JevJepaMetaEnabled || MultiCliqueEnabled) ? WarmupPairsMeta : WarmupPairs);
 
     // Тестові хуки (2C): корінь «pairs=0 у мета-режимі» перевіряється напряму.
     internal static long PairsForTests => _pairs;
@@ -118,6 +128,11 @@ internal static class OnlineRuinJepa
             _ringHead = 0;
             _cooldown = Array.Empty<float>();
             _pairs = _batches = _scored = _skipped = _exec = _reinsertOk = _accept = _strict = _updates = _mode3 = 0;
+            _mcCalls = _mcJoint = _mcFeasible = _mcWins = _mcNeutral = _mcGain = _mcMaxWin = _mcTicks = 0;
+            _mcJepaPicks = _mcRandomPicks = 0;
+            _mcC1Pool = _mcNoPartner = _mcUnionRej = 0;
+            _mcBestDelta = long.MinValue;
+            _mcCleanTried = 0;
             _dropNotEnabled = _dropNullModel = _dropSame = 0; _dupPairs = 0;
             Array.Clear(_pairSite); Array.Clear(_dropSameSite); Array.Clear(_dropNeg);
             _pFeasSum = 0;
@@ -132,7 +147,7 @@ internal static class OnlineRuinJepa
     private static void EnsureInit(ItcProblemModel model)
     {
         if (_coupling != null || _params == null) return;
-        if (!_params.ItcJepaRuinEnabled && !_params.JevJepaMetaEnabled) return;
+        if (!Enabled) return;
         _model = model;
         int n = model.ClassCount;
         const int feat = 6;
@@ -592,6 +607,156 @@ internal static class OnlineRuinJepa
     }
 
     internal static void NoteExec() => Interlocked.Increment(ref _exec);
+
+    // ── OP:19 JEPA-guided coupled multi-clique LNS ─────────────────────────────
+    // Спільний латентний простір із ruin: пари витіснень OP:11/OP:12/OP:14 уже течуть сюди,
+    // тому для multi-clique не потрібна друга модель — лише власна телеметрія.
+    private static long _mcCalls, _mcJoint, _mcFeasible, _mcWins, _mcNeutral, _mcGain, _mcMaxWin, _mcTicks;
+    private static long _mcJepaPicks, _mcRandomPicks;
+    // Діагностика «чому calls=N, а jointTried=0»: скільки C1-клік знайшлось, скільки пар
+    // відпало на виборі партнера і на замиканні U (стеля 18 класів).
+    private static long _mcC1Pool, _mcNoPartner, _mcUnionRej;
+    // Найкраща (найменш погана) чиста дельта за прогін: без неї «wins=0» не відрізнити від
+    // «оператор промахується на тисячі пунктів».
+    private static long _mcBestDelta = long.MinValue;
+    private static long _mcCleanTried;
+    private static readonly float[] _mcZc1 = new float[Dim];
+    private static readonly float[] _mcZc2 = new float[Dim];
+
+    /// <summary>Оцінка об'єднаного набору U = C1 ∪ C2 (P_feas · JEV − cooldown).</summary>
+    internal struct MultiCliqueScore
+    {
+        public float[]? ZBefore;
+        public float PFeas;
+        public double Score;
+        public bool Valid;
+    }
+
+    /// <summary>Косинус центроїдів двох клік у вивченому латентному просторі (0 без прогріву).</summary>
+    internal static float CliqueAffinity(ReadOnlySpan<int> c1, ReadOnlySpan<int> c2)
+    {
+        if (!MultiCliqueEnabled || !Warm) return 0f;
+        lock (_lock)
+        {
+            if (_coupling == null || _basin == null) return 0f;
+            _basin.ComputeClusterEmbedding(_coupling, c1, _mcZc1);
+            _basin.ComputeClusterEmbedding(_coupling, c2, _mcZc2);
+            float dot = 0f;
+            for (int d = 0; d < Dim; d++) dot += _mcZc1[d] * _mcZc2[d];
+            return dot;
+        }
+    }
+
+    /// <summary>Оцінка пари кластерів: Z_s по гарячих класах, z_U по об'єднанню, ScoreRuinCluster.</summary>
+    internal static bool ScoreMultiCliqueUnion(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        ReadOnlySpan<int> union,
+        double beta,
+        double cooldown,
+        out MultiCliqueScore outScore)
+    {
+        outScore = default;
+        if (!MultiCliqueEnabled || union.Length == 0) return false;
+        double score = 0;
+        float pFeas = 0;
+        float[]? zBefore = null;
+        lock (_lock)
+        {
+            EnsureInit(model);
+            if (_coupling == null || _basin == null) return false;
+            var hot = new List<(int ClassIdx, long Regret)>(HotStateClasses);
+            var cliques = new List<(int CliqueIdx, long WCost)>(4);
+            eval.CollectLiveHotspots(hot, cliques);
+            if (hot.Count > HotStateClasses)
+                hot.RemoveRange(HotStateClasses, hot.Count - HotStateClasses);
+            _basin.ComputeConflictState(_coupling, hot, _zS);
+            _basin.ComputeClusterEmbedding(_coupling, union, _zCluster);
+            score = _basin.ScoreRuinCluster(_zS, _zCluster, beta, cooldown, out pFeas);
+            zBefore = new float[Dim];
+            Array.Copy(_zS, zBefore, Dim);
+        }
+        outScore.ZBefore = zBefore;
+        outScore.PFeas = pFeas;
+        outScore.Score = score;
+        outScore.Valid = true;
+        return true;
+    }
+
+    /// <summary>Фініш спроби OP:19: та сама голова допустимості, що й у ruin.</summary>
+    internal static void NoteMultiCliqueOutcome(
+        ItcIncrementalEvaluator eval,
+        ItcProblemModel model,
+        ReadOnlySpan<int> union,
+        in MultiCliqueScore score,
+        bool feasible,
+        bool accepted,
+        int beforeEst,
+        int afterEst)
+    {
+        if (!MultiCliqueEnabled || !score.Valid || score.ZBefore == null) return;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        lock (_lock)
+        {
+            if (_coupling == null || _basin == null) return;
+            var hot = new List<(int ClassIdx, long Regret)>(HotStateClasses);
+            var cliques = new List<(int CliqueIdx, long WCost)>(4);
+            eval.CollectLiveHotspots(hot, cliques);
+            if (hot.Count > HotStateClasses)
+                hot.RemoveRange(HotStateClasses, hot.Count - HotStateClasses);
+            _basin.ComputeConflictState(_coupling, hot, _zAfter);
+            _basin.ComputeClusterEmbedding(_coupling, union, _zCluster);
+            double delta = OnlineBasinJevModel.NormalizeDeltaEst(afterEst, beforeEst);
+            _basin.UpdateRuinOutcome(score.ZBefore, _zCluster, _zAfter, feasible, delta);
+            _mcTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        }
+    }
+
+    internal static void NoteMultiCliqueCall() => Interlocked.Increment(ref _mcCalls);
+    internal static void NoteMultiCliqueC1(int n) => Interlocked.Add(ref _mcC1Pool, n);
+    internal static void NoteMultiCliqueNoPartner() => Interlocked.Increment(ref _mcNoPartner);
+    internal static void NoteMultiCliqueUnionReject() => Interlocked.Increment(ref _mcUnionRej);
+    internal static void NoteMultiCliqueJoint() => Interlocked.Increment(ref _mcJoint);
+    internal static void NoteMultiCliqueFeasible() => Interlocked.Increment(ref _mcFeasible);
+    internal static void NoteMultiCliqueJepaPick() => Interlocked.Increment(ref _mcJepaPicks);
+    internal static void NoteMultiCliqueRandomPick() => Interlocked.Increment(ref _mcRandomPicks);
+    internal static void AddMultiCliqueTicks(long ticks) => Interlocked.Add(ref _mcTicks, ticks);
+
+    internal static void NoteMultiCliqueWin(int gain)
+    {
+        Interlocked.Increment(ref _mcWins);
+        Interlocked.Add(ref _mcGain, gain);
+        long cur;
+        while (gain > (cur = Interlocked.Read(ref _mcMaxWin)))
+            if (Interlocked.CompareExchange(ref _mcMaxWin, gain, cur) == cur)
+                break;
+    }
+
+    internal static void NoteMultiCliqueNeutral() => Interlocked.Increment(ref _mcNeutral);
+
+    internal static void NoteMultiCliqueCleanDelta(int delta)
+    {
+        Interlocked.Increment(ref _mcCleanTried);
+        long cur;
+        while (delta > (cur = Interlocked.Read(ref _mcBestDelta)))
+            if (Interlocked.CompareExchange(ref _mcBestDelta, delta, cur) == cur)
+                break;
+    }
+
+    /// <summary>FINISH-DIAG: MC-JEPA: pairs=... batches=... calls=... jointTried=... feasibleJoint=... wins=...</summary>
+    internal static string MultiCliqueTelemetry()
+    {
+        lock (_lock)
+        {
+            double ms = _mcTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            return $"pairs={_pairs} batches={_batches} calls={_mcCalls} jointTried={_mcJoint}" +
+                   $" feasibleJoint={_mcFeasible} wins={_mcWins} neutral={_mcNeutral}" +
+                   $" gain={_mcGain} maxWin={_mcMaxWin}" +
+                   $" pick=[jepa={_mcJepaPicks},rand={_mcRandomPicks}]" +
+                   $" c1Pool={_mcC1Pool} noPartner={_mcNoPartner} unionRej={_mcUnionRej}" +
+                   $" cleanTried={_mcCleanTried} bestDelta={(_mcBestDelta == long.MinValue ? 0 : _mcBestDelta)} ms={ms:F1}";
+        }
+    }
 
     internal static string Telemetry()
     {

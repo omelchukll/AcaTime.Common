@@ -2253,7 +2253,7 @@ public partial class Individual
             currentEstimation = restored;
             return false;
         }
-        RebuildClassroomIndex();
+        RepairRoomIndexEntries(trackers);
         int after = eval.Estimate();
         currentEstimation = after;
         // Non-monotone room polish: a slightly worse room assignment can free the rooms a

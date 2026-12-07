@@ -928,6 +928,22 @@ namespace AcaTime.Algorithm.Genetic.Models
         /// <summary>Режим немонотонного прийняття для проходження бар'єрів: ""/"none", "lahc", "gd", "gd_lahc" (типово "").</summary>
         public string BarrierAcceptanceMode { get; set; } = "";
 
+        /// <summary>
+        /// OP:19 JEPA-guided coupled multi-clique LNS: "none" (типово) | "random" (чесний
+        /// контроль: випадковий неперетинний партнер) | "jepa" (партнер і пара кластерів
+        /// ранжуються латентною моделлю). Дефолт "none" → оператор не існує для базового ГА.
+        /// </summary>
+        public string ItcMultiCliqueMode { get; set; } = "none";
+
+        /// <summary>Період виклику OP:19 у головному циклі (типово 72; рідко, щоб ~90 % швидкості ga_base лишалось цілим).</summary>
+        public int ItcMultiCliquePeriod { get; set; } = 72;
+
+        /// <summary>Бюджет одного виклику OP:19 у мс (типово 25).</summary>
+        public int ItcMultiCliqueBudgetMs { get; set; } = 25;
+
+        /// <summary>Стеля об'єднаного набору U = C1 ∪ C2 + замикання (HardSync/HardSameRoom), типово 18.</summary>
+        public int ItcMultiCliqueMaxUnion { get; set; } = 18;
+
         /// <summary>Довжина історії LAHC у кроках (5..500, типово 50).</summary>
         public int BarrierHistoryLength { get; set; } = 50;
 
@@ -1511,6 +1527,14 @@ namespace AcaTime.Algorithm.Genetic.Models
             BarrierAcceptanceMode = parameters.TryGetValue("BarrierAcceptanceMode", out var bamRaw)
                 ? bamRaw.Trim().ToLowerInvariant()
                 : "";
+            ItcMultiCliqueMode = parameters.TryGetValue("ItcMultiCliqueMode", out var mcModeRaw)
+                ? mcModeRaw.Trim().ToLowerInvariant()
+                : "none";
+            if (ItcMultiCliqueMode is not ("none" or "random" or "jepa"))
+                ItcMultiCliqueMode = "none";
+            ItcMultiCliquePeriod = ReadClampedInt("ItcMultiCliquePeriod", 72, 1, 10_000);
+            ItcMultiCliqueBudgetMs = ReadClampedInt("ItcMultiCliqueBudgetMs", 25, 1, 5_000);
+            ItcMultiCliqueMaxUnion = ReadClampedInt("ItcMultiCliqueMaxUnion", 18, 4, 40);
             BarrierHistoryLength = ReadClampedInt("BarrierHistoryLength", 50, 5, 500);
             BarrierStagnationTrigger = ReadClampedInt("BarrierStagnationTrigger", 20, 1, 500);
             BarrierEscapeHorizon = ReadClampedInt("BarrierEscapeHorizon", 120, 10, 2000);

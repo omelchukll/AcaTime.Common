@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AcaTime.Algorithm.Genetic.Diagnostics;
 using AcaTime.Algorithm.Genetic.Models;
 using AcaTime.Algorithm.Genetic.Models.Genetic;
 using AcaTime.Algorithm.Genetic.Services.CheapEval;
@@ -2876,6 +2877,187 @@ public class ItcIncrementalEvaluatorTests
             Assert.Equal(0, eval.CurrentRoomConflicts);
             Assert.True(eval.VerifyAgainstFull(out var fullErr), fullErr);
             Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    // ── OP:18 leak fix (fast3: 18–30 failures / 46k probes, first=OP:18) ────────────────
+
+    [Fact]
+    public void RoomPolish_LeavesRoomIndexConsistent_WithoutFullRebuild()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-polishidx-{Guid.NewGuid():N}.json");
+        try
+        {
+            var metaObj = new
+            {
+                instance = "polish-index-test",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 1, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    RoomClass(1, 0, 50),
+                    RoomClass(2, 0, 50),
+                    RoomClass(3, 50, 0),
+                    RoomClass(4, 50, 0),
+                },
+                distributions = Array.Empty<object>(),
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            var (ind, _) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon, 1) }),
+                (2L, new[] { (BaseMon, 1) }),
+                (3L, new[] { (BaseMon.AddDays(1), 1) }),
+                (4L, new[] { (BaseMon.AddDays(1), 1) }),
+            });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            _ = ind.Estimate();
+            var eval = ind._itcEvaluator!;
+
+            // No SyncOwnerRoomsFromEvaluator(forceIndexRebuild: true) in between on purpose:
+            // the probe has to see the index exactly as TryRoomPolish left it. A full rebuild
+            // would mask the leak (and cost O(N) on every call — the −34 % iterations of 20c71c0).
+            for (int i = 0; i < 3; i++)
+            {
+                ind.TryRoomPolish(16, 1000);
+                Assert.True(eval.CheckOwnerRoomIndex(out var err), $"after polish #{i}: {err}");
+            }
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            if (File.Exists(metaPath))
+                File.Delete(metaPath);
+        }
+    }
+
+    // ── OP:19 JEPA-guided coupled multi-clique LNS ──────────────────────────────────────
+
+    /// <summary>
+    /// Дві НЕперетинні SameDays-кліки C1={1,2} і C2={3,4} тримають одна одній аудиторії: клас 1
+    /// і клас 3 ділять R1, клас 2 і клас 4 — R2, тому жоден поодинокий хід неможливий (у класа
+    /// 1 на Mon обидві кімнати зайняті C2, у класа 3 на Tue — C1). Спільне зняття U = C1 ∪ C2 і
+    /// переїзд обох клік у їхні дешеві дні дає строгий виграш 4 × 50 = 200.
+    /// </summary>
+    [Theory]
+    [InlineData("random")]
+    [InlineData("jepa")]
+    public void MultiCliqueLns_SwapsTwoMutuallyBlockingCliques_WithZeroDrift(string mode)
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-multiclique-{mode}-{Guid.NewGuid():N}.json");
+        try
+        {
+            object CliqueClass(long id, int monPen, int tuePen, int room) => new
+            {
+                classId = id,
+                meetings = 1,
+                hasRoom = true,
+                rooms = new[] { new { id = room, penalty = 0 } },
+                times = new[]
+                {
+                    new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = monPen },
+                    new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = tuePen },
+                },
+            };
+
+            var metaObj = new
+            {
+                instance = $"multiclique-{mode}",
+                nrDays = 7,
+                nrWeeks = 1,
+                slotsPerDay = 288,
+                baseDate = new[] { 2026, 9, 7 },
+                starts = new[] { 100 },
+                weights = new { time = 1, room = 1, distribution = 1, student = 0 },
+                rooms = new Dictionary<string, object>
+                {
+                    ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                    ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                },
+                classes = new object[]
+                {
+                    CliqueClass(1, 0, 50, 1),
+                    CliqueClass(2, 0, 50, 2),
+                    CliqueClass(3, 50, 0, 1),
+                    CliqueClass(4, 50, 0, 2),
+                },
+                distributions = new object[]
+                {
+                    new { type = "SameDays", classes = new[] { 1L, 2L }, required = false, penalty = 10, param = 0 },
+                    new { type = "SameDays", classes = new[] { 3L, 4L }, required = false, penalty = 10, param = 0 },
+                },
+            };
+            File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+
+            // Seed: C1 (the cheap-Monday clique) sits on Tuesday, C2 (cheap-Tuesday) on Monday.
+            var (ind, byClass) = BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (BaseMon.AddDays(1), 1) }),
+                (2L, new[] { (BaseMon.AddDays(1), 1) }),
+                (3L, new[] { (BaseMon, 1) }),
+                (4L, new[] { (BaseMon, 1) }),
+            });
+
+            var parameters = new AlgorithmParams(new Dictionary<string, string>
+            {
+                ["ItcMetaFile"] = metaPath,
+                ["ItcJointRoomEnabled"] = "true",
+                ["ItcMultiCliqueMode"] = mode,
+                ["ItcMultiCliquePeriod"] = "1",
+                ["ItcMultiCliqueBudgetMs"] = "200",
+            });
+            ind.Setup(ind.Root, NullLogger.Instance, ind.UserFunctions, parameters);
+            OnlineRuinJepa.Reset(parameters);
+
+            int before = ind.Estimate();
+            var eval = ind._itcEvaluator!;
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            Assert.Equal(0, eval.HardPenaltyTotal);
+
+            bool moved = ind.TryItcJepaMultiCliqueLns(budgetMs: 200, maxUnion: 18, stagnation: 60);
+
+            int after = ind.Estimate();
+            Assert.True(moved, "the joint C1↔C2 realignment must be found: no single-class move is legal");
+            Assert.True(after > before, $"joint swap must be a strict win: {before} -> {after}");
+            Assert.Equal(before + 200, after);
+            Assert.Equal(0, eval.HardPenaltyTotal);
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            Assert.True(eval.CheckOwnerRoomIndex(out var idxErr), idxErr);
+            Assert.True(eval.VerifyAgainstFull(out var fullErr), fullErr);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+
+            // The two cliques really swapped days: C1 on Monday, C2 on Tuesday.
+            Assert.Equal(BaseMon, byClass[1L][0].ScheduleSlot.Date);
+            Assert.Equal(BaseMon, byClass[2L][0].ScheduleSlot.Date);
+            Assert.Equal(BaseMon.AddDays(1), byClass[3L][0].ScheduleSlot.Date);
+            Assert.Equal(BaseMon.AddDays(1), byClass[4L][0].ScheduleSlot.Date);
+
+            eval.RoomExportCounts(out int withRoom, out int needRoom);
+            Assert.Equal(needRoom, withRoom);
         }
         finally
         {

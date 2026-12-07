@@ -928,6 +928,17 @@ public class GeneticScheduleAlgorithmUnit
             if (Parameters.OnlyOperation >= 0)
                 return Parameters.OnlyOperation;
 
+            // OP:19: рідкісний важкий блок поверх будь-якого розкладу ручок. Період 72 лишає
+            // ~1.4 % ітерацій, тож швидкість ga_base (і живий ILS) не змінюється, а сам
+            // оператор у дефолтній конфігурації ("none") не існує.
+            if (!_collectingStrategicAction &&
+                Parameters.ItcMultiCliquePeriod > 0 &&
+                Parameters.ItcMultiCliqueMode != "none" &&
+                iteration > 0 &&
+                iteration % Parameters.ItcMultiCliquePeriod == 0 &&
+                individual.ItcEvaluatorOrNull != null)
+                return 19;
+
             if (MetaSolverActive && !_collectingStrategicAction)
             {
                 _itcMeta = individual.ItcEvaluatorOrNull != null;
@@ -2195,6 +2206,8 @@ public class GeneticScheduleAlgorithmUnit
                         $"ITC-INC: {Services.CheapEval.ItcIncrementalEvaluator.ProfilingSummary()} | {best._itcEvaluator.BreakdownSummary()}");
                     if (Interlocked.Read(ref Models.Genetic.Individual.LnsCalls) > 0)
                         logger.LogInformation($"ITC-LNS: {Models.Genetic.Individual.ItcLnsTelemetrySummary()}");
+                    if (Diagnostics.OnlineRuinJepa.MultiCliqueEnabled)
+                        logger.LogInformation($"MC-JEPA: {Diagnostics.OnlineRuinJepa.MultiCliqueTelemetry()}");
                 }
 
                 var result = new AlgorithmResultDTO();
@@ -2887,6 +2900,21 @@ public class GeneticScheduleAlgorithmUnit
                 ruinMin, ruinMax, Math.Max(0, Parameters.DestroyRepairMaxAcceptedLoss), _random, (int)_searchIterations);
             if (ruined != null && !ReferenceEquals(ruined, individual))
                 output.Add(ruined);
+        }
+
+        /// <summary>
+        /// OP:19 — JEPA-guided coupled multi-clique LNS (opt-in). Викликається рідко (період
+        /// ItcMultiCliquePeriod, типово 72), бо коштує 5–25 мс: робота йде з двома кліками
+        /// одночасно, і саме тому вона недосяжна для OP:14 Mode 2.
+        /// </summary>
+        internal void PopulationItcJepaMultiClique(Individual individual, List<Individual> output)
+        {
+            if (individual.ItcEvaluatorOrNull == null)
+                return;
+            individual.TryItcJepaMultiCliqueLns(
+                Parameters.ItcMultiCliqueBudgetMs,
+                Parameters.ItcMultiCliqueMaxUnion,
+                _liveStagnation);
         }
 
         /// <summary>OP:18 — ручка 4 мета-солвера 2B: Room Polish на робочому індивіді.</summary>

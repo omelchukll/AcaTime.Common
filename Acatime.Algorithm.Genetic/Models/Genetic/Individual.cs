@@ -6639,6 +6639,36 @@ public partial class Individual
         byRoom[newRoom] = slot;
     }
 
+    /// <summary>
+    /// Точковий ремонт індексу зайнятих аудиторій для скінченного набору трекерів: вставляє
+    /// запис (date, pair, room) → slot лише там, де його немає або він вказує на інший слот.
+    /// <para>
+    /// Двофазне перепризначення Room Polish (unassign усіх змінених класів, потім assign із
+    /// новими кімнатами) лишало 18–30 класів із 46k перевірок без запису в індексі:
+    /// <c>assignedClassrooms</c> — це single-winner map (date, pair) → room, і запис класу, чию
+    /// кімнату на тій самій парі забрав інший клас того ж проходу, зникав разом із ним. DTO при
+    /// цьому лишався правильним, тому жоден пізніший sync це не ловив (він порівнює DTO з
+    /// evaluator-ом, а не індекс). Повний <c>RebuildClassroomIndex()</c> це лікував, але коштував
+    /// O(N) на кожен виклик — саме він і був −34 % ітерацій у 20c71c0. Тут O(#touched).
+    /// </para>
+    /// </summary>
+    internal int RepairRoomIndexEntries(List<SlotTracker> trackers)
+    {
+        int repaired = 0;
+        for (int i = 0; i < trackers.Count; i++)
+        {
+            var t = trackers[i];
+            if (!t.IsAssigned)
+                continue;
+            var room = t.ScheduleSlot.Classroom;
+            if (room == null || IsRoomIndexedAs(t, room))
+                continue;
+            UpdateRoomIndexEntry(t, oldRoom: null);
+            repaired++;
+        }
+        return repaired;
+    }
+
     internal void RebuildClassroomIndex()
     {
         _assignedClassrooms.Clear();

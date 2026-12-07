@@ -89,6 +89,11 @@ internal sealed class SeriesOperations : IGeneticOperations
                 // OP:18 ROOM-POLISH (ручка 4 мета-солвера 2B)
                 _unit.PopulationItcRoomPolish(individual, output);
                 break;
+            case 19:
+                // OP:19 JEPA-MULTI-CLIQUE (opt-in, ItcMultiCliqueMode != "none"): спільне
+                // зняття двох НЕперетинних time-клік і перевирівнювання обох у патерни
+                _unit.PopulationItcJepaMultiClique(individual, output);
+                break;
             default:
                 _unit.PopulationChainRelocate(individual, output);
                 break;
