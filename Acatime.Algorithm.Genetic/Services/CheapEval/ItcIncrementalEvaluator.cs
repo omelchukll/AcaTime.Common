@@ -1772,6 +1772,24 @@ public sealed class ItcIncrementalEvaluator
            (_model.CandWeeks[ka] & _model.CandWeeks[kb]) != 0;
     internal int GetChosenTime(int ci) => _chosenTime[ci];
     internal int GetChosenRoom(int ci) => _chosenRoom[ci];
+
+    /// <summary>
+    /// True when the evaluator's chosen (time, room) state equals the caller's snapshot.
+    /// Used by the lazy ITC best materialisation to clone the live population head only when
+    /// it already *is* the best (one clone at FINISH instead of one per improvement).
+    /// </summary>
+    internal bool ChosenStateEquals(int[] time, int[] room)
+    {
+        if (_dirtyCount > 0)
+            ProcessDirty();
+        int n = _model.ClassCount;
+        if (time.Length < n || room.Length < n)
+            return false;
+        for (int ci = 0; ci < n; ci++)
+            if (_chosenTime[ci] != time[ci] || _chosenRoom[ci] != room[ci])
+                return false;
+        return true;
+    }
     internal ClassroomDTO? GetRoomDto(int r) => (r >= 0 && r < _roomDtos.Length) ? _roomDtos[r] : null;
     internal SlotTracker? GetClassFirstTracker(int ci) => _classFirstTracker[ci];
     internal SlotTracker[] GetClassTrackers(int ci) => _classTrackers[ci];

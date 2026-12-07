@@ -150,7 +150,14 @@ internal sealed class ItcJointBurstState
             if (m > maxGroup)
                 maxGroup = m;
         }
-        int moveCap = Math.Max(8, maxGroup * 2 + 4);
+        int maxSync = 0;
+        for (int g = 0; g < model.HardSyncMembers.Length; g++)
+        {
+            int m = model.HardSyncMembers[g].Length;
+            if (m > maxSync)
+                maxSync = m;
+        }
+        int moveCap = Math.Max(8, Math.Max(maxGroup * 2 + 4, maxSync + 4));
         if (BestTime.Length == n && LahcHist.Length == LahcLength &&
             P1Hist.Length == P1LahcLength && ConflictClasses.Length == n &&
             MoveOld.Length >= moveCap)

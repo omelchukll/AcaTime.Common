@@ -455,6 +455,36 @@ internal static class OnlineRuinJepa
     }
 
     /// <summary>
+    /// Lazy-snapshot overload: the previous best is passed as the two chosen-state arrays
+    /// instead of a live evaluator, so the GA does not need a 37k-slot Individual clone on
+    /// every improvement (iku: 355 clones ≈ 63.5 s).
+    /// </summary>
+    internal static void NoteBestImprovement(
+        ItcIncrementalEvaluator? current, ReadOnlySpan<int> prevTime, ReadOnlySpan<int> prevRoom)
+    {
+        if (!_autoThrottle || _throttle == null || current == null)
+            return;
+        var th = _throttle;
+        if (!th.WindowOpen)
+            return;
+        int n = current.Model.ClassCount;
+        if (prevTime.Length < n || prevRoom.Length < n)
+            return;
+        Span<int> touched = n <= 512 ? stackalloc int[n] : new int[n];
+        int cnt = 0;
+        for (int ci = 0; ci < n; ci++)
+        {
+            if (current.GetChosenTime(ci) != prevTime[ci] ||
+                current.GetChosenRoom(ci) != prevRoom[ci])
+                touched[cnt++] = ci;
+        }
+        if (cnt == 0)
+            return;
+        lock (_lock)
+            th.NoteImprovement(_lastIteration, touched[..cnt]);
+    }
+
+    /// <summary>
     /// Останній обчислений конфліктний стан Z_s (він же перша половина x_meta мета-солвера).
     /// Повертає false, якщо модель ще нічого не рахувала — тоді контролер бачить нулі й
     /// спирається лише на dyn-ознаки.

@@ -356,6 +356,50 @@ public class GeneticScheduleAlgorithmUnit
         private const int Op14TargetCooldownIters = 50;
 
         /// <summary>
+        /// Lazy ITC incumbent: per improvement we only save the class-level chosen state
+        /// (two int[] copies); the heavy 37k-slot Individual clone is paid once at the rare
+        /// sites that need a live best (ILS/barrier rollback, BasinDiag Hamming, FINISH).
+        /// Non-ITC runs never set <paramref name="bestItcDirty"/> and keep the old behaviour.
+        /// </summary>
+        private static void EnsureBestMaterialized(
+            ref Individual best, int bestEstimate, List<Individual> population,
+            int[]? bestItcTime, int[]? bestItcRoom, int bestItcLineage, ref bool bestItcDirty)
+        {
+            if (!bestItcDirty)
+                return;
+            if (bestItcTime == null || bestItcRoom == null)
+            {
+                bestItcDirty = false;
+                return;
+            }
+            if (population.Count > 0)
+            {
+                var src = population[0];
+                var srcEval = src._itcEvaluator;
+                if (srcEval != null && src.currentEstimation == bestEstimate &&
+                    srcEval.ChosenStateEquals(bestItcTime, bestItcRoom))
+                {
+                    best = src.clone();
+                    best.currentEstimation = bestEstimate;
+                    best.LineageTag = bestItcLineage;
+                    bestItcDirty = false;
+                    return;
+                }
+            }
+            if (best._itcEvaluator == null)
+            {
+                bestItcDirty = false;
+                return;
+            }
+            // The current head is no longer the best (ILS moved it): apply the saved state
+            // to the detached best with the same two-phase/full-export path as CommitBurst.
+            best.ApplyItcChosenState(bestItcTime, bestItcRoom);
+            best.currentEstimation = bestEstimate;
+            best.LineageTag = bestItcLineage;
+            bestItcDirty = false;
+        }
+
+        /// <summary>
         /// Stage 3 Крок 0: Hamming-відстань по призначеннях класів між двома
         /// індивідуумами (час + кімната на кожен клас через evaluator, fallback — слоти).
         /// </summary>
@@ -806,6 +850,12 @@ public class GeneticScheduleAlgorithmUnit
             _metaBlockScoreBefore = CurrentMetaEstimate(individual);
             ctx.CopyTo(_metaContextAtOpen);
             int budgetMs = MetaBlockBudgetMsFor(_itcMeta, arm);
+            // Large ITC instances (iku: 2,641 classes) need a longer Arm-5 block: the
+            // detached burst's fixed costs (hot/conflict refresh, room scans) amortise badly
+            // at 20 ms, while 500–700-class lums/tg stay at the original budgets.
+            if (_itcMeta && arm == 5 &&
+                (individual.ItcEvaluatorOrNull?.Model.ClassCount ?? 0) >= 1500)
+                budgetMs = 40;
             // Ручка, що давно не дає нового best, стає дешевим зондом (~2 % бюджету), щоб
             // OP:15 slack не з'їдав tg-пошук; корисна подія одразу повертає повний бюджет.
             if (arm == 2 || (!_itcMeta && arm == 4))
@@ -1591,6 +1641,22 @@ public class GeneticScheduleAlgorithmUnit
             // SwapTeacherSubjects) мулюють членів популяції на місці
             var best = initialPopulation.clone();
             best.currentEstimation = baseEstimate;
+
+            // Lazy ITC best: a clone of an iku Individual costs ~180 ms (37k slots), and the
+            // old loop paid it on every improvement (355 clones ≈ 63.5 s in the 120 s iku run).
+            // Save only the class-level chosen state here; materialise the Individual at the
+            // rare sites that truly need it (ILS/barrier rollback, BasinDiag, FINISH).
+            int[]? bestItcTime = null;
+            int[]? bestItcRoom = null;
+            int bestItcLineage = best.LineageTag;
+            bool bestItcDirty = false;
+            if (best._itcEvaluator != null)
+            {
+                int bestN = best._itcEvaluator.Model.ClassCount;
+                bestItcTime = new int[bestN];
+                bestItcRoom = new int[bestN];
+                best._itcEvaluator.CopyChosenState(bestItcTime, bestItcRoom);
+            }
             
             var geneticIterations = iterationsOverride ?? Parameters.GeneticIterations;
             // Init is now measured and reported on its own: on iku-fal17 it used to eat the
@@ -1751,6 +1817,7 @@ public class GeneticScheduleAlgorithmUnit
                         // тримають гірший стан) — інкубатор може спорожніти
                         if (this.population.Count == 0)
                         {
+                            EnsureBestMaterialized(ref best, bestEstimate, this.population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
                             var restored = best.clone();
                             restored.currentEstimation = bestEstimate;
                             this.population.Add(restored);
@@ -1838,7 +1905,14 @@ public class GeneticScheduleAlgorithmUnit
                     // реально змінилися цим ходом — покращення «десь інде» більше не
                     // зараховується ruin-у (на tg це давало 12 % хибно корисних вікон).
                     if (Diagnostics.OnlineRuinJepa.Enabled)
-                        Diagnostics.OnlineRuinJepa.NoteBestImprovement(population[0]._itcEvaluator, best._itcEvaluator);
+                    {
+                        if (bestItcTime != null && bestItcRoom != null)
+                            Diagnostics.OnlineRuinJepa.NoteBestImprovement(
+                                population[0]._itcEvaluator, bestItcTime, bestItcRoom);
+                        else
+                            Diagnostics.OnlineRuinJepa.NoteBestImprovement(
+                                population[0]._itcEvaluator, best._itcEvaluator);
+                    }
                     // Спринт 2B: відкладений кредит басейно-відкриваючій ручці, якщо новий best
                     // прийшов у її вікні W=20 (нейтральний хід + пізніший ремонт = корисно).
                     if (_jevJepaMeta != null && _metaCreditPending)
@@ -1858,15 +1932,34 @@ public class GeneticScheduleAlgorithmUnit
                         _metaCreditPending = false;
                     }
                     bestEstimate = currEstimate;
-                    best = population[0].clone();
-                    best.currentEstimation = currEstimate;
+                    var bestSrcEval = population[0]._itcEvaluator;
+                    if (bestSrcEval != null)
+                    {
+                        int bestN = bestSrcEval.Model.ClassCount;
+                        int[] dstTime = bestItcTime ?? new int[bestN];
+                        int[] dstRoom = bestItcRoom ?? new int[bestN];
+                        bestItcTime = dstTime;
+                        bestItcRoom = dstRoom;
+                        bestSrcEval.CopyChosenState(dstTime, dstRoom);
+                        bestItcLineage = population[0].LineageTag;
+                        bestItcDirty = true;
+                    }
+                    else
+                    {
+                        best = population[0].clone();
+                        best.currentEstimation = currEstimate;
+                    }
                     stagnation = 0;
                     bestStagnation = 0;
                     lastLatentIlsBestStag = -1000;
                     if (ilsActive)
                     {
                         ilsActive = false;
-                        Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
+                        if (Diagnostics.BasinDiag.Enabled)
+                        {
+                            EnsureBestMaterialized(ref best, bestEstimate, population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
+                            Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
+                        }
                         if (Diagnostics.OnlineBasinEscape.Enabled && population[0]._itcEvaluator != null)
                             Diagnostics.OnlineBasinEscape.OnIlsEnd(
                                 population[0]._itcEvaluator,
@@ -1881,7 +1974,11 @@ public class GeneticScheduleAlgorithmUnit
                     ilsActive = false;
                     stagnation = 0;
                     bestStagnation++;
-                    Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
+                    if (Diagnostics.BasinDiag.Enabled)
+                    {
+                        EnsureBestMaterialized(ref best, bestEstimate, population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
+                        Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
+                    }
                     if (Diagnostics.OnlineBasinEscape.Enabled && population[0]._itcEvaluator != null)
                         Diagnostics.OnlineBasinEscape.OnIlsEnd(
                             population[0]._itcEvaluator,
@@ -1919,6 +2016,7 @@ public class GeneticScheduleAlgorithmUnit
 
                     if (shouldRollbackToBest)
                     {
+                        EnsureBestMaterialized(ref best, bestEstimate, population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
                         var restored = best.clone();
                         restored.currentEstimation = bestEstimate;
                         restored.LineageTag = population.Count > 0 ? population[0].LineageTag : 0;
@@ -2077,7 +2175,13 @@ public class GeneticScheduleAlgorithmUnit
                 // ILS: після тривалої стагнації приймаємо обмежену втрату —
                 // рандомізований destroy-repair робочого базису (kick цілими
                 // серіями падає на -50k..-90k і невідновний); best заморожений.
+                // Мета-солвер на великих ITC (≥1500 класів, iku) — виняток: його OP:20 сам
+                // тримає LAHC/reheat, а legacy series-kick клонує 37k-слотовий Individual на
+                // кожен епізод (iku: ~385 епізодів ≈ 54 с clone) і рухає один клас. AcaTime,
+                // менші ITC та ga_base legacy ILS зберігають.
                 if (!ilsActive &&
+                    !(MetaSolverActive && population.Count > 0 &&
+                      population[0]._itcEvaluator is { Model.ClassCount: >= 1500 }) &&
                     Parameters.IlsStagnationLimit > 0 &&
                     geneticIterations >= Parameters.GeneticIterations &&
                     stagnation >= Parameters.IlsStagnationLimit)
@@ -2131,6 +2235,7 @@ public class GeneticScheduleAlgorithmUnit
                                     damaged = population[0];
                                 else if (movedEsc > 0)
                                 {
+                                    EnsureBestMaterialized(ref best, bestEstimate, population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
                                     population[0] = best.clone();
                                     population[0].currentEstimation = bestEstimate;
                                 }
@@ -2139,6 +2244,7 @@ public class GeneticScheduleAlgorithmUnit
                             {
                                 // повний відкат до best замість riesgo inconsistent DTO
                                 damaged = null;
+                                EnsureBestMaterialized(ref best, bestEstimate, population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
                                 population[0] = best.clone();
                                 population[0].currentEstimation = bestEstimate;
                             }
@@ -2204,13 +2310,18 @@ public class GeneticScheduleAlgorithmUnit
                 else if (ilsActive && --ilsIterationsLeft <= 0)
                 {
                     ilsActive = false;
-                    Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
+                    if (Diagnostics.BasinDiag.Enabled)
+                    {
+                        EnsureBestMaterialized(ref best, bestEstimate, population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
+                        Diagnostics.BasinDiag.IlsEnd(ilsEpisodes, bestEstimate, currEstimate, HammingAssignments(population[0], best));
+                    }
                     if (Diagnostics.OnlineBasinEscape.Enabled && population[0]._itcEvaluator != null)
                         Diagnostics.OnlineBasinEscape.OnIlsEnd(
                             population[0]._itcEvaluator,
                             new List<(int ClassIdx, long Regret)>(64),
                             new List<(int CliqueIdx, long WCost)>(16),
                             currEstimate, bestEstimate);
+                    EnsureBestMaterialized(ref best, bestEstimate, population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
                     var restored = best.clone();
                     restored.currentEstimation = bestEstimate;
                     population = new List<Individual> { restored };
@@ -2243,8 +2354,23 @@ public class GeneticScheduleAlgorithmUnit
                             if (adopted.currentEstimation > bestEstimate)
                             {
                                 bestEstimate = adopted.currentEstimation;
-                                best = adopted.clone();
-                                best.currentEstimation = bestEstimate;
+                                var adoptedEval = adopted._itcEvaluator;
+                                if (adoptedEval != null)
+                                {
+                                    int bestN = adoptedEval.Model.ClassCount;
+                                    int[] dstTime = bestItcTime ?? new int[bestN];
+                                    int[] dstRoom = bestItcRoom ?? new int[bestN];
+                                    bestItcTime = dstTime;
+                                    bestItcRoom = dstRoom;
+                                    adoptedEval.CopyChosenState(dstTime, dstRoom);
+                                    bestItcLineage = adopted.LineageTag;
+                                    bestItcDirty = true;
+                                }
+                                else
+                                {
+                                    best = adopted.clone();
+                                    best.currentEstimation = bestEstimate;
+                                }
                                 bestStagnation = 0;
                                 lastLatentIlsBestStag = -1000;
                                 logger.LogInformation(
@@ -2302,6 +2428,9 @@ public class GeneticScheduleAlgorithmUnit
                 _macroLnsTracer = null;
             }
 
+            // Lazy ITC best: one materialisation for the whole FINISH path (diagnostics,
+            // room export, IsComplete, result JSON) instead of a clone per improvement.
+            EnsureBestMaterialized(ref best, bestEstimate, population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
             // ДІАГНОСТИКА Stage 2: чому результат не повертається
             logger.LogInformation(
                 $"FINISH-DIAG: bestEstimate={bestEstimate} base={baseEstimate} complete={IsComplete(best)} assigned={best.Slots.Values.Count(x => x.IsAssigned)}/{best.Slots.Count} ilsActive={ilsActive}");
@@ -3159,7 +3288,9 @@ public class GeneticScheduleAlgorithmUnit
             bool infeasible = ev.CurrentHardViolations > 0 || ev.CurrentRoomConflicts > 0;
             // Phase 1 gets a longer 45 ms block: the whole schedule is repaired inside the
             // detached shadow, one full block per routing decision (no fills, no other arms).
-            int budgetMs = infeasible ? 45 : MetaBlockBudgetMsFor(itc: true, arm: 5);
+            int budgetMs = infeasible
+                ? 45
+                : (ev.Model.ClassCount >= 1500 ? 40 : MetaBlockBudgetMsFor(itc: true, arm: 5));
             int stepCap = Parameters.ItcDeterministicEnabled
                 ? Services.CheapEval.ItcJointBurstState.DeterministicStepCap
                 : 0;

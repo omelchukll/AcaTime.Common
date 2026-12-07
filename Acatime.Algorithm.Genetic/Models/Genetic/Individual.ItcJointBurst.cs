@@ -54,12 +54,24 @@ public partial class Individual
         }
         else if (entryEst > st.BestEst)
         {
-            // Another arm (OP:14/OP:15/OP:17) found a better solution: restart the
-            // trajectory from it instead of optimising a stale landscape.
+            // Another arm (OP:14/OP:15/OP:17, or a tiny +2 from OP:18) found a better
+            // solution: restart the trajectory from it instead of optimising a stale
+            // landscape. A small external win must not flatten the whole LAHC history into
+            // a hard wall (that lost the burst's momentum on iku); only a large jump does.
+            int oldBest = st.BestEst;
             st.Shadow.CopyStateFrom(eval);
             st.BestEst = entryEst;
             st.Shadow.CopyChosenState(st.BestTime, st.BestRoom);
-            Array.Fill(st.LahcHist, entryEst);
+            if (entryEst - oldBest >= 50)
+            {
+                Array.Fill(st.LahcHist, entryEst);
+            }
+            else
+            {
+                for (int j = 0; j < st.LahcHist.Length; j++)
+                    if (entryEst > st.LahcHist[j])
+                        st.LahcHist[j] = entryEst;
+            }
             st.StepsSinceBest = 0;
             st.RefreshHot(st.Shadow, model);
         }
@@ -91,7 +103,41 @@ public partial class Individual
             int roll = rng.Next(100);
             int after;
             bool hasGroups = model.HardSameRoomMembers.Length > 0;
-            if (hasGroups)
+            bool hasSync = model.HardSyncMembers.Length > 0;
+            if (hasSync)
+            {
+                // Move F (hard sync time) and Move E (hard SameRoom room) split the
+                // group-aware part of the portfolio; the rest stays the single-class set.
+                if (hasGroups)
+                {
+                    if (roll < 10)
+                        after = TryBurstHardSyncMove(st, shadow, model, rng, phase1: false);
+                    else if (roll < 20)
+                        after = TryBurstHardSameRoomMove(st, shadow, model, rng, phase1: false);
+                    else if (roll < 58)
+                        after = TryBurstRelocate(st, shadow, model, rng);
+                    else if (roll < 75)
+                        after = TryBurstRoomMove(st, shadow, model, rng);
+                    else if (roll < 92)
+                        after = TryBurstTwoClass(st, shadow, model, rng);
+                    else
+                        after = TryBurstMiniRuin(st, shadow, model, rng);
+                }
+                else
+                {
+                    if (roll < 10)
+                        after = TryBurstHardSyncMove(st, shadow, model, rng, phase1: false);
+                    else if (roll < 55)
+                        after = TryBurstRelocate(st, shadow, model, rng);
+                    else if (roll < 73)
+                        after = TryBurstRoomMove(st, shadow, model, rng);
+                    else if (roll < 92)
+                        after = TryBurstTwoClass(st, shadow, model, rng);
+                    else
+                        after = TryBurstMiniRuin(st, shadow, model, rng);
+                }
+            }
+            else if (hasGroups)
             {
                 // 12 % group-aware move, the rest of the portfolio is the single-class set.
                 if (roll < 12)
@@ -358,6 +404,90 @@ public partial class Individual
             st.StepsSinceBest = 0;
         }
         st.LastBestEst = st.BestEst;
+    }
+
+    /// <summary>
+    /// Restores a full chosen (time, room) snapshot into this individual: two-phase
+    /// unassign/write (collisions suppressed), exact evaluator apply, then one full room
+    /// export + classroom-index rebuild. Used by the lazy ITC best materialisation and by
+    /// tests; it is the same safe path as CommitBurst(... rebuildFullRoomIndex: true).
+    /// </summary>
+    internal void ApplyItcChosenState(int[] time, int[] room)
+    {
+        var eval = _itcEvaluator;
+        if (eval == null)
+            return;
+        var model = eval.Model;
+        int n = model.ClassCount;
+        if (time.Length < n || room.Length < n)
+            return;
+
+        var changed = new List<int>();
+        for (int ci = 0; ci < n; ci++)
+            if (eval.GetChosenTime(ci) != time[ci] || eval.GetChosenRoom(ci) != room[ci])
+                changed.Add(ci);
+        if (changed.Count == 0)
+        {
+            currentEstimation = eval.Estimate();
+            return;
+        }
+
+        for (int i = 0; i < changed.Count; i++)
+        {
+            int ci = changed[i];
+            int k = time[ci];
+            if (k < 0 || k >= model.CandPair.Length)
+                return;
+            int meetings = eval.GetClassTrackers(ci).Length;
+            if (model.CandMeetingDays[k].Length != meetings)
+                return;
+        }
+
+        var trackers = new List<SlotTracker>(changed.Count * 2);
+        for (int i = 0; i < changed.Count; i++)
+        {
+            var arr = eval.GetClassTrackers(changed[i]);
+            for (int j = 0; j < arr.Length; j++)
+                if (arr[j].IsAssigned)
+                    trackers.Add(arr[j]);
+        }
+        // A partial incumbent can have no assigned trackers at all while the saved snapshot
+        // does assign some classes; unassigning is then a no-op, not a reason to skip the
+        // restore.
+        foreach (var t in trackers)
+            SetSlotUnAssigned(t);
+
+        var states = new (int ClassIdx, int TimeK, int RoomR)[changed.Count];
+        int count = 0;
+        _roomIndexThrowSuppressed++;
+        try
+        {
+            for (int i = 0; i < changed.Count; i++)
+            {
+                int ci = changed[i];
+                int k = time[ci];
+                int r = room[ci];
+                var arr = eval.GetClassTrackers(ci);
+                var domains = new DomainValue[arr.Length];
+                if (!model.TryGetCandidateDomains(k, domains))
+                    return;
+                var dto = r >= 0 ? eval.GetRoomDto(r) : null;
+                for (int j = 0; j < arr.Length; j++)
+                {
+                    arr[j].ScheduleSlot.Classroom = dto;
+                    SetSlotAssignedGenetic(arr[j], domains[j]);
+                }
+                states[count++] = (ci, k, r);
+            }
+        }
+        finally
+        {
+            _roomIndexThrowSuppressed--;
+        }
+
+        eval.ApplyClassStatesExact(states.AsSpan(0, count));
+        eval.ApplyRoomsToOwnerAndRebuildIndex();
+        currentEstimation = eval.Estimate();
     }
 
     // ── Move A: joint (time, room) relocate of one class (~45 %) ──────────────
@@ -1002,6 +1132,350 @@ public partial class Individual
         return shadow.CurrentScalarScore();
     }
 
+    // ── Move F: atomic HardSyncGroup time move (Move E's time twin) ──────────
+
+    /// <summary>
+    /// Moves a whole hard sync component (SameDays/SameTime/SameStart/SameWeeks) to a new
+    /// time in one atomic transition. Members inside a HardSameRoom component get one common
+    /// room (the current one if it stays legal, else the cheapest common room); the remaining
+    /// members get their own cheapest free room, checked against the rooms already chosen in
+    /// this same move so two members cannot end up in one room at overlapping times.
+    /// </summary>
+    internal static int TryBurstHardSyncMove(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        Random rng, bool phase1)
+    {
+        if (model.HardSyncMembers.Length == 0)
+            return BurstNoMove;
+        int g = PickHardSyncGroup(st, shadow, model, rng);
+        if (g < 0)
+            return BurstNoMove;
+        var members = model.HardSyncMembers[g];
+        int n = members.Length;
+        if (n < 2 || n > 12)
+            return BurstNoMove;
+
+        Span<int> newK = n <= 16 ? stackalloc int[n] : new int[n];
+        Span<int> newR = n <= 16 ? stackalloc int[n] : new int[n];
+        Span<bool> assigned = n <= 16 ? stackalloc bool[n] : new bool[n];
+
+        int curK0 = shadow.GetChosenTime(members[0]);
+        if (curK0 < 0)
+            return BurstNoMove;
+        st.Ignored.Clear();
+        for (int i = 0; i < n; i++)
+            st.Ignored.Add(members[i]);
+
+        int k0 = PickSyncCandidate(shadow, model, members[0], curK0, st.Ignored, rng);
+        if (k0 < 0)
+            return BurstNoMove;
+        newK[0] = k0;
+
+        for (int i = 1; i < n; i++)
+        {
+            int m = members[i];
+            if (shadow.GetChosenTime(m) < 0)
+                return BurstNoMove;
+            int lo = model.CandOff[m];
+            int hi = model.CandOff[m + 1];
+            int bestK = -1;
+            int bestPen = int.MaxValue;
+            for (int k = lo; k < hi; k++)
+            {
+                if (model.HasRoom[m] && model.CandAllRoomsBlocked[k])
+                    continue;
+                bool ok = true;
+                for (int p = 0; p < i; p++)
+                {
+                    if (!shadow.AreHardPairCompatibleTwo(m, k, members[p], newK[p]))
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok)
+                    continue;
+                if (!shadow.AreHardTimePairsSatisfied(m, k, st.Ignored, null))
+                    continue;
+                int pen = model.CandPenalty[k];
+                if (pen < bestPen)
+                {
+                    bestPen = pen;
+                    bestK = k;
+                }
+            }
+            if (bestK < 0)
+                return BurstNoMove;
+            newK[i] = bestK;
+        }
+
+        int count = 0;
+        // HardSameRoom components touched by this sync group: one common room per component.
+        for (int i = 0; i < n; i++)
+        {
+            int srg = model.HardSameRoomGroup[members[i]];
+            if (srg < 0 || assigned[i])
+                continue;
+            var srMembers = model.HardSameRoomMembers[srg];
+            bool allInSync = true;
+            for (int si = 0; si < srMembers.Length; si++)
+                if (MemberIndex(members, srMembers[si]) < 0)
+                {
+                    allInSync = false;
+                    break;
+                }
+
+            int target = -1;
+            if (allInSync)
+            {
+                var common = model.HardSameRoomCommonRooms[srg];
+                for (int ci2 = 0; ci2 < common.Length && target < 0; ci2++)
+                {
+                    int r = common[ci2];
+                    bool ok = true;
+                    for (int si = 0; si < srMembers.Length; si++)
+                    {
+                        int idx = MemberIndex(members, srMembers[si]);
+                        int k = newK[idx];
+                        if (!RoomAllowed(model, srMembers[si], k, r) ||
+                            !shadow.IsRoomFreeIgnoring(srMembers[si], k, r, st.Ignored) ||
+                            SyncRoomConflicts(st, model, k, r, count))
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (ok)
+                        target = r;
+                }
+            }
+            else
+            {
+                // Some SR members stay put: the moving subset must join their current room.
+                int room = -1;
+                for (int si = 0; si < srMembers.Length; si++)
+                {
+                    int r = shadow.GetChosenRoom(srMembers[si]);
+                    if (r >= 0)
+                    {
+                        room = r;
+                        break;
+                    }
+                }
+                if (room >= 0)
+                {
+                    bool ok = true;
+                    for (int si = 0; si < srMembers.Length; si++)
+                    {
+                        int idx = MemberIndex(members, srMembers[si]);
+                        if (idx < 0)
+                            continue;
+                        int k = newK[idx];
+                        if (!RoomAllowed(model, srMembers[si], k, room) ||
+                            !shadow.IsRoomFreeIgnoring(srMembers[si], k, room, st.Ignored) ||
+                            SyncRoomConflicts(st, model, k, room, count))
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (ok)
+                        target = room;
+                }
+            }
+            if (target < 0)
+                return BurstNoMove;
+
+            for (int si = 0; si < srMembers.Length; si++)
+            {
+                int idx = MemberIndex(members, srMembers[si]);
+                if (idx < 0 || assigned[idx])
+                    continue;
+                assigned[idx] = true;
+                int m = members[idx];
+                if (count >= st.MoveNew.Length)
+                    return BurstNoMove;
+                st.MoveOld[count] = (m, shadow.GetChosenTime(m), shadow.GetChosenRoom(m));
+                st.MoveNew[count] = (m, newK[idx], target);
+                count++;
+            }
+        }
+
+        // Remaining members: their own cheapest free room, sequentially checked.
+        for (int i = 0; i < n; i++)
+        {
+            if (assigned[i])
+                continue;
+            int m = members[i];
+            int r = -1;
+            if (model.HasRoom[m])
+            {
+                r = FindBurstFreeRoomSync(st, shadow, model, m, newK[i], st.Ignored, count);
+                if (r < 0 && phase1)
+                {
+                    r = shadow.FindBestRoomIgnoring(m, newK[i], st.Ignored, out _);
+                    if (r < 0 || SyncRoomConflicts(st, model, newK[i], r, count))
+                        return BurstNoMove;
+                }
+                if (r < 0)
+                    return BurstNoMove;
+            }
+            assigned[i] = true;
+            if (count >= st.MoveNew.Length)
+                return BurstNoMove;
+            st.MoveOld[count] = (m, shadow.GetChosenTime(m), shadow.GetChosenRoom(m));
+            st.MoveNew[count] = (m, newK[i], r);
+            count++;
+        }
+
+        st.LastMoveCount = count;
+        shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, count));
+        return shadow.CurrentScalarScore();
+    }
+
+    private static int PickHardSyncGroup(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng)
+    {
+        int count = model.HardSyncMembers.Length;
+        if (count == 0)
+            return -1;
+        bool wantPrefer = rng.Next(100) < 70;
+        int pick = -1;
+        int seen = 0;
+        for (int g = 0; g < count; g++)
+        {
+            var members = model.HardSyncMembers[g];
+            if (members.Length < 2 || members.Length > 12)
+                continue;
+            bool prefer = false;
+            if (wantPrefer)
+            {
+                for (int i = 0; i < members.Length; i++)
+                {
+                    int k = shadow.GetChosenTime(members[i]);
+                    if (k >= 0 &&
+                        (model.CandPenalty[k] > model.MinTimePen[members[i]] ||
+                         st.IsConflictClass(members[i])))
+                    {
+                        prefer = true;
+                        break;
+                    }
+                }
+            }
+            if (wantPrefer && !prefer)
+                continue;
+            seen++;
+            if (rng.Next(seen) == 0)
+                pick = g;
+        }
+        if (pick < 0)
+        {
+            int valid = 0;
+            for (int g = 0; g < count; g++)
+            {
+                int len = model.HardSyncMembers[g].Length;
+                if (len < 2 || len > 12)
+                    continue;
+                valid++;
+                if (rng.Next(valid) == 0)
+                    pick = g;
+            }
+        }
+        return pick;
+    }
+
+    private static int PickSyncCandidate(
+        ItcIncrementalEvaluator shadow, ItcProblemModel model, int ci, int curK,
+        HashSet<int> ignored, Random rng)
+    {
+        int lo = model.CandOff[ci];
+        int hi = model.CandOff[ci + 1];
+        if (hi - lo <= 1)
+            return -1;
+        int curPen = model.CandPenalty[curK];
+        int best = -1;
+        int bestPen = int.MaxValue;
+        for (int t = 0; t < 8; t++)
+        {
+            int k = lo + rng.Next(hi - lo);
+            if (k == curK)
+                continue;
+            if (model.HasRoom[ci] && model.CandAllRoomsBlocked[k])
+                continue;
+            if (!shadow.AreHardTimePairsSatisfied(ci, k, ignored, null))
+                continue;
+            int pen = model.CandPenalty[k];
+            if (pen <= curPen)
+                return k;
+            if (pen < bestPen)
+            {
+                bestPen = pen;
+                best = k;
+            }
+        }
+        return best;
+    }
+
+    private static bool RoomAllowed(ItcProblemModel model, int ci, int k, int r)
+    {
+        if (!model.HasRoom[ci])
+            return r < 0;
+        if (k < 0 || model.CandAllRoomsBlocked[k] || r < 0)
+            return false;
+        return Array.IndexOf(model.CandAllowedRooms[k], r) >= 0;
+    }
+
+    private static bool SyncRoomConflicts(
+        ItcJointBurstState st, ItcProblemModel model, int k, int r, int count)
+    {
+        if (r < 0)
+            return false;
+        for (int p = 0; p < count; p++)
+        {
+            var prev = st.MoveNew[p];
+            if (prev.RoomR == r && BurstTimesOverlap(model, k, prev.TimeK))
+                return true;
+        }
+        return false;
+    }
+
+    private static int FindBurstFreeRoomSync(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model, int ci, int k,
+        HashSet<int>? ignored, int count)
+    {
+        if (!model.HasRoom[ci] || k < 0 || model.CandAllRoomsBlocked[k])
+            return -1;
+        var rooms = model.CandAllowedRooms[k];
+        int best = -1;
+        int bestPen = int.MaxValue;
+        int minPen = model.MinRoomPen[ci];
+        for (int i = 0; i < rooms.Length; i++)
+        {
+            int r = rooms[i];
+            if (SyncRoomConflicts(st, model, k, r, count))
+                continue;
+            if (!shadow.IsRoomFreeIgnoring(ci, k, r, ignored))
+                continue;
+            int pen = model.GetClassRoomPen(ci, r);
+            if (pen < bestPen)
+            {
+                bestPen = pen;
+                best = r;
+                if (pen <= minPen)
+                    return r;
+            }
+        }
+        return best;
+    }
+
+    private static int MemberIndex(int[] members, int ci)
+    {
+        for (int i = 0; i < members.Length; i++)
+            if (members[i] == ci)
+                return i;
+        return -1;
+    }
+
     // ── Phase 1: class-level feasibility-first inside the detached shadow ─────
 
     /// <summary>
@@ -1057,6 +1531,7 @@ public partial class Individual
         int local = 0;
         int sinceConflict = 0;
         bool hasGroups = model.HardSameRoomMembers.Length > 0;
+        bool hasSync = model.HardSyncMembers.Length > 0;
 
         while (local < limit)
         {
@@ -1071,13 +1546,15 @@ public partial class Individual
 
             int roll = rng.Next(100);
             int after;
-            if (hasGroups && roll < 15)
+            if (hasSync && roll < 10)
+                after = TryBurstHardSyncMove(st, shadow, model, rng, phase1: true);
+            else if (hasGroups && roll < 22)
                 after = TryBurstHardSameRoomMove(st, shadow, model, rng, phase1: true);
-            else if (roll < 45)
+            else if (roll < 50)
                 after = TryP1Relocate(st, shadow, model, rng);
-            else if (roll < 60)
+            else if (roll < 65)
                 after = TryP1RoomMove(st, shadow, model, rng);
-            else if (roll < 75)
+            else if (roll < 78)
                 after = TryP1TwoClass(st, shadow, model, rng);
             else
                 after = TryP1Ruin(st, shadow, model, rng);
