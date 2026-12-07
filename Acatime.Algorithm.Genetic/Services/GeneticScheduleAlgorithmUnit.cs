@@ -303,6 +303,10 @@ public class GeneticScheduleAlgorithmUnit
         private long _metaBlockStartTs;
         private int _metaBlockScoreBefore;
         private int _metaBlockFills;
+        // Детермінований режим: блок закривається після фіксованої кількості філерів, а не за
+        // стіною-годинником (0 = звичайний 15-мс дедлайн).
+        private int _metaBlockFillCap;
+        private const int MetaDeterministicBlockFills = 4;
         private bool _metaBlockOpen;
         private int _metaBlockArm = -1;
         private readonly int[] _metaArmNoWin = new int[8];
@@ -678,13 +682,14 @@ public class GeneticScheduleAlgorithmUnit
                     Span<float> zAfterMeta = stackalloc float[Diagnostics.OnlineJevJepaMetaController.Dim];
                     bool haveZ = Diagnostics.OnlineRuinJepa.TryGetLastConflictState(zAfterMeta);
                     int deltaEst = scoreAfterOperation - scoreBeforeOperation;
-                    double rewardPerMs = MetaRewardPerMs(deltaEst, scoreBeforeOperation, opStopwatch.ElapsedMilliseconds);
+                    long metaMs = Parameters.ItcDeterministicEnabled ? 1 : opStopwatch.ElapsedMilliseconds;
+                    double rewardPerMs = MetaRewardPerMs(deltaEst, scoreBeforeOperation, metaMs);
                     if (_jevJepaMeta != null)
                     {
                         _jevJepaMeta.Update(
                             _metaArm, _metaContextAtOpen,
                             haveZ ? zAfterMeta : default,
-                            rewardPerMs, opStopwatch.ElapsedMilliseconds,
+                            rewardPerMs, metaMs,
                             improved: deltaEst > 0);
                     }
                     else if (_ucbMeta != null)
@@ -807,6 +812,9 @@ public class GeneticScheduleAlgorithmUnit
             _metaPrimaryMeasured = false;
             double tsPerMs = System.Diagnostics.Stopwatch.Frequency / 1000.0;
             _metaBlockDeadlineTs = nowTs + (long)(budgetMs * tsPerMs);
+            // ItcDeterministicEnabled забороняє рішення за wall-clock: два прогони одного сіда
+            // інакше обирають різні ручки вже на 16-й ітерації (блок закривався на різному fill).
+            _metaBlockFillCap = Parameters.ItcDeterministicEnabled ? MetaDeterministicBlockFills : 0;
         }
 
         /// <summary>Закриває блок: один reward за весь блок (реальний час і реальна дельта).</summary>
@@ -822,6 +830,9 @@ public class GeneticScheduleAlgorithmUnit
             int after = CurrentMetaEstimate(individual);
             int delta = _metaPrimaryMeasured ? _metaPrimaryDelta : after - _metaBlockScoreBefore;
             long primaryMs = _metaPrimaryMeasured ? _metaPrimaryMs : elapsedMs;
+            // Детермінований режим: reward не має залежати від швидкодії машини.
+            if (Parameters.ItcDeterministicEnabled)
+                primaryMs = 1;
             _metaPrimaryMeasured = false;
             if (_jevJepaMeta != null || _ucbMeta != null)
             {
@@ -846,19 +857,82 @@ public class GeneticScheduleAlgorithmUnit
             }
         }
 
-        /// <summary>Дешева добивка в межах блоку: та сама швидка родина, що й у «швидких» ручках.</summary>
-        private int MetaFillerOperation(int arm, int fill, int iteration)
+        // ── Крок 1 (JOINT-CLASS-META-PLAN): Adaptive Fast Filler / Early Block Close ──
+        // На lums OP:9..12 спалювали 94 % бюджету блоку з нульовою нагородою (OP:11 — 49 мс,
+        // OP:12 — 160 мс на виклик), а на tg ті самі оператори коштують 0.06–1.56 мс і дають
+        // нагороду. Тому право на філер вирішує вже наявна телеметрія оператора.
+        private const int MetaFillerMinAttempts = 3;
+        private const double MetaFillerSlowMs = 8.0;
+        // Перший виклик оператора на tg коштує ~20 мс (JIT/холодні кеші), тож 3-викличний
+        // семпл давав avg 8.33 мс і вимикав OP:9, який далі працює за 0.13 мс. 50 мс сумарного
+        // часу — це вже кілька викликів, а не один холодний старт.
+        private const double MetaFillerSlowMinTotalMs = 50.0;
+        private const int MetaFillerDeadAttempts = 20;
+        private const double MetaFillerRewardlessMs = 2.0;
+        // Друга умова не має спрацьовувати на 20 дешевих викликах: на tg OP:12 у перших 20
+        // викликах коштує ~70 мс із нульовою нагородою, але далі заробляє (у базі 208 нагород
+        // за 4.5k викликів). 100 мс сумарного часу — це ~40–50 викликів, тобто вже чесна вибірка.
+        private const double MetaFillerRewardlessMinTotalMs = 100.0;
+
+        /// <summary>
+        /// Чи варто витрачати блок на цей філер. Детермінований режим дивиться ЛИШЕ на
+        /// лічильники спроб/нагород: wall-clock у ньому заборонений, інакше два прогони
+        /// одного сіда розходяться на першому ж повільному виклику.
+        /// </summary>
+        private bool IsMetaFillerAllowed(int op)
         {
-            if (_itcMeta)
+            // AcaTime (не ITC) лишається байт-у-байт як був.
+            if (!_itcMeta)
+                return true;
+            // OP:18 не має власного слота в масивах телеметрії (вони розміром під 0..16),
+            // тож «невідомий» оператор вважаємо ще не пробуваним (< 3 спроб).
+            if (op < 0 || op >= operationAttempts.Length)
+                return true;
+            int attempts = operationAttempts[op];
+            if (attempts == 0)
+                return true;
+            double rewards = operationRewards[op];
+            if (Parameters.ItcDeterministicEnabled)
+                return !(attempts >= MetaFillerDeadAttempts && rewards <= 0.0);
+            double avgMs = (double)operationMilliseconds[op] / attempts;
+            if (attempts >= MetaFillerMinAttempts && avgMs > MetaFillerSlowMs &&
+                operationMilliseconds[op] >= MetaFillerSlowMinTotalMs)
+                return false;
+            return !(attempts >= MetaFillerDeadAttempts && rewards <= 0.0 && avgMs > MetaFillerRewardlessMs &&
+                     operationMilliseconds[op] >= MetaFillerRewardlessMinTotalMs);
+        }
+
+        /// <summary>
+        /// Дешева добивка в межах блоку: та сама швидка родина, що й у «швидких» ручках.
+        /// Для ITC непридатні за телеметрією оператори пропускаються; коли жодного не
+        /// лишилося — false, і блок закривається достроково (див. <see cref="ChooseOperation"/>).
+        /// </summary>
+        private bool TryMetaFillerOperation(int arm, int fill, out int operation)
+        {
+            if (!_itcMeta)
             {
-                // Arm 0: одна легка полірівка кімнат усередині блоку, решта — OP:9..12.
-                if (arm == 0 && fill == 5)
-                    return 18;
-                return 9 + (fill % 4);
+                // AcaTime: обидві ручки добивають блок циклом itc4 (OP:9..12); Arm 1 робить це
+                // після одного OP:13, тобто «OP:13 + 10 мс дотискання» замість окремої ручки.
+                operation = 9 + (fill % 4);
+                return true;
             }
-            // AcaTime: обидві ручки добивають блок циклом itc4 (OP:9..12); Arm 1 робить це
-            // після одного OP:13, тобто «OP:13 + 10 мс дотискання» замість окремої ручки.
-            return 9 + (fill % 4);
+            // Arm 0: одна легка полірівка кімнат усередині блоку, решта — OP:9..12.
+            if (arm == 0 && fill == 5 && IsMetaFillerAllowed(18))
+            {
+                operation = 18;
+                return true;
+            }
+            int start = fill % 4;
+            for (int step = 0; step < 4; step++)
+            {
+                int candidate = 9 + ((start + step) % 4);
+                if (!IsMetaFillerAllowed(candidate))
+                    continue;
+                operation = candidate;
+                return true;
+            }
+            operation = -1;
+            return false;
         }
 
         /// <summary>
@@ -873,7 +947,7 @@ public class GeneticScheduleAlgorithmUnit
             {
                 switch (arm)
                 {
-                    case 0: return 9 + (iteration % 4);          // OP:9..12
+                    case 0: return PickAllowedItcCheapOperation(iteration); // OP:9..12 (лише придатні)
                     case 1: return 14;                            // OP:14 macro-LNS
                     case 2: return 15;                            // OP:15 TimeSwap (+ slack всередині)
                     case 3: return 17;                            // JEPA Cluster Ruin
@@ -885,6 +959,25 @@ public class GeneticScheduleAlgorithmUnit
             if (arm == 1)
                 return 13;
             return 9 + (iteration % 4);
+        }
+
+        /// <summary>
+        /// Головний оператор Arm 0 — той самий цикл OP:9..12, але з тим самим фільтром, що й
+        /// добивка: непридатний за телеметрією оператор не запускаємо навіть як primary.
+        /// На lums після фільтра добивки OP:12 усе ще давав 40–64 % часу саме як primary
+        /// (~190 мс/виклик, 0 нагороди). Коли вся родина мертва, Arm 0 віддає найдешевшу
+        /// локальну роботу (OP:18 Room Polish, ~1 мс), а не палить блок на 160-мс операторі.
+        /// </summary>
+        private int PickAllowedItcCheapOperation(int iteration)
+        {
+            int start = iteration % 4;
+            for (int step = 0; step < 4; step++)
+            {
+                int op = 9 + ((start + step) % 4);
+                if (IsMetaFillerAllowed(op))
+                    return op;
+            }
+            return 18;
         }
 
         /// <summary>
@@ -915,7 +1008,9 @@ public class GeneticScheduleAlgorithmUnit
             if (throttled != null) emaUseful = (float)throttled.EmaUseful;
             ctx[21] = emaUseful;
             ctx[22] = CurrentPlateauSlack() > 0 ? 1f : 0f;
-            ctx[23] = Parameters.TimeoutInSeconds > 0
+            // У детермінованому режимі прогрес не можна міряти стіною-годинником: саме це
+            // розводило два прогони одного сіда на 16-й ітерації.
+            ctx[23] = !Parameters.ItcDeterministicEnabled && Parameters.TimeoutInSeconds > 0
                 ? (float)Math.Clamp(_runStopwatch.Elapsed.TotalSeconds / Parameters.TimeoutInSeconds, 0.0, 1.0)
                 : 0f;
             return ctx;
@@ -1001,12 +1096,25 @@ public class GeneticScheduleAlgorithmUnit
                 long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
                 // 2C: середина блоку — віддаємо дешеву добивку, поки не вичерпано бюджет;
                 // саме це вирівнює час ручок (0.5 мс OP:9..12 проти 25 мс OP:14/OP:13).
-                if (_metaBlockOpen && nowTs < _metaBlockDeadlineTs)
+                // Крок 1: якщо всі швидкі філери вже виміряні як мертві (lums: OP:11/OP:12 по
+                // 49/160 мс із нульовою нагородою), блок закривається достроково і його бюджет
+                // дістається наступній ручці замість повторного спалення на OP:9..12.
+                // У детермінованому режимі бюджет блоку — лічильник філерів, а не дедлайн.
+                bool blockHasBudget = _metaBlockOpen &&
+                    (_metaBlockFillCap > 0
+                        ? _metaBlockFills < _metaBlockFillCap
+                        : nowTs < _metaBlockDeadlineTs);
+                if (blockHasBudget)
                 {
-                    _metaBlockFills++;
-                    return MetaFillerOperation(_metaBlockArm, _metaBlockFills, iteration);
+                    int nextFill = _metaBlockFills + 1;
+                    if (TryMetaFillerOperation(_metaBlockArm, nextFill, out int fillerOp))
+                    {
+                        _metaBlockFills = nextFill;
+                        return fillerOp;
+                    }
+                    CloseMetaBlock(individual);
                 }
-                if (_metaBlockOpen)
+                else if (_metaBlockOpen)
                     CloseMetaBlock(individual);
                 var ctx = BuildMetaContext(individual, iteration, stagnation: _liveStagnation);
                 int arm;
@@ -1277,6 +1385,7 @@ public class GeneticScheduleAlgorithmUnit
             _metaBlockOpen = false;
             _metaBlockArm = -1;
             _metaBlockFills = 0;
+            _metaBlockFillCap = 0;
             Array.Clear(_metaArmNoWin);
             _metaArm4Visits = 0;
             _metaSaturationSet = false;
@@ -1699,6 +1808,8 @@ public class GeneticScheduleAlgorithmUnit
                             Span<float> zBestMeta = stackalloc float[Diagnostics.OnlineJevJepaMetaController.Dim];
                             bool haveBestZ = Diagnostics.OnlineRuinJepa.TryGetLastConflictState(zBestMeta);
                             long spentMs = Math.Max(1, _runStopwatch.ElapsedMilliseconds - _metaCreditMs);
+                            if (Parameters.ItcDeterministicEnabled)
+                                spentMs = 1;
                             double bonus = MetaRewardPerMs(currEstimate - prevBest, prevBest, spentMs);
                             _jevJepaMeta.AddDelayedCredit(
                                 _metaCreditArm, _metaCreditContext,
