@@ -1705,6 +1705,71 @@ public sealed class ItcIncrementalEvaluator
     internal bool JointRooms => _jointRooms;
     internal long CurrentRoomConflicts => _roomConf;
     internal long CurrentHardViolations => _nMixed + _hardDistVio + _hardSameRoomVio + _mdlHardVio;
+
+    /// <summary>
+    /// Feasibility distance in one comparable unit: one hard violation costs one full week
+    /// (a hard pair fails every week), one room conflict costs one week. iku has NrWeeks=14,
+    /// so 1 hardSR == 14 roomConf and LAHC may trade one for the other while repairing.
+    /// </summary>
+    internal long CurrentInfeasibility(int nrWeeks)
+        => (long)nrWeeks * CurrentHardViolations + CurrentRoomConflicts;
+
+    /// <summary>Soft objective (time + room + distribution), excluding every hard penalty.</summary>
+    internal long CurrentSoftCost()
+        => _model.WeightTime * _timePen
+         + _model.WeightRoom * _roomPen
+         + _model.WeightDist * (_softDistPen + _softSameRoomPen + _mdlSoftPen);
+
+    /// <summary>
+    /// Classes taking part in a room overlap (or carrying an all-rooms-blocked candidate).
+    /// Walks the room chains and the (day, week, slot) overlap test; no allocations beyond
+    /// the caller's list. Used by the Phase-1 conflict pool of OP:20.
+    /// </summary>
+    internal int CollectRoomConflictedClasses(List<int> outClasses, int cap)
+    {
+        outClasses.Clear();
+        if (_dirtyCount > 0)
+            ProcessDirty();
+        if (!_jointRooms || cap <= 0)
+            return 0;
+
+        for (int r = 0; r < _model.RoomCount && outClasses.Count < cap; r++)
+        {
+            for (int ca = _roomHead[r]; ca >= 0 && outClasses.Count < cap; ca = _roomNext[ca])
+            {
+                int ka = _chosenTime[ca];
+                if (ka < 0)
+                    continue;
+                for (int cb = _roomNext[ca]; cb >= 0 && outClasses.Count < cap; cb = _roomNext[cb])
+                {
+                    int kb = _chosenTime[cb];
+                    if (kb < 0)
+                        continue;
+                    if (!TimesOverlap(ka, kb))
+                        continue;
+                    if (!outClasses.Contains(ca)) outClasses.Add(ca);
+                    if (outClasses.Count < cap && !outClasses.Contains(cb)) outClasses.Add(cb);
+                }
+            }
+        }
+
+        for (int ci = 0; ci < _model.ClassCount && outClasses.Count < cap; ci++)
+        {
+            int k = _chosenTime[ci];
+            if (k < 0 || !_model.HasRoom[ci])
+                continue;
+            if (_chosenRoom[ci] < 0 || _model.CandAllRoomsBlocked[k])
+                if (!outClasses.Contains(ci))
+                    outClasses.Add(ci);
+        }
+        return outClasses.Count;
+    }
+
+    private bool TimesOverlap(int ka, int kb)
+        => _model.CandStart[ka] < _model.CandEnd[kb] &&
+           _model.CandStart[kb] < _model.CandEnd[ka] &&
+           (_model.CandDays[ka] & _model.CandDays[kb]) != 0 &&
+           (_model.CandWeeks[ka] & _model.CandWeeks[kb]) != 0;
     internal int GetChosenTime(int ci) => _chosenTime[ci];
     internal int GetChosenRoom(int ci) => _chosenRoom[ci];
     internal ClassroomDTO? GetRoomDto(int r) => (r >= 0 && r < _roomDtos.Length) ? _roomDtos[r] : null;

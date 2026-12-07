@@ -151,6 +151,194 @@ public class ItcJointBurstTests
     }
 
     [Fact]
+    public void HardSameRoomMove_KeepsGroupInvariantAndZeroDrift()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = WriteHardSameRoomMeta();
+        try
+        {
+            var ind = ItcIncrementalEvaluatorTests.BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (ItcIncrementalEvaluatorTests.BaseMon, 1) }),
+                (2L, new[] { (ItcIncrementalEvaluatorTests.BaseMon, 2) }),
+            }).Ind;
+            ind.currentEstimation = ind.Estimate();
+            var eval = ind._itcEvaluator!;
+            eval.ApplyRoomsToOwner();
+            Assert.Equal(0, eval.CurrentHardViolations);
+            Assert.Equal(0, eval.CurrentRoomConflicts);
+            var model = eval.Model;
+            Assert.True(model.HardSameRoomMembers.Length >= 1);
+
+            int applied = 0;
+            for (int seed = 0; seed < 24; seed++)
+            {
+                var st = new ItcJointBurstState();
+                st.EnsureCapacity(model);
+                st.Shadow = eval.CloneDetached();
+                st.RefreshConflicts(st.Shadow, model);
+                int result = Individual.TryBurstHardSameRoomMove(
+                    st, st.Shadow, model, new Random(seed), phase1: false);
+                Assert.True(st.Shadow.VerifyAgainstFull(out var err), err);
+                Assert.Equal(0, st.Shadow.CurrentHardViolations);
+                Assert.Equal(0, st.Shadow.CurrentRoomConflicts);
+                if (result == int.MinValue)
+                    continue;
+                applied++;
+                var members = model.HardSameRoomMembers[0];
+                int room = st.Shadow.GetChosenRoom(members[0]);
+                for (int i = 1; i < members.Length; i++)
+                    Assert.Equal(room, st.Shadow.GetChosenRoom(members[i]));
+            }
+            Assert.True(applied > 0, "Move E never applied on the synthetic group");
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            File.Delete(metaPath);
+        }
+    }
+
+    [Fact]
+    public void Phase1_RepairsInjectedRoomConflict_CommitsAndRebuildsIndex()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = WritePhase1Meta();
+        try
+        {
+            var ind = ItcIncrementalEvaluatorTests.BuildSyntheticIndividual(metaPath, new[]
+            {
+                (1L, new[] { (ItcIncrementalEvaluatorTests.BaseMon, 1) }),
+                (2L, new[] { (ItcIncrementalEvaluatorTests.BaseMon, 1) }),
+            }).Ind;
+            ind.currentEstimation = ind.Estimate();
+            var eval = ind._itcEvaluator!;
+            eval.ApplyRoomsToOwner();
+            Assert.True(eval.CurrentRoomConflicts > 0,
+                $"expected an injected room conflict, got {eval.BreakdownSummary()}");
+            Assert.Equal(0, eval.CurrentHardViolations);
+
+            var st = new ItcJointBurstState();
+            ind.TryItcClassJointBurst(st, new Random(321), budgetMs: 2_000, stepCap: 5_000);
+
+            Assert.True(st.P1InfeasStart > 0, $"p1Infeas start={st.P1InfeasStart}");
+            Assert.Equal(0, st.BestInfeas);
+            Assert.True(st.Commits > 0, "Phase 1 must commit the first feasible state");
+            Assert.Equal(0, ind._itcEvaluator!.CurrentRoomConflicts);
+            Assert.Equal(0, ind._itcEvaluator.CurrentHardViolations);
+            Assert.True(ind._itcEvaluator.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+            Assert.Equal(st.BestEst, ind.currentEstimation);
+        }
+        finally
+        {
+            File.Delete(metaPath);
+        }
+    }
+
+    private static string WriteHardSameRoomMeta()
+    {
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-burst-hsr-{Guid.NewGuid():N}.json");
+        var metaObj = new
+        {
+            instance = "burst-hardsameroom",
+            nrDays = 7,
+            nrWeeks = 1,
+            slotsPerDay = 288,
+            baseDate = new[] { 2026, 9, 7 },
+            starts = new[] { 100, 120 },
+            weights = new { time = 1, room = 1, distribution = 20, student = 0 },
+            rooms = new Dictionary<string, object>
+            {
+                ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+                ["2"] = new { id = 2, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+            },
+            classes = new object[]
+            {
+                new
+                {
+                    classId = 1,
+                    meetings = 1,
+                    hasRoom = true,
+                    rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 5 } },
+                    times = new[]
+                    {
+                        new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 1 },
+                    }
+                },
+                new
+                {
+                    classId = 2,
+                    meetings = 1,
+                    hasRoom = true,
+                    rooms = new[] { new { id = 1, penalty = 0 }, new { id = 2, penalty = 5 } },
+                    times = new[]
+                    {
+                        new { days = "1000000", start = 120, length = 15, weeks = "1", penalty = 0 },
+                        new { days = "0100000", start = 120, length = 15, weeks = "1", penalty = 1 },
+                    }
+                }
+            },
+            distributions = new object[]
+            {
+                new { type = "SameRoom", param = 0, required = true, penalty = 0, classes = new[] { 1, 2 } },
+            }
+        };
+        File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+        return metaPath;
+    }
+
+    private static string WritePhase1Meta()
+    {
+        var metaPath = Path.Combine(Path.GetTempPath(), $"itc-burst-p1-{Guid.NewGuid():N}.json");
+        var metaObj = new
+        {
+            instance = "burst-phase1-room",
+            nrDays = 7,
+            nrWeeks = 1,
+            slotsPerDay = 288,
+            baseDate = new[] { 2026, 9, 7 },
+            starts = new[] { 100 },
+            weights = new { time = 1, room = 1, distribution = 1, student = 0 },
+            rooms = new Dictionary<string, object>
+            {
+                ["1"] = new { id = 1, capacity = 30, unavailable = Array.Empty<object>(), travel = new Dictionary<string, int>() },
+            },
+            classes = new object[]
+            {
+                new
+                {
+                    classId = 1,
+                    meetings = 1,
+                    hasRoom = true,
+                    rooms = new[] { new { id = 1, penalty = 0 } },
+                    times = new[]
+                    {
+                        new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                    }
+                },
+                new
+                {
+                    classId = 2,
+                    meetings = 1,
+                    hasRoom = true,
+                    rooms = new[] { new { id = 1, penalty = 0 } },
+                    times = new[]
+                    {
+                        new { days = "1000000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                        new { days = "0100000", start = 100, length = 15, weeks = "1", penalty = 0 },
+                    }
+                }
+            },
+            distributions = Array.Empty<object>()
+        };
+        File.WriteAllText(metaPath, JsonSerializer.Serialize(metaObj));
+        return metaPath;
+    }
+
+    [Fact]
     public void Controller_ArmsIsSix_AndAcaTimeTwoArmModeStaysTwo()
     {
         Assert.Equal(6, OnlineJevJepaMetaController.Arms);

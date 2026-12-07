@@ -29,6 +29,11 @@ internal sealed class ItcJointBurstState
     internal const int ReheatAfterSteps = 200_000;
     internal const int DeterministicStepCap = 4_000;
 
+    // ── Phase 1 (feasibility-first) ──────────────────────────────────────────
+    internal const int P1LahcLength = 1_000;
+    internal const int P1ReheatAfterSteps = 40_000;
+    internal const int P1ConflictRefreshEvery = 64;
+
     // ── trajectory ───────────────────────────────────────────────────────────
     internal ItcIncrementalEvaluator? Shadow;
     internal int[] BestTime = Array.Empty<int>();
@@ -41,6 +46,23 @@ internal sealed class ItcJointBurstState
     internal long StepsSinceBest;
     /// <summary>Moves accepted by LAHC (telemetry only).</summary>
     internal long Accepted;
+
+    // ── Phase 1 feasibility state ────────────────────────────────────────────
+    internal long[] P1Hist = Array.Empty<long>();
+    internal long P1Steps;
+    internal long P1SinceBest;
+    internal long P1Ms;
+    internal long P1Reheats;
+    internal long P1Calls;
+    internal long P1InfeasStart;
+    internal long P1InfeasBest;
+    internal long BestInfeas = long.MaxValue;
+    internal long BestSoft;
+    internal int[] ConflictClasses = Array.Empty<int>();
+    internal int ConflictCount;
+    internal bool[] ConflictMark = Array.Empty<bool>();
+    internal List<int> ConflictScratch = new(256);
+    internal List<(int PairIdx, int A, int B)> ConflictPairs = new(32);
 
     // ── hot-class pool (68 % focused / 32 % uniform) ─────────────────────────
     internal int[] HotClasses = Array.Empty<int>();
@@ -82,6 +104,15 @@ internal sealed class ItcJointBurstState
         ValidSteps = 0;
         StepsSinceBest = 0;
         Accepted = 0;
+        P1Steps = 0;
+        P1SinceBest = 0;
+        P1Ms = 0;
+        P1Reheats = 0;
+        P1Calls = 0;
+        P1InfeasStart = 0;
+        P1InfeasBest = 0;
+        BestInfeas = long.MaxValue;
+        BestSoft = 0;
         HotCount = 0;
         Calls = 0;
         Commits = 0;
@@ -95,8 +126,12 @@ internal sealed class ItcJointBurstState
         BestTime = Array.Empty<int>();
         BestRoom = Array.Empty<int>();
         LahcHist = Array.Empty<int>();
+        P1Hist = Array.Empty<long>();
         HotClasses = Array.Empty<int>();
         _hotMark = Array.Empty<bool>();
+        ConflictClasses = Array.Empty<int>();
+        ConflictMark = Array.Empty<bool>();
+        ConflictCount = 0;
         MoveOld = Array.Empty<(int, int, int)>();
         MoveNew = Array.Empty<(int, int, int)>();
         AllStates = Array.Empty<(int, int, int)>();
@@ -108,15 +143,30 @@ internal sealed class ItcJointBurstState
     internal void EnsureCapacity(ItcProblemModel model)
     {
         int n = model.ClassCount;
-        if (BestTime.Length == n && LahcHist.Length == LahcLength)
+        int maxGroup = 0;
+        for (int g = 0; g < model.HardSameRoomMembers.Length; g++)
+        {
+            int m = model.HardSameRoomMembers[g].Length;
+            if (m > maxGroup)
+                maxGroup = m;
+        }
+        int moveCap = Math.Max(8, maxGroup * 2 + 4);
+        if (BestTime.Length == n && LahcHist.Length == LahcLength &&
+            P1Hist.Length == P1LahcLength && ConflictClasses.Length == n &&
+            MoveOld.Length >= moveCap)
             return;
         BestTime = new int[n];
         BestRoom = new int[n];
         LahcHist = new int[LahcLength];
+        P1Hist = new long[P1LahcLength];
         HotClasses = new int[n];
         _hotMark = new bool[n];
-        MoveOld = new (int, int, int)[8];
-        MoveNew = new (int, int, int)[8];
+        ConflictClasses = new int[n];
+        ConflictMark = new bool[n];
+        ConflictScratch.Capacity = Math.Max(ConflictScratch.Capacity, 512);
+        ConflictPairs.Capacity = Math.Max(ConflictPairs.Capacity, 64);
+        MoveOld = new (int, int, int)[moveCap];
+        MoveNew = new (int, int, int)[moveCap];
         AllStates = new (int, int, int)[n];
         int maxMeetings = 1;
         for (int k = 0; k < model.CandCount; k++)
@@ -181,11 +231,58 @@ internal sealed class ItcJointBurstState
         HotCount = count;
     }
 
+    /// <summary>
+    /// Rebuilds the Phase-1 conflict pool: room-overlap classes, violated hard SameRoom
+    /// pairs and hard non-room (time) violations. Refreshed every
+    /// <see cref="P1ConflictRefreshEvery"/> steps and whenever the best infeasibility drops.
+    /// </summary>
+    internal void RefreshConflicts(ItcIncrementalEvaluator shadow, ItcProblemModel model)
+    {
+        var mark = ConflictMark;
+        Array.Clear(mark);
+        int count = 0;
+
+        ConflictScratch.Clear();
+        shadow.CollectRoomConflictedClasses(ConflictScratch, 512);
+        for (int i = 0; i < ConflictScratch.Count; i++)
+            AddConflict(ConflictScratch[i], ref count);
+
+        ConflictPairs.Clear();
+        shadow.CollectViolatedHardSameRoomPairs(ConflictPairs, 512);
+        for (int i = 0; i < ConflictPairs.Count; i++)
+        {
+            AddConflict(ConflictPairs[i].A, ref count);
+            AddConflict(ConflictPairs[i].B, ref count);
+        }
+
+        ConflictScratch.Clear();
+        shadow.CollectHardDistViolatedClasses(ConflictScratch, 512);
+        for (int i = 0; i < ConflictScratch.Count; i++)
+            AddConflict(ConflictScratch[i], ref count);
+
+        ConflictCount = Math.Min(count, ConflictClasses.Length);
+    }
+
+    private void AddConflict(int ci, ref int count)
+    {
+        if (ci < 0 || ci >= ConflictMark.Length || ConflictMark[ci])
+            return;
+        ConflictMark[ci] = true;
+        if (count < ConflictClasses.Length)
+            ConflictClasses[count] = ci;
+        count++;
+    }
+
+    internal bool IsConflictClass(int ci)
+        => ci >= 0 && ci < ConflictMark.Length && ConflictMark[ci];
+
     internal string Summary()
     {
         long estsPerSec = TotalMs > 0 ? TotalSteps * 1000 / TotalMs : 0;
         return $"calls={Calls} steps={TotalSteps} validSteps={ValidSteps} acc={Accepted} " +
                $"evalsPerSec={estsPerSec} commits={Commits} changedCls={ChangedClasses} " +
-               $"reheats={Reheats} bestEst={LastBestEst} ms={TotalMs}";
+               $"reheats={Reheats} bestEst={LastBestEst} ms={TotalMs} " +
+               $"p1Steps={P1Steps} p1Infeas={P1InfeasStart}->{P1InfeasBest} p1Ms={P1Ms} " +
+               $"p1Reheats={P1Reheats}";
     }
 }

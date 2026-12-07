@@ -863,6 +863,20 @@ public class GeneticScheduleAlgorithmUnit
             }
         }
 
+        /// <summary>
+        /// Drops an open block without crediting the controller. Used when the schedule fell
+        /// into the infeasible Phase-1 regime: the score delta of that transition is not a
+        /// meaningful block reward for any arm.
+        /// </summary>
+        private void AbortMetaBlock()
+        {
+            _metaBlockOpen = false;
+            _metaBlockArm = -1;
+            _metaPrimaryPending = false;
+            _metaPrimaryMeasured = false;
+            _metaBlockFills = 0;
+        }
+
         // ── Крок 1 (JOINT-CLASS-META-PLAN): Adaptive Fast Filler / Early Block Close ──
         // На lums OP:9..12 спалювали 94 % бюджету блоку з нульовою нагородою (OP:11 — 49 мс,
         // OP:12 — 160 мс на виклик), а на tg ті самі оператори коштують 0.06–1.56 мс і дають
@@ -1100,6 +1114,24 @@ public class GeneticScheduleAlgorithmUnit
             if (MetaSolverActive && !_collectingStrategicAction)
             {
                 _itcMeta = individual.ItcEvaluatorOrNull != null;
+                if (_itcMeta)
+                {
+                    // Phase 1: an infeasible schedule has no point in spending time on
+                    // OP:14/15/18 (they all require a hard/room-clean state). Route every
+                    // block to OP:20 until the detached shadow reaches 0/0; then the normal
+                    // OnlineJevJepaMetaController takes over again.
+                    var infEval = individual.ItcEvaluatorOrNull;
+                    if (infEval != null)
+                    {
+                        infEval.FlushDirtyInScan();
+                        if (infEval.CurrentHardViolations > 0 || infEval.CurrentRoomConflicts > 0)
+                        {
+                            if (_metaBlockOpen)
+                                AbortMetaBlock();
+                            return 20;
+                        }
+                    }
+                }
                 long nowTs = System.Diagnostics.Stopwatch.GetTimestamp();
                 // 2C: середина блоку — віддаємо дешеву добивку, поки не вичерпано бюджет;
                 // саме це вирівнює час ручок (0.5 мс OP:9..12 проти 25 мс OP:14/OP:13).
@@ -3120,9 +3152,14 @@ public class GeneticScheduleAlgorithmUnit
         /// </summary>
         internal void PopulationItcClassJointBurst(Individual individual, List<Individual> output)
         {
-            if (individual.ItcEvaluatorOrNull == null)
+            var ev = individual.ItcEvaluatorOrNull;
+            if (ev == null)
                 return;
-            int budgetMs = MetaBlockBudgetMsFor(itc: true, arm: 5);
+            ev.FlushDirtyInScan();
+            bool infeasible = ev.CurrentHardViolations > 0 || ev.CurrentRoomConflicts > 0;
+            // Phase 1 gets a longer 45 ms block: the whole schedule is repaired inside the
+            // detached shadow, one full block per routing decision (no fills, no other arms).
+            int budgetMs = infeasible ? 45 : MetaBlockBudgetMsFor(itc: true, arm: 5);
             int stepCap = Parameters.ItcDeterministicEnabled
                 ? Services.CheapEval.ItcJointBurstState.DeterministicStepCap
                 : 0;

@@ -35,8 +35,12 @@ public partial class Individual
         st.EnsureCapacity(model);
 
         int entryEst = eval.Estimate();
-        if (eval.CurrentHardViolations != 0 || eval.CurrentRoomConflicts != 0)
+        bool infeasible = eval.CurrentHardViolations != 0 || eval.CurrentRoomConflicts != 0;
+        if (infeasible)
+        {
+            RunPhase1(st, eval, model, rng, budgetMs, stepCap);
             return;
+        }
 
         if (st.Shadow == null)
         {
@@ -86,7 +90,22 @@ public partial class Individual
 
             int roll = rng.Next(100);
             int after;
-            if (roll < 45)
+            bool hasGroups = model.HardSameRoomMembers.Length > 0;
+            if (hasGroups)
+            {
+                // 12 % group-aware move, the rest of the portfolio is the single-class set.
+                if (roll < 12)
+                    after = TryBurstHardSameRoomMove(st, shadow, model, rng, phase1: false);
+                else if (roll < 52)
+                    after = TryBurstRelocate(st, shadow, model, rng);
+                else if (roll < 70)
+                    after = TryBurstRoomMove(st, shadow, model, rng);
+                else if (roll < 92)
+                    after = TryBurstTwoClass(st, shadow, model, rng);
+                else
+                    after = TryBurstMiniRuin(st, shadow, model, rng);
+            }
+            else if (roll < 45)
                 after = TryBurstRelocate(st, shadow, model, rng);
             else if (roll < 65)
                 after = TryBurstRoomMove(st, shadow, model, rng);
@@ -236,7 +255,8 @@ public partial class Individual
     /// intermediate room collision in <c>assignedClassrooms</c> (see TryItcTimeSwapApply).
     /// </summary>
     private void CommitBurst(
-        ItcJointBurstState st, ItcIncrementalEvaluator eval, ItcProblemModel model)
+        ItcJointBurstState st, ItcIncrementalEvaluator eval, ItcProblemModel model,
+        bool rebuildFullRoomIndex = false)
     {
         var changed = st.Changed;
         changed.Clear();
@@ -281,26 +301,48 @@ public partial class Individual
         foreach (var t in trackers)
             SetSlotUnAssigned(t);
 
+        // An infeasible seed may carry duplicate (date, pair, room) claims, so the
+        // single-winner assignedClassrooms map can throw while an exact room is written.
+        // Suppress the collision here and rebuild the whole index once after the writes
+        // (Phase-1 repairs always take this path; Phase 2 keeps the O(#changed) repair).
+        _roomIndexThrowSuppressed++;
         int stateCount = 0;
-        for (int i = 0; i < changed.Count; i++)
+        try
         {
-            int ci = changed[i];
-            int k = st.BestTime[ci];
-            int r = st.BestRoom[ci];
-            var arr = eval.GetClassTrackers(ci);
-            if (!model.TryGetCandidateDomains(k, st.Domains.AsSpan(0, arr.Length)))
-                return;
-            var dto = r >= 0 ? eval.GetRoomDto(r) : null;
-            for (int j = 0; j < arr.Length; j++)
+            for (int i = 0; i < changed.Count; i++)
             {
-                arr[j].ScheduleSlot.Classroom = dto;
-                SetSlotAssignedGenetic(arr[j], st.Domains[j]);
+                int ci = changed[i];
+                int k = st.BestTime[ci];
+                int r = st.BestRoom[ci];
+                var arr = eval.GetClassTrackers(ci);
+                if (!model.TryGetCandidateDomains(k, st.Domains.AsSpan(0, arr.Length)))
+                    return;
+                var dto = r >= 0 ? eval.GetRoomDto(r) : null;
+                for (int j = 0; j < arr.Length; j++)
+                {
+                    arr[j].ScheduleSlot.Classroom = dto;
+                    SetSlotAssignedGenetic(arr[j], st.Domains[j]);
+                }
+                st.AllStates[stateCount++] = (ci, k, r);
             }
-            st.AllStates[stateCount++] = (ci, k, r);
+        }
+        finally
+        {
+            _roomIndexThrowSuppressed--;
         }
 
         eval.ApplyClassStatesExact(st.AllStates.AsSpan(0, stateCount));
-        RepairRoomIndexEntries(trackers);
+        if (rebuildFullRoomIndex)
+        {
+            // iku's seed carries 0 classrooms: not only the repaired classes but every
+            // assigned slot needs its evaluator room in the DTO, or the owner index/consistency
+            // probe stays split forever. This is the same export the run does at FINISH.
+            eval.ApplyRoomsToOwnerAndRebuildIndex();
+        }
+        else
+        {
+            RepairRoomIndexEntries(trackers);
+        }
         currentEstimation = eval.Estimate();
         st.Commits++;
         st.ChangedClasses += changed.Count;
@@ -375,7 +417,9 @@ public partial class Individual
         ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng)
     {
         int ci = PickBurstRoomClass(st, model, rng);
-        if (ci < 0 || model.HardSyncGroup[ci] >= 0 || model.HardSameRoomGroup[ci] >= 0)
+        // HardSyncGroup is a *time* relation (SameDays/SameTime/SameStart/SameWeeks); a
+        // room-only move cannot violate it. Only HardSameRoom needs the group-aware Move E.
+        if (ci < 0 || model.HardSameRoomGroup[ci] >= 0)
             return BurstNoMove;
 
         int curK = shadow.GetChosenTime(ci);
@@ -399,7 +443,7 @@ public partial class Individual
         if (st.Blockers.Count != 1)
             return BurstNoMove;
         int cj = st.Blockers[0];
-        if (cj == ci || model.HardSyncGroup[cj] >= 0 || model.HardSameRoomGroup[cj] >= 0)
+        if (cj == ci || model.HardSameRoomGroup[cj] >= 0)
             return BurstNoMove;
         int kj = shadow.GetChosenTime(cj);
         if (kj < 0)
@@ -956,6 +1000,758 @@ public partial class Individual
         st.LastMoveCount = count;
         shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, count));
         return shadow.CurrentScalarScore();
+    }
+
+    // ── Phase 1: class-level feasibility-first inside the detached shadow ─────
+
+    /// <summary>
+    /// Repairs an infeasible individual entirely inside the detached evaluator. Nothing is
+    /// written to the Individual while <c>BestInfeas &gt; 0</c>; the single commit happens when
+    /// the shadow reaches zero hard/room violations, with a full classroom-index rebuild.
+    /// </summary>
+    private void RunPhase1(
+        ItcJointBurstState st, ItcIncrementalEvaluator eval, ItcProblemModel model,
+        Random rng, int budgetMs, int stepCap)
+    {
+        if (st.Shadow == null)
+        {
+            st.Shadow = eval.CloneDetached();
+            st.P1InfeasStart = st.Shadow.CurrentInfeasibility(model.NrWeeks);
+            st.BestInfeas = st.P1InfeasStart;
+            st.P1InfeasBest = st.BestInfeas;
+            st.BestSoft = st.Shadow.CurrentSoftCost();
+            st.BestEst = st.Shadow.CurrentScalarScore();
+            st.Shadow.CopyChosenState(st.BestTime, st.BestRoom);
+            Array.Fill(st.P1Hist, st.P1InfeasStart);
+            st.P1Steps = 0;
+            st.P1SinceBest = 0;
+            st.RefreshConflicts(st.Shadow, model);
+        }
+        else if (st.BestInfeas == 0)
+        {
+            // A feasible shadow best was found but the commit did not land (e.g. a
+            // seed-matching validation failure): retry the commit before repairing again.
+            CommitPhase1(st, eval, model);
+            if (st.BestInfeas == 0)
+                return;
+        }
+
+        var shadow = st.Shadow;
+        long curInfeas = shadow.CurrentInfeasibility(model.NrWeeks);
+        long curSoft = shadow.CurrentSoftCost();
+        if (st.BestInfeas == long.MaxValue)
+        {
+            st.BestInfeas = curInfeas;
+            st.BestSoft = curSoft;
+            st.BestEst = shadow.CurrentScalarScore();
+            shadow.CopyChosenState(st.BestTime, st.BestRoom);
+            Array.Fill(st.P1Hist, curInfeas);
+        }
+
+        long t0 = Stopwatch.GetTimestamp();
+        bool stepBounded = stepCap > 0;
+        long deadline = stepBounded || Parameters?.ItcDeterministicEnabled == true
+            ? long.MaxValue
+            : t0 + budgetMs * Stopwatch.Frequency / 1000;
+        int limit = stepBounded ? stepCap : int.MaxValue;
+        int local = 0;
+        int sinceConflict = 0;
+        bool hasGroups = model.HardSameRoomMembers.Length > 0;
+
+        while (local < limit)
+        {
+            if (deadline != long.MaxValue && (local & 15) == 0 &&
+                Stopwatch.GetTimestamp() >= deadline)
+                break;
+            if (sinceConflict >= ItcJointBurstState.P1ConflictRefreshEvery)
+            {
+                st.RefreshConflicts(shadow, model);
+                sinceConflict = 0;
+            }
+
+            int roll = rng.Next(100);
+            int after;
+            if (hasGroups && roll < 15)
+                after = TryBurstHardSameRoomMove(st, shadow, model, rng, phase1: true);
+            else if (roll < 45)
+                after = TryP1Relocate(st, shadow, model, rng);
+            else if (roll < 60)
+                after = TryP1RoomMove(st, shadow, model, rng);
+            else if (roll < 75)
+                after = TryP1TwoClass(st, shadow, model, rng);
+            else
+                after = TryP1Ruin(st, shadow, model, rng);
+
+            int v = (int)(st.P1Steps % ItcJointBurstState.P1LahcLength);
+            if (after != BurstNoMove)
+            {
+                long infeas = shadow.CurrentInfeasibility(model.NrWeeks);
+                long soft = shadow.CurrentSoftCost();
+                bool accept = infeas < curInfeas ||
+                              infeas <= st.P1Hist[v] ||
+                              (infeas == curInfeas && soft <= curSoft);
+                if (accept)
+                {
+                    curInfeas = infeas;
+                    curSoft = soft;
+                    st.P1Hist[v] = infeas;
+                    if (infeas < st.BestInfeas ||
+                        (infeas == st.BestInfeas && soft < st.BestSoft))
+                    {
+                        st.BestInfeas = infeas;
+                        st.BestSoft = soft;
+                        st.BestEst = shadow.CurrentScalarScore();
+                        shadow.CopyChosenState(st.BestTime, st.BestRoom);
+                        st.P1InfeasBest = infeas;
+                        st.P1SinceBest = 0;
+                        st.RefreshConflicts(shadow, model);
+                        sinceConflict = 0;
+                        if (infeas == 0)
+                        {
+                            CommitPhase1(st, eval, model);
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        st.P1SinceBest++;
+                    }
+                }
+                else
+                {
+                    shadow.RestoreClassStatesExact(st.MoveOld.AsSpan(0, st.LastMoveCount));
+                    st.P1SinceBest++;
+                }
+            }
+
+            st.P1Steps++;
+            local++;
+            sinceConflict++;
+
+            if (st.P1SinceBest >= ItcJointBurstState.P1ReheatAfterSteps)
+            {
+                curInfeas = ReheatPhase1(st, shadow, model, rng);
+                curSoft = shadow.CurrentSoftCost();
+                if (curInfeas == 0)
+                {
+                    CommitPhase1(st, eval, model);
+                    break;
+                }
+            }
+        }
+
+        long ms = (Stopwatch.GetTimestamp() - t0) * 1000 / Stopwatch.Frequency;
+        st.Calls++;
+        st.P1Calls++;
+        st.P1Ms += ms;
+        st.TotalSteps += local;
+        st.TotalMs += ms;
+        st.LastBestEst = st.BestEst;
+    }
+
+    private void CommitPhase1(
+        ItcJointBurstState st, ItcIncrementalEvaluator eval, ItcProblemModel model)
+    {
+        var shadow = st.Shadow!;
+        int n = model.ClassCount;
+        for (int ci = 0; ci < n; ci++)
+            st.AllStates[ci] = (ci, st.BestTime[ci], st.BestRoom[ci]);
+        shadow.RestoreClassStatesExact(st.AllStates.AsSpan(0, n));
+
+        if (shadow.CurrentInfeasibility(model.NrWeeks) != 0)
+            return;
+
+        st.BestEst = shadow.CurrentScalarScore();
+        CommitBurst(st, eval, model, rebuildFullRoomIndex: true);
+        st.BestInfeas = shadow.CurrentInfeasibility(model.NrWeeks);
+        st.P1InfeasBest = st.BestInfeas;
+        if (st.BestInfeas == 0)
+        {
+            Array.Fill(st.LahcHist, st.BestEst);
+            st.StepsSinceBest = 0;
+            st.P1SinceBest = 0;
+            // The seed may have entered with an empty/conflicting classroom index (iku's
+            // seed carries no rooms). The commit just exported every evaluator room and
+            // rebuilt assignedClassrooms, so restart the probe at the feasible transition:
+            // the pre-repair splits belong to the infeasible seed, not to the new schedule.
+            ItcConsistency.Reset();
+        }
+    }
+
+    private static long ReheatPhase1(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng)
+    {
+        int n = model.ClassCount;
+        for (int ci = 0; ci < n; ci++)
+            st.AllStates[ci] = (ci, st.BestTime[ci], st.BestRoom[ci]);
+        shadow.RestoreClassStatesExact(st.AllStates.AsSpan(0, n));
+        st.RefreshConflicts(shadow, model);
+
+        long threshold = st.BestInfeas + 2L * model.NrWeeks;
+        Array.Fill(st.P1Hist, threshold);
+        int tries = 4 + rng.Next(5);
+        for (int i = 0; i < tries; i++)
+        {
+            int after = TryP1Relocate(st, shadow, model, rng);
+            if (after == BurstNoMove)
+                continue;
+            long infeas = shadow.CurrentInfeasibility(model.NrWeeks);
+            if (infeas <= threshold)
+            {
+                if (infeas < st.BestInfeas)
+                {
+                    st.BestInfeas = infeas;
+                    st.P1InfeasBest = infeas;
+                    st.BestSoft = shadow.CurrentSoftCost();
+                    st.BestEst = shadow.CurrentScalarScore();
+                    shadow.CopyChosenState(st.BestTime, st.BestRoom);
+                }
+            }
+            else
+            {
+                shadow.RestoreClassStatesExact(st.MoveOld.AsSpan(0, st.LastMoveCount));
+            }
+        }
+
+        st.P1SinceBest = 0;
+        st.P1Reheats++;
+        return shadow.CurrentInfeasibility(model.NrWeeks);
+    }
+
+    // ── Phase 1 moves (conflicts allowed; the InfeasMetric decides) ──────────
+
+    private static int TryP1Relocate(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng)
+    {
+        int ci = PickP1Class(st, model, rng);
+        if (ci < 0)
+            return BurstNoMove;
+        int oldK = shadow.GetChosenTime(ci);
+        int oldR = shadow.GetChosenRoom(ci);
+        if (oldK < 0)
+            return BurstNoMove;
+        int lo = model.CandOff[ci];
+        int hi = model.CandOff[ci + 1];
+        if (hi - lo <= 1)
+            return BurstNoMove;
+
+        int bestK = -1;
+        int bestR = -1;
+        long bestKey = long.MaxValue;
+        for (int t = 0; t < 6; t++)
+        {
+            int k = lo + rng.Next(hi - lo);
+            if (k == oldK)
+                continue;
+            if (model.HasRoom[ci] && model.CandAllRoomsBlocked[k])
+                continue;
+            int r = -1;
+            int conf = 0;
+            if (model.HasRoom[ci])
+            {
+                r = shadow.FindBestRoomIgnoring(ci, k, null, out conf);
+                if (r < 0)
+                    continue;
+            }
+            long key = (long)conf * 1_000_000L
+                     + (r >= 0 ? model.GetClassRoomPen(ci, r) : 0);
+            if (key < bestKey)
+            {
+                bestKey = key;
+                bestK = k;
+                bestR = r;
+            }
+        }
+        if (bestK < 0)
+            return BurstNoMove;
+        return ApplyBurstSingleJointMove(st, shadow, ci, oldK, oldR, bestK, bestR);
+    }
+
+    private static int TryP1RoomMove(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng)
+    {
+        int ci = PickP1Class(st, model, rng);
+        if (ci < 0 || !model.HasRoom[ci])
+            return BurstNoMove;
+        int curK = shadow.GetChosenTime(ci);
+        int curR = shadow.GetChosenRoom(ci);
+        if (curK < 0 || model.CandAllRoomsBlocked[curK])
+            return BurstNoMove;
+
+        int r = shadow.FindBestRoomIgnoring(ci, curK, null, out _);
+        if (r < 0)
+            return BurstNoMove;
+        if (r == curR)
+        {
+            var rooms = model.CandAllowedRooms[curK];
+            if (rooms.Length <= 1)
+                return BurstNoMove;
+            int pick = rng.Next(rooms.Length);
+            r = rooms[pick];
+            if (r == curR)
+                r = rooms[(pick + 1) % rooms.Length];
+            if (r == curR)
+                return BurstNoMove;
+        }
+        return ApplyBurstSingleRoomMove(st, shadow, ci, curK, curR, r);
+    }
+
+    private static int TryP1TwoClass(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng)
+    {
+        int ci = PickP1Class(st, model, rng);
+        if (ci < 0 || !model.HasRoom[ci])
+            return BurstNoMove;
+        int curK = shadow.GetChosenTime(ci);
+        int curR = shadow.GetChosenRoom(ci);
+        if (curK < 0 || model.CandAllRoomsBlocked[curK])
+            return BurstNoMove;
+
+        int rA = shadow.FindBestRoomIgnoring(ci, curK, null, out _);
+        if (rA < 0)
+            return BurstNoMove;
+        if (rA == curR)
+        {
+            var rooms = model.CandAllowedRooms[curK];
+            if (rooms.Length <= 1)
+                return BurstNoMove;
+            int pick = rng.Next(rooms.Length);
+            rA = rooms[pick];
+            if (rA == curR)
+                rA = rooms[(pick + 1) % rooms.Length];
+            if (rA == curR)
+                return BurstNoMove;
+        }
+
+        shadow.GetRoomOverlappingClasses(ci, curK, rA, st.Blockers);
+        if (st.Blockers.Count == 0)
+            return ApplyBurstSingleRoomMove(st, shadow, ci, curK, curR, rA);
+
+        int cj = st.Blockers[rng.Next(st.Blockers.Count)];
+        if (cj == ci || model.HardSameRoomGroup[cj] >= 0)
+            return BurstNoMove;
+        int kj = shadow.GetChosenTime(cj);
+        if (kj < 0)
+            return BurstNoMove;
+
+        st.Ignored.Clear();
+        st.Ignored.Add(ci);
+        st.Ignored.Add(cj);
+        int rB = FindBurstFreeRoom(shadow, model, cj, kj, st.Ignored, -1);
+        if (rB < 0 && model.HasRoom[cj])
+        {
+            // Phase 1 deliberately accepts a room with remaining overlaps; the metric
+            // decides whether the trade reduces the global conflict count.
+            rB = shadow.FindBestRoomIgnoring(cj, kj, st.Ignored, out _);
+            if (rB < 0)
+                return BurstNoMove;
+        }
+
+        st.MoveOld[0] = (ci, curK, curR);
+        st.MoveOld[1] = (cj, kj, shadow.GetChosenRoom(cj));
+        st.MoveNew[0] = (ci, curK, rA);
+        st.MoveNew[1] = (cj, kj, rB);
+        st.LastMoveCount = 2;
+        shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, 2));
+        return shadow.CurrentScalarScore();
+    }
+
+    private static int TryP1Ruin(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng)
+    {
+        int anchor = PickP1Class(st, model, rng);
+        if (anchor < 0)
+            return BurstNoMove;
+        int anchorK = shadow.GetChosenTime(anchor);
+        if (anchorK < 0)
+            return BurstNoMove;
+
+        var ruin = st.RuinList;
+        ruin.Clear();
+        st.Ignored.Clear();
+        st.Ignored.Add(anchor);
+        ruin.Add(anchor);
+
+        int anchorR = shadow.GetChosenRoom(anchor);
+        if (anchorR >= 0)
+        {
+            shadow.GetRoomOverlappingClasses(anchor, anchorK, anchorR, st.Blockers);
+            for (int i = 0; i < st.Blockers.Count && ruin.Count < 3; i++)
+            {
+                int b = st.Blockers[i];
+                if (b != anchor && st.Ignored.Add(b) && model.HardSameRoomGroup[b] < 0)
+                    ruin.Add(b);
+            }
+        }
+        while (ruin.Count < 4 && rng.Next(100) < 70)
+        {
+            int b = PickP1Class(st, model, rng);
+            if (b < 0 || !st.Ignored.Add(b) || model.HardSameRoomGroup[b] >= 0)
+                break;
+            ruin.Add(b);
+        }
+        if (ruin.Count < 2)
+            return BurstNoMove;
+
+        int count = 0;
+        for (int i = 0; i < ruin.Count; i++)
+        {
+            int ci = ruin[i];
+            int oldK = shadow.GetChosenTime(ci);
+            int oldR = shadow.GetChosenRoom(ci);
+            if (oldK < 0)
+                return BurstNoMove;
+            st.RuinSnap[i] = (ci, oldK, oldR);
+            st.MoveOld[i] = (ci, oldK, oldR);
+
+            int lo = model.CandOff[ci];
+            int hi = model.CandOff[ci + 1];
+            int bestK = oldK;
+            int bestR = oldR;
+            long bestKey = long.MaxValue;
+            for (int t = 0; t < 5; t++)
+            {
+                int k;
+                if (t == 0)
+                {
+                    k = oldK;
+                }
+                else
+                {
+                    if (hi - lo <= 1)
+                        continue;
+                    k = lo + rng.Next(hi - lo);
+                    if (k == oldK)
+                        continue;
+                }
+                if (model.HasRoom[ci] && model.CandAllRoomsBlocked[k])
+                    continue;
+                int r = -1;
+                int conf = 0;
+                if (model.HasRoom[ci])
+                {
+                    r = shadow.FindBestRoomIgnoring(ci, k, null, out conf);
+                    if (r < 0)
+                        continue;
+                }
+                long key = (long)conf * 1_000_000L
+                         + (r >= 0 ? model.GetClassRoomPen(ci, r) : 0);
+                if (key < bestKey)
+                {
+                    bestKey = key;
+                    bestK = k;
+                    bestR = r;
+                }
+            }
+            st.MoveNew[i] = (ci, bestK, bestR);
+            count++;
+        }
+
+        st.LastMoveCount = count;
+        shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, count));
+        return shadow.CurrentScalarScore();
+    }
+
+    private static int PickP1Class(ItcJointBurstState st, ItcProblemModel model, Random rng)
+    {
+        if (st.ConflictCount > 0 && rng.Next(100) < 85)
+            return st.ConflictClasses[rng.Next(st.ConflictCount)];
+        return rng.Next(model.ClassCount);
+    }
+
+    // ── Move E: atomic HardSameRoom group moves ───────────────────────────────
+
+    /// <summary>
+    /// Group-aware move for hard SameRoom components: either the whole component changes
+    /// to another common room (evicting at most one external blocker per member), or one
+    /// member changes time while keeping the common room. Atomic by construction, so the
+    /// group invariant is never broken in an intermediate state.
+    /// </summary>
+    internal static int TryBurstHardSameRoomMove(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        Random rng, bool phase1)
+    {
+        int groupCount = model.HardSameRoomMembers.Length;
+        if (groupCount == 0)
+            return BurstNoMove;
+        int g = PickHardSameRoomGroup(st, shadow, model, rng, phase1);
+        if (g < 0)
+            return BurstNoMove;
+        var members = model.HardSameRoomMembers[g];
+        var common = model.HardSameRoomCommonRooms[g];
+        if (members.Length < 2 || common.Length == 0)
+            return BurstNoMove;
+
+        if (rng.Next(100) < 50)
+            return TryBurstGroupRoomChange(st, shadow, model, rng, g, members, common, phase1);
+        return TryBurstGroupMemberTimeShift(st, shadow, model, rng, members, phase1);
+    }
+
+    private static int PickHardSameRoomGroup(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        Random rng, bool phase1)
+    {
+        int count = model.HardSameRoomMembers.Length;
+        if (count == 0)
+            return -1;
+        int pick = -1;
+        int seen = 0;
+        for (int g = 0; g < count; g++)
+        {
+            var members = model.HardSameRoomMembers[g];
+            int r0 = shadow.GetChosenRoom(members[0]);
+            bool prefer = false;
+            for (int i = 0; i < members.Length; i++)
+            {
+                int m = members[i];
+                int r = shadow.GetChosenRoom(m);
+                if (phase1)
+                {
+                    if (st.IsConflictClass(m) || r < 0 || r != r0)
+                    {
+                        prefer = true;
+                        break;
+                    }
+                }
+                else if (r < 0 || r != r0 ||
+                         model.GetClassRoomPen(m, r) > model.MinRoomPen[m])
+                {
+                    prefer = true;
+                    break;
+                }
+            }
+            if (!prefer)
+                continue;
+            seen++;
+            if (rng.Next(seen) == 0)
+                pick = g;
+        }
+        return pick >= 0 ? pick : rng.Next(count);
+    }
+
+    private static int TryBurstGroupRoomChange(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        Random rng, int g, int[] members, int[] common, bool phase1)
+    {
+        int curR = shadow.GetChosenRoom(members[0]);
+        bool allInCur = true;
+        for (int i = 1; i < members.Length; i++)
+        {
+            if (shadow.GetChosenRoom(members[i]) != curR)
+            {
+                allInCur = false;
+                break;
+            }
+        }
+
+        int target = -1;
+        long bestSum = long.MaxValue;
+        for (int ri = 0; ri < common.Length; ri++)
+        {
+            int r = common[ri];
+            if (r == curR && allInCur)
+                continue;
+            bool allowed = true;
+            long sum = 0;
+            for (int i = 0; i < members.Length; i++)
+            {
+                int k = shadow.GetChosenTime(members[i]);
+                if (k < 0 || model.CandAllRoomsBlocked[k] ||
+                    Array.IndexOf(model.CandAllowedRooms[k], r) < 0)
+                {
+                    allowed = false;
+                    break;
+                }
+                int pen = model.GetClassRoomPen(members[i], r);
+                if (pen < 0)
+                {
+                    allowed = false;
+                    break;
+                }
+                sum += pen;
+            }
+            if (allowed && sum < bestSum)
+            {
+                bestSum = sum;
+                target = r;
+            }
+        }
+        if (target < 0)
+            return BurstNoMove;
+
+        int count = 0;
+        st.Ignored.Clear();
+        for (int i = 0; i < members.Length; i++)
+        {
+            int m = members[i];
+            int k = shadow.GetChosenTime(m);
+            st.Ignored.Add(m);
+            st.MoveOld[count] = (m, k, shadow.GetChosenRoom(m));
+            st.MoveNew[count] = (m, k, target);
+            count++;
+        }
+
+        for (int i = 0; i < members.Length; i++)
+        {
+            int m = members[i];
+            int k = shadow.GetChosenTime(m);
+            shadow.GetRoomOverlappingClasses(m, k, target, st.Blockers2);
+            for (int bi = 0; bi < st.Blockers2.Count; bi++)
+            {
+                int cj = st.Blockers2[bi];
+                if (cj == m || st.Ignored.Contains(cj))
+                    continue;
+                if (model.HardSameRoomGroup[cj] >= 0)
+                    return BurstNoMove;
+                if (count >= st.MoveNew.Length)
+                    return BurstNoMove;
+                int kj = shadow.GetChosenTime(cj);
+                if (kj < 0)
+                    return BurstNoMove;
+                int rB = FindBurstFreeRoom(shadow, model, cj, kj, st.Ignored, -1);
+                if (rB < 0 && model.HasRoom[cj])
+                {
+                    int lo = model.CandOff[cj];
+                    int hi = model.CandOff[cj + 1];
+                    for (int t = 0; t < 3 && hi > lo; t++)
+                    {
+                        int kB = lo + rng.Next(hi - lo);
+                        if (kB == kj)
+                            continue;
+                        if (model.CandAllRoomsBlocked[kB])
+                            continue;
+                        if (!phase1 && !shadow.AreHardTimePairsSatisfied(cj, kB, st.Ignored, null))
+                            continue;
+                        int rB2 = FindBurstFreeRoom(shadow, model, cj, kB, st.Ignored, -1);
+                        if (rB2 < 0)
+                            continue;
+                        rB = rB2;
+                        kj = kB;
+                        break;
+                    }
+                }
+                if (rB < 0 && model.HasRoom[cj])
+                    return BurstNoMove;
+                st.Ignored.Add(cj);
+                st.MoveOld[count] = (cj, kj, shadow.GetChosenRoom(cj));
+                st.MoveNew[count] = (cj, kj, rB);
+                count++;
+            }
+        }
+
+        st.LastMoveCount = count;
+        shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, count));
+        return shadow.CurrentScalarScore();
+    }
+
+    private static int TryBurstGroupMemberTimeShift(
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        Random rng, int[] members, bool phase1)
+    {
+        int ci = -1;
+        int seen = 0;
+        for (int i = 0; i < members.Length; i++)
+        {
+            int m = members[i];
+            int r = shadow.GetChosenRoom(m);
+            bool prefer = phase1
+                ? st.IsConflictClass(m) || r < 0
+                : r < 0 || model.GetClassRoomPen(m, r) > model.MinRoomPen[m];
+            if (!prefer)
+                continue;
+            seen++;
+            if (rng.Next(seen) == 0)
+                ci = m;
+        }
+        if (ci < 0)
+            ci = members[rng.Next(members.Length)];
+
+        int curK = shadow.GetChosenTime(ci);
+        if (curK < 0)
+            return BurstNoMove;
+        int curR = shadow.GetChosenRoom(ci);
+        if (curR < 0)
+        {
+            for (int i = 0; i < members.Length; i++)
+            {
+                int r = shadow.GetChosenRoom(members[i]);
+                if (r >= 0)
+                {
+                    curR = r;
+                    break;
+                }
+            }
+            if (curR < 0)
+                return BurstNoMove;
+        }
+
+        int lo = model.CandOff[ci];
+        int hi = model.CandOff[ci + 1];
+        if (hi - lo <= 1)
+            return BurstNoMove;
+
+        for (int t = 0; t < 6; t++)
+        {
+            int k = lo + rng.Next(hi - lo);
+            if (k == curK)
+                continue;
+            if (model.CandAllRoomsBlocked[k])
+                continue;
+            if (Array.IndexOf(model.CandAllowedRooms[k], curR) < 0)
+                continue;
+            if (!phase1 && !shadow.AreHardTimePairsSatisfied(ci, k))
+                continue;
+
+            shadow.GetRoomOverlappingClasses(ci, k, curR, st.Blockers);
+            if (st.Blockers.Count == 0)
+                return ApplyBurstSingleJointMove(
+                    st, shadow, ci, curK, shadow.GetChosenRoom(ci), k, curR);
+            if (st.Blockers.Count != 1)
+                continue;
+
+            int cj = st.Blockers[0];
+            if (cj == ci || model.HardSameRoomGroup[cj] >= 0)
+                continue;
+            int kj = shadow.GetChosenTime(cj);
+            if (kj < 0)
+                continue;
+
+            st.Ignored.Clear();
+            st.Ignored.Add(ci);
+            st.Ignored.Add(cj);
+            int rB = FindBurstFreeRoom(shadow, model, cj, kj, st.Ignored, curR);
+            if (rB < 0 && model.HasRoom[cj])
+            {
+                int cjLo = model.CandOff[cj];
+                int cjHi = model.CandOff[cj + 1];
+                for (int q = 0; q < 4 && cjHi > cjLo; q++)
+                {
+                    int kB = cjLo + rng.Next(cjHi - cjLo);
+                    if (kB == kj || (model.HasRoom[cj] && model.CandAllRoomsBlocked[kB]))
+                        continue;
+                    if (!phase1 &&
+                        !shadow.AreHardTimePairsSatisfied(cj, kB, st.Ignored, null))
+                        continue;
+                    int rB2 = FindBurstFreeRoom(shadow, model, cj, kB, st.Ignored, curR);
+                    if (rB2 < 0)
+                        continue;
+                    rB = rB2;
+                    kj = kB;
+                    break;
+                }
+            }
+            if (rB < 0 && model.HasRoom[cj])
+                continue;
+
+            st.MoveOld[0] = (ci, curK, shadow.GetChosenRoom(ci));
+            st.MoveOld[1] = (cj, kj, shadow.GetChosenRoom(cj));
+            st.MoveNew[0] = (ci, k, curR);
+            st.MoveNew[1] = (cj, kj, rB);
+            st.LastMoveCount = 2;
+            shadow.ApplyClassStatesExact(st.MoveNew.AsSpan(0, 2));
+            return shadow.CurrentScalarScore();
+        }
+        return BurstNoMove;
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
