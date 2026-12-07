@@ -5202,15 +5202,80 @@ public partial class Individual
 
             if (slot.ScheduleSlot.Classroom != null)
             {
-                foreach (var date in assignedClassrooms.Values)
-                foreach (var pair in date.Values)
+                var cls = slot.ScheduleSlot.Classroom;
+                var sDate = slot.ScheduleSlot.Date;
+                var sPair = slot.ScheduleSlot.PairNumber;
+                bool removed = false;
+                if (assignedClassrooms.TryGetValue(sDate, out var byPair) &&
+                    byPair.TryGetValue(sPair, out var byRoom))
                 {
-                    var classroomKeys = pair
-                        .Where(x => ReferenceEquals(x.Value, slot.ScheduleSlot))
-                        .Select(x => x.Key)
-                        .ToList();
-                    foreach (var classroom in classroomKeys)
-                        pair.Remove(classroom);
+                    if (byRoom.TryGetValue(cls, out var stored) && ReferenceEquals(stored, slot.ScheduleSlot))
+                    {
+                        byRoom.Remove(cls);
+                        removed = true;
+                    }
+                    else
+                    {
+                        ClassroomDTO? altKey = null;
+                        foreach (var kv in byRoom)
+                        {
+                            if (ReferenceEquals(kv.Value, slot.ScheduleSlot))
+                            {
+                                altKey = kv.Key;
+                                break;
+                            }
+                        }
+                        if (altKey != null)
+                        {
+                            byRoom.Remove(altKey);
+                            removed = true;
+                        }
+                    }
+                    if (removed)
+                    {
+                        if (byRoom.Count == 0)
+                            byPair.Remove(sPair);
+                        if (byPair.Count == 0)
+                            assignedClassrooms.Remove(sDate);
+                    }
+                }
+                if (!removed && _itcEvaluator == null && assignedClassrooms.Count > 0)
+                {
+                    DateTime? emptyDate = null;
+                    int emptyPair = -1;
+                    foreach (var dateKv in assignedClassrooms)
+                    {
+                        foreach (var pairKv in dateKv.Value)
+                        {
+                            ClassroomDTO? staleKey = null;
+                            foreach (var roomKv in pairKv.Value)
+                            {
+                                if (ReferenceEquals(roomKv.Value, slot.ScheduleSlot))
+                                {
+                                    staleKey = roomKv.Key;
+                                    break;
+                                }
+                            }
+                            if (staleKey != null)
+                            {
+                                pairKv.Value.Remove(staleKey);
+                                if (pairKv.Value.Count == 0)
+                                    emptyPair = pairKv.Key;
+                                if (emptyPair >= 0)
+                                {
+                                    dateKv.Value.Remove(emptyPair);
+                                    if (dateKv.Value.Count == 0)
+                                        emptyDate = dateKv.Key;
+                                }
+                                removed = true;
+                                break;
+                            }
+                        }
+                        if (removed)
+                            break;
+                    }
+                    if (emptyDate.HasValue)
+                        assignedClassrooms.Remove(emptyDate.Value);
                 }
             }
 
