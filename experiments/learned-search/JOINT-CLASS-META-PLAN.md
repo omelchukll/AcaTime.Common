@@ -98,3 +98,34 @@
 - **Не пушити** без окремого підтвердження користувача; **не комітити** артефакти в `experiments/learned-search/data/`.
 - **macOS APFS git-регістр:** нові файли під `AcaTime.Algorithm.Genetic/` додавати в індекс під канонічним префіксом `Acatime.Algorithm.Genetic/...` через `git hash-object -w` + `git update-index --add --cacheinfo 100644,<sha>,Acatime.Algorithm.Genetic/<rel>`.
 - **Протокол замірів:** AC + `lowpowermode=0`, `1` потік, перевірка ITC через `direct score.py`; спершу швидкий 60-с чек (5–8 хв), жодних сліпих годинних прогонів.
+
+---
+
+## 5. Статус на `808bb07` та план наступних перевірок і розвитку
+
+### Досягнутий стан (`808bb07`, гілка `feat/joint-class-meta`)
+Усі 3 кроки + Етап Б реалізовано без жодного хардкоду розмірів (`grep 1500 = 0`):
+- **Двоярусна Online JEV-JEPA архітектура:** Макро-контролер `OnlineJevJepaMetaController` + Мікро-контролер `ItcBurstMicroPolicy` всередині `OP:20` (оновлюється кожні `512` валідних кроків за контекстом $\mathbf{z}_{\text{micro}} \in \mathbb{R}^8$, реально виміряною CPU-ціною кроків і дедуплікованим кредитом проривів) + `ItcBurstEscapeMemory` для кластерного виходу при `Reheat`.
+- **Ключові інфраструктурні прориви:** `OP:20` Persistent Class-Level Joint `(Time, Room)` LAHC Burst (`~60k–114k` кроків/с), **Lazy ITC Best Snapshot** (копіювання `int[ClassCount]` за мікросекунди замість клонування 37k слотів — скоротило `clone` на `iku` з `63.5 с` до `< 0.3 с`), **Cost-Gated Legacy ILS**, Phase-1 Feasibility-First та атомарні ходи `HardSameRoomGroup` (Move E) й `HardSyncGroup` (Move F).
+- **Якість і верифікація:** `152/152` тестів green, `0 warnings / 0 errors`, `DETERMINISTIC`, усі ITC-прогони підтверджені `direct score.py`: `exact=True`, `feasible=True`, `hard_violations=0`, `roomConf=0`, `drifts=0`, `ITC-CONSISTENCY failures=0`.
+- **Зафіксовані результати:**
+  - `tg-fal17` (60 с): `5,126` (`808bb07`; діапазон на гілці `4,858–5,176`) vs UniTime 2 год `5,817` best / `6,644` avg;
+  - `tg-spr18` (60 с): `19,648–20,008` vs UniTime 2 год `20,418` avg;
+  - `lums-fal17` (60 с): `433` (`808bb07`; діапазон на гілці `412–436`) vs UniTime 2 год `411.1` avg / `398` best;
+  - `lums-spr18` (60 с): `137` (`808bb07`; діапазон на гілці `126–137`) vs best known `95`;
+  - `iku-fal17`: допустимий за ~40 с з 0-room сіда, `31,330` за 180 с на `808bb07` (`29,093` за 600 с на `d3c9503`) vs UniTime 2 год `29,553` avg;
+  - `AcaTime A` (60 с): `1,618,910–1,689,570` (`arms=2`, перевага над `ga_base` збережена).
+
+### Перевірки перед заморозкою `v2.0-joint-class-meta` (коли буде стабільне живлення)
+1. **Unseen out-of-sample перевірка 6-го student-free інстансу (`iku-spr18_reduced.xml`, `2,782` класи):** прогнати бінарником `808bb07` без жодних змін коду (`6/6`).
+2. **Чиста статистична абляція (`ga_base` vs `op20_only` vs `ga_ucb` vs `jev_jepa_meta`)** + підтвердити 600-с прогін `iku-fal17` на `808bb07`.
+3. **Заморозка релізу:** злити `feat/joint-class-meta` у `learned-decision-models` і поставити тег `v2.0-joint-class-meta`.
+
+### Архітектурні ідеї наступного покоління (для Paper B та впровадження)
+1. **Симетрія на `AcaTime`:** винести легкий detached burst поверх `CheapEvaluationEngine` (аналог `OP:20` + `MICRO-JEPA` для серій `AcaTime`), щоб прискорити виробничий пошук так само, як `ITC`.
+2. **Популяція + Path Relinking / Crossover у L1-тіні:** тримати 2–4 паралельні detached-тіні `ItcIncrementalEvaluator` (~15 КБ кожна) і періодично схрещувати їх на рівні класів/кластерів — повертає справжній генетичний кросовер на швидкості мікросекунд.
+3. **Посилення `ItcBurstEscapeMemory`:** підняти ефективність керованих втеч із локальних басейнів при стагнації (реальні `escWins > 0` на робочих прогонах).
+4. **Production-інтеграція та модернізація до `.NET 10 LTS` (`../AcaTime` + `AcaTime.Common`):**
+   - Уніфікувати `<TargetFramework>` у `AcaTime.Common` (`net8.0`/`net9.0` → **`net10.0` LTS** до листопада 2028) та в `../AcaTime` (`Web.Api`, `Models`, `Postgre`, `Services`, `Tests`, `TritonImport` і `../AcaTime/AcaTime.Web.Api/Dockerfile` `sdk:10.0` / `aspnet:10.0` + EF Core / Npgsql 10.x).
+   - Оновити git-submodule `AcaTime.Common` у `../AcaTime` зі старого коміту `74595e7` на нову стабільну версію, перевірити Angular-білд, `docker-compose`, конфіги API/генератора (`CheapEvaluation=true` + перемикач між базовим ГА та Мета-солвером як безпечний fallback) перед деплоєм на факультетський сервер.
+5. **Post-PhD Future Work:** окремий модуль `StudentSectioner` для решти 24 студентських інстансів ITC-2019.
