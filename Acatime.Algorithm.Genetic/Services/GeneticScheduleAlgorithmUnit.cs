@@ -1687,7 +1687,6 @@ public class GeneticScheduleAlgorithmUnit
             long lastIlsMs = 0;
             long ilsStartedTs = 0;
             bool legacyIlsSuppressedByCost = false;
-            int ilsCostlySetups = 0;
 
 
             // GeneticOperations operations = new GeneticOperations();
@@ -2339,13 +2338,9 @@ public class GeneticScheduleAlgorithmUnit
                         long setupMs = (Stopwatch.GetTimestamp() - ilsSetupStartTs) *
                                        1000 / Stopwatch.Frequency;
                         if (setupMs > 25)
-                        {
-                            ilsCostlySetups++;
-                            if (ilsCostlySetups >= 2)
-                                legacyIlsSuppressedByCost = true;
-                            logger.LogInformation(
-                                $"ILS-SETUP: ms={setupMs} costly={ilsCostlySetups} suppress={legacyIlsSuppressedByCost}");
-                        }
+                            legacyIlsSuppressedByCost = true;
+                        logger.LogInformation(
+                            $"ILS-SETUP: ms={setupMs} suppress={legacyIlsSuppressedByCost}");
                     }
                 }
                 else if (ilsActive && --ilsIterationsLeft <= 0)

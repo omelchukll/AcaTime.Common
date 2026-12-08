@@ -21,14 +21,11 @@ internal sealed class ItcBurstMicroPolicy
 {
     internal const int Arms = 7;
     internal const int Dim = 8;
-    private const float Tau = 0.12f;
-    private const float PMin = 0.03f;
-    private const float PMax = 0.40f;
-    private const int RecentCap = 64;
-    private static readonly float[] WorkPrior =
-    {
-        1f, 1f, 1f / 1.5f, 1f / 2f, 1f / 6f, 1f / 2f, 1f / 2f,
-    };
+    private const float Tau = 0.22f;
+    private const float PMin = 0.05f;
+    private const float PMax = 0.38f;
+    private const int RecentCap = 8;
+    private static readonly float[] DetWork = { 1f, 1f, 3f, 3f, 25f, 4f, 5f };
 
     private readonly float[,] _w = new float[Arms, Dim];
     private readonly long[] _armEpochs = new long[Arms];
@@ -40,6 +37,7 @@ internal sealed class ItcBurstMicroPolicy
     private readonly float[] _relRate = new float[Arms];
     private readonly float[] _epCredit = new float[Arms];
     private readonly float[] _epWork = new float[Arms];
+    private readonly double[] _emaTicks = new double[Arms];
     private readonly byte[] _recentAcc = new byte[RecentCap];
     private readonly float[] _prevZ = new float[Dim];
     private readonly float[] _curZ = new float[Dim];
@@ -66,7 +64,10 @@ internal sealed class ItcBurstMicroPolicy
         Array.Clear(_cumCredit);
         Array.Clear(_cumWork);
         Array.Clear(_relRate);
+        Array.Clear(_epWork);
         Array.Clear(_recentAcc);
+        for (int m = 0; m < Arms; m++)
+            _emaTicks[m] = DetWork[m];
         _recentCount = 0;
         _recentPos = 0;
         _epochs = 0;
@@ -109,12 +110,12 @@ internal sealed class ItcBurstMicroPolicy
         BuildProbabilities(_curZ);
     }
 
-    /// <summary>Deterministic work accounting: no wall-clock inside the burst loop.</summary>
-    internal void NoteWork(int arm, int workUnits, bool moved, bool accepted)
+    /// <summary>Work accounting uses measured ticks in wall-clock mode and detWork otherwise.</summary>
+    internal void NoteWork(int arm, bool moved, bool accepted)
     {
         if (!IsAvailable(arm, _roomHotAvailable))
             return;
-        _epWork[arm] += Math.Max(1, workUnits);
+        _epWork[arm] += (float)_emaTicks[arm];
         if (moved)
             EpochValid++;
         if (!accepted)
@@ -126,9 +127,17 @@ internal sealed class ItcBurstMicroPolicy
             _recentCount++;
     }
 
+    internal void SetMeasuredCost(int arm, long ticks)
+    {
+        if ((uint)arm >= Arms)
+            return;
+        double dt = Math.Max(1, ticks);
+        _emaTicks[arm] = 0.95 * _emaTicks[arm] + 0.05 * dt;
+    }
+
     /// <summary>
-    /// Direct global-best credit plus 0.35*gain basin-opening credit distributed over the
-    /// last 64 accepted arms. Empty LAHC oscillation never gets credit.
+    /// Direct global-best credit plus 0.15*gain basin-opening credit over the last 8
+    /// accepted arms. The winner is excluded and repeated arms get one distinct share.
     /// </summary>
     internal void RecordBreakthrough(int arm, long gain)
     {
@@ -138,22 +147,25 @@ internal sealed class ItcBurstMicroPolicy
             _epCredit[arm] += gain;
         if (_recentCount == 0)
             return;
-        Span<int> counts = stackalloc int[Arms];
-        int total = 0;
+        int mask = 0;
+        int distinct = 0;
         for (int i = 0; i < _recentCount; i++)
         {
             int m = _recentAcc[i];
-            if (!IsAvailable(m, _roomHotAvailable))
+            if (m == arm || !IsAvailable(m, _roomHotAvailable))
                 continue;
-            counts[m]++;
-            total++;
+            int bit = 1 << m;
+            if ((mask & bit) != 0)
+                continue;
+            mask |= bit;
+            distinct++;
         }
-        if (total == 0)
+        if (distinct == 0)
             return;
-        float delayed = 0.35f * gain;
+        float delayed = 0.15f * gain / distinct;
         for (int m = 0; m < Arms; m++)
-            if (counts[m] > 0)
-                _epCredit[m] += delayed * counts[m] / total;
+            if ((mask & (1 << m)) != 0)
+                _epCredit[m] += delayed;
     }
 
     internal void ObserveEpoch(float[] z, int bestEst, bool roomHotAvailable)
@@ -229,6 +241,27 @@ internal sealed class ItcBurstMicroPolicy
         return sb.ToString();
     }
 
+    internal string CostSummary()
+    {
+        double min = double.MaxValue;
+        for (int m = 0; m < Arms; m++)
+            if (IsAvailable(m, _roomHotAvailable) && _emaTicks[m] < min)
+                min = _emaTicks[m];
+        if (!(min > 0))
+            min = 1;
+        var sb = new System.Text.StringBuilder(Arms * 5);
+        for (int m = 0; m < Arms; m++)
+        {
+            if (m > 0)
+                sb.Append(',');
+            if (!IsAvailable(m, _roomHotAvailable))
+                sb.Append('0');
+            else
+                sb.Append((int)Math.Round(_emaTicks[m] / min));
+        }
+        return sb.ToString();
+    }
+
     private float Dot(int m, float[] z)
     {
         float sum = 0;
@@ -247,8 +280,8 @@ internal sealed class ItcBurstMicroPolicy
                 _relRate[m] = 0;
                 continue;
             }
-            _relRate[m] = WorkPrior[m];
-            sum += WorkPrior[m];
+            _relRate[m] = 1f / DetWork[m];
+            sum += 1f / DetWork[m];
         }
         if (sum <= 0)
             return;
@@ -944,18 +977,8 @@ internal sealed class ItcJointBurstState
     }
 
     internal string MicroSummary()
-        => $"p=[{MicroPolicy.ProbabilitySummary()}] ep={MicroPolicy.Epochs} " +
-           $"escWins={EscapeWins}/{Reheats}";
-
-    internal int MicroWorkCost(int arm) => arm switch
-    {
-        0 or 1 => 1,
-        2 => Math.Max(1, LastMoveCount),
-        3 => Math.Max(2, LastMoveCount),
-        4 => 6,
-        5 or 6 => Math.Max(2, LastMoveCount),
-        _ => 1,
-    };
+        => $"p=[{MicroPolicy.ProbabilitySummary()}] cost=[{MicroPolicy.CostSummary()}] " +
+           $"ep={MicroPolicy.Epochs} escWins={EscapeWins}/{Reheats}";
 
     internal bool RoomFocusAvailable(ItcProblemModel model)
         => RoomHotCount > 0 && (long)RoomHotCount * 100 >= model.ClassCount;

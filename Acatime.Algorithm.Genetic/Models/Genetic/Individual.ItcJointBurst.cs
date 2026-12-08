@@ -107,6 +107,8 @@ public partial class Individual
             }
 
             int arm = st.MicroPolicy.SampleArm(rng);
+            bool measureCost = Parameters?.ItcDeterministicEnabled != true && (local & 7) == 0;
+            long costT0 = measureCost ? Stopwatch.GetTimestamp() : 0;
             int after = arm switch
             {
                 0 => TryBurstRelocate(st, shadow, model, rng),
@@ -118,6 +120,8 @@ public partial class Individual
                 6 => TryBurstHardSyncMove(st, shadow, model, rng, phase1: false),
                 _ => TryBurstRelocate(st, shadow, model, rng),
             };
+            if (measureCost)
+                st.MicroPolicy.SetMeasuredCost(arm, Stopwatch.GetTimestamp() - costT0);
 
             int v = (int)(st.ValidSteps % ItcJointBurstState.LahcLength);
             int bestBefore = st.BestEst;
@@ -155,8 +159,7 @@ public partial class Individual
                     st.StepsSinceBest++;
                 }
             }
-            int work = st.MicroWorkCost(arm);
-            st.MicroPolicy.NoteWork(arm, work, moved, accepted);
+            st.MicroPolicy.NoteWork(arm, moved, accepted);
             if (st.BestEst > bestBefore)
                 st.MicroPolicy.RecordBreakthrough(arm, st.BestEst - bestBefore);
 

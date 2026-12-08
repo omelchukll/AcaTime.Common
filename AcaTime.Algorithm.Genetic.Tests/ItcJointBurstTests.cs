@@ -562,15 +562,15 @@ public class ItcJointBurstTests
         {
             for (int i = 0; i < 512; i++)
             {
-                a.NoteWork(0, 1, moved: true, accepted: true);
-                b.NoteWork(0, 1, moved: true, accepted: true);
+                a.NoteWork(0, moved: true, accepted: true);
+                b.NoteWork(0, moved: true, accepted: true);
             }
             a.RecordBreakthrough(0, 100);
             b.RecordBreakthrough(0, 100);
             for (int m = 1; m < 5; m++)
             {
-                a.NoteWork(m, 1, moved: true, accepted: false);
-                b.NoteWork(m, 1, moved: true, accepted: false);
+                a.NoteWork(m, moved: true, accepted: false);
+                b.NoteWork(m, moved: true, accepted: false);
             }
             a.ObserveEpoch(z, 999_000, roomHotAvailable: true);
             b.ObserveEpoch(z, 999_000, roomHotAvailable: true);
