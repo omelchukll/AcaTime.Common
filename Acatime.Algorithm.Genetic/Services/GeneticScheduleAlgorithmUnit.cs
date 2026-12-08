@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.ComponentModel.Design.Serialization;
+using System.Diagnostics;
 using System.Net.Security;
 using System.Runtime.CompilerServices;
 using AcaTime.Algorithm.Genetic.Models.Genetic;
@@ -850,12 +851,14 @@ public class GeneticScheduleAlgorithmUnit
             _metaBlockScoreBefore = CurrentMetaEstimate(individual);
             ctx.CopyTo(_metaContextAtOpen);
             int budgetMs = MetaBlockBudgetMsFor(_itcMeta, arm);
-            // Large ITC instances (iku: 2,641 classes) need a longer Arm-5 block: the
-            // detached burst's fixed costs (hot/conflict refresh, room scans) amortise badly
-            // at 20 ms, while 500–700-class lums/tg stay at the original budgets.
-            if (_itcMeta && arm == 5 &&
-                (individual.ItcEvaluatorOrNull?.Model.ClassCount ?? 0) >= 1500)
-                budgetMs = 40;
+            // Smooth large-instance scaling: 500 classes -> 20 ms, 700 -> 22 ms,
+            // 2641 -> 41 ms. No dataset-specific threshold.
+            if (_itcMeta && arm == 5)
+            {
+                var eval5 = individual.ItcEvaluatorOrNull;
+                if (eval5 != null)
+                    budgetMs = Math.Clamp(15 + eval5.Model.ClassCount / 100, 20, 45);
+            }
             // Ручка, що давно не дає нового best, стає дешевим зондом (~2 % бюджету), щоб
             // OP:15 slack не з'їдав tg-пошук; корисна подія одразу повертає повний бюджет.
             if (arm == 2 || (!_itcMeta && arm == 4))
@@ -1680,6 +1683,9 @@ public class GeneticScheduleAlgorithmUnit
             var ilsIterationsLeft = 0;
             var ilsStartScore = 0;
             var ilsEpisodes = 0;
+            var ilsConsecutiveFails = 0;
+            long lastIlsMs = 0;
+            long ilsStartedTs = 0;
 
 
             // GeneticOperations operations = new GeneticOperations();
@@ -1955,6 +1961,11 @@ public class GeneticScheduleAlgorithmUnit
                     if (ilsActive)
                     {
                         ilsActive = false;
+                        lastIlsMs = ilsStartedTs > 0
+                            ? (Stopwatch.GetTimestamp() - ilsStartedTs) * 1000 / Stopwatch.Frequency
+                            : 0;
+                        ilsConsecutiveFails = 0;
+                        ilsStartedTs = 0;
                         if (Diagnostics.BasinDiag.Enabled)
                         {
                             EnsureBestMaterialized(ref best, bestEstimate, population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
@@ -1972,6 +1983,11 @@ public class GeneticScheduleAlgorithmUnit
                 else if (ilsActive && currEstimate >= bestEstimate)
                 {
                     ilsActive = false;
+                    lastIlsMs = ilsStartedTs > 0
+                        ? (Stopwatch.GetTimestamp() - ilsStartedTs) * 1000 / Stopwatch.Frequency
+                        : 0;
+                    ilsConsecutiveFails = 0;
+                    ilsStartedTs = 0;
                     stagnation = 0;
                     bestStagnation++;
                     if (Diagnostics.BasinDiag.Enabled)
@@ -2175,16 +2191,14 @@ public class GeneticScheduleAlgorithmUnit
                 // ILS: після тривалої стагнації приймаємо обмежену втрату —
                 // рандомізований destroy-repair робочого базису (kick цілими
                 // серіями падає на -50k..-90k і невідновний); best заморожений.
-                // Мета-солвер на великих ITC (≥1500 класів, iku) — виняток: його OP:20 сам
-                // тримає LAHC/reheat, а legacy series-kick клонує 37k-слотовий Individual на
-                // кожен епізод (iku: ~385 епізодів ≈ 54 с clone) і рухає один клас. AcaTime,
-                // менші ITC та ga_base legacy ILS зберігають.
+                // Backoff: кожен невдалий епізод подвоює поріг (до x32), а важкий
+                // wall-clock епізод у недетермінованому режимі додає +2, щоб великий
+                // слотовий ILS сам відступав, не спалюючи десятки секунд на клони.
+                int effIlsLimit = Parameters.IlsStagnationLimit << Math.Min(5, ilsConsecutiveFails);
                 if (!ilsActive &&
-                    !(MetaSolverActive && population.Count > 0 &&
-                      population[0]._itcEvaluator is { Model.ClassCount: >= 1500 }) &&
                     Parameters.IlsStagnationLimit > 0 &&
                     geneticIterations >= Parameters.GeneticIterations &&
-                    stagnation >= Parameters.IlsStagnationLimit)
+                    stagnation >= effIlsLimit)
                 {
                     ilsEpisodes++;
                     // ILS v2: chain-kick (relocation серії з прийняттям втрати
@@ -2290,6 +2304,7 @@ public class GeneticScheduleAlgorithmUnit
                     {
                         ilsStartScore = damaged.currentEstimation;
                         ilsIterationsLeft = Math.Max(1, Parameters.IlsRepairIterations);
+                        ilsStartedTs = Stopwatch.GetTimestamp();
                         ilsActive = true;
                         Diagnostics.BasinDiag.IlsStart(ilsEpisodes, bestEstimate, ilsStartScore);
                         population = new List<Individual> { damaged };
@@ -2310,6 +2325,13 @@ public class GeneticScheduleAlgorithmUnit
                 else if (ilsActive && --ilsIterationsLeft <= 0)
                 {
                     ilsActive = false;
+                    lastIlsMs = ilsStartedTs > 0
+                        ? (Stopwatch.GetTimestamp() - ilsStartedTs) * 1000 / Stopwatch.Frequency
+                        : 0;
+                    ilsConsecutiveFails = Math.Min(10, ilsConsecutiveFails + 1);
+                    if (!Parameters.ItcDeterministicEnabled && lastIlsMs > 40)
+                        ilsConsecutiveFails = Math.Min(10, ilsConsecutiveFails + 2);
+                    ilsStartedTs = 0;
                     if (Diagnostics.BasinDiag.Enabled)
                     {
                         EnsureBestMaterialized(ref best, bestEstimate, population, bestItcTime, bestItcRoom, bestItcLineage, ref bestItcDirty);
@@ -2551,7 +2573,10 @@ public class GeneticScheduleAlgorithmUnit
                     if (Interlocked.Read(ref Models.Genetic.Individual.LnsCalls) > 0)
                         logger.LogInformation($"ITC-LNS: {Models.Genetic.Individual.ItcLnsTelemetrySummary()}");
                     if (_jointBurstState.Calls > 0)
+                    {
+                        logger.LogInformation($"MICRO-JEPA: {_jointBurstState.MicroSummary()}");
                         logger.LogInformation($"ITC-JOINT-BURST: {_jointBurstState.Summary()}");
+                    }
                     if (Diagnostics.OnlineRuinJepa.MultiCliqueEnabled)
                         logger.LogInformation($"MC-JEPA: {Diagnostics.OnlineRuinJepa.MultiCliqueTelemetry()}");
                 }
@@ -3290,7 +3315,7 @@ public class GeneticScheduleAlgorithmUnit
             // detached shadow, one full block per routing decision (no fills, no other arms).
             int budgetMs = infeasible
                 ? 45
-                : (ev.Model.ClassCount >= 1500 ? 40 : MetaBlockBudgetMsFor(itc: true, arm: 5));
+                : Math.Clamp(15 + ev.Model.ClassCount / 100, 20, 45);
             int stepCap = Parameters.ItcDeterministicEnabled
                 ? Services.CheapEval.ItcJointBurstState.DeterministicStepCap
                 : 0;

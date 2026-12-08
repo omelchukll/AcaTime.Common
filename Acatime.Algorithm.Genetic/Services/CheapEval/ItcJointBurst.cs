@@ -17,6 +17,274 @@ namespace AcaTime.Algorithm.Genetic.Services.CheapEval;
 /// mutation primitive, which keeps the detached state drift-free.
 /// </para>
 /// </summary>
+internal sealed class ItcBurstMicroPolicy
+{
+    internal const int Arms = 7;
+    internal const int Dim = 8;
+    private const float Tau = 0.30f;
+    private const float PMin = 0.04f;
+
+    private readonly float[,] _w = new float[Arms, Dim];
+    private readonly float[] _ema = new float[Arms];
+    private readonly long[] _armEpochs = new long[Arms];
+    private readonly bool[] _active = new bool[Arms];
+    private readonly float[] _prob = new float[Arms];
+    private readonly int[] _cdf = new int[Arms];
+    private readonly int[] _epTries = new int[Arms];
+    private readonly int[] _epValid = new int[Arms];
+    private readonly int[] _epAccepts = new int[Arms];
+    private readonly long[] _epStrict = new long[Arms];
+    private readonly long[] _epBest = new long[Arms];
+    private readonly float[] _prevZ = new float[Dim];
+    private readonly float[] _curZ = new float[Dim];
+    private long _epochs;
+    private bool _hasPrev;
+
+    internal int EpochValid { get; private set; }
+    internal int EpochAccepted { get; private set; }
+    internal long Epochs => _epochs;
+    internal float EpochAcceptRate => EpochValid > 0 ? (float)EpochAccepted / EpochValid : 0f;
+    internal float Probability(int m) => (uint)m < Arms ? _prob[m] : 0f;
+
+    internal void Reset()
+    {
+        Array.Clear(_w, 0, _w.Length);
+        Array.Clear(_ema);
+        Array.Clear(_armEpochs);
+        Array.Clear(_active);
+        Array.Clear(_prob);
+        Array.Clear(_cdf);
+        ClearEpoch();
+        _epochs = 0;
+        _hasPrev = false;
+        for (int m = 0; m < 5; m++)
+            _active[m] = true;
+        BuildUniformCdf();
+    }
+
+    internal void Configure(bool hardSameRoom, bool hardSync)
+    {
+        for (int m = 0; m < 5; m++)
+            _active[m] = true;
+        _active[5] = hardSameRoom;
+        _active[6] = hardSync;
+        if (_epochs == 0)
+            BuildUniformCdf();
+        else
+            RebuildCdf();
+    }
+
+    internal void Begin(float[] z, bool hardSameRoom, bool hardSync)
+    {
+        Configure(hardSameRoom, hardSync);
+        if (!_hasPrev)
+        {
+            Array.Copy(z, _prevZ, Dim);
+            _hasPrev = true;
+        }
+        Array.Copy(z, _curZ, Dim);
+        RebuildCdf();
+    }
+
+    internal void NoteStep(
+        int arm, bool moved, bool accepted, int beforeScore, int afterScore,
+        int bestBefore, int bestAfter)
+    {
+        if ((uint)arm >= Arms || !_active[arm])
+            return;
+        _epTries[arm]++;
+        if (moved)
+            EpochValid++;
+        if (!accepted)
+            return;
+        EpochAccepted++;
+        _epAccepts[arm]++;
+        if (moved)
+        {
+            _epStrict[arm] += Math.Max(0, afterScore - beforeScore);
+            _epBest[arm] += Math.Max(0, bestAfter - bestBefore);
+        }
+    }
+
+    internal void ObserveEpoch(float[] z, int bestEst)
+    {
+        double scale = Math.Max(10.0, (1_000_000 - bestEst) * 0.01);
+        for (int m = 0; m < Arms; m++)
+        {
+            if (!_active[m])
+                continue;
+            double rew = (3.0 * _epBest[m] + _epStrict[m] +
+                          0.015 * scale * _epAccepts[m]) /
+                         (Math.Max(1, _epTries[m]) * scale);
+            float pred = Dot(m, _prevZ);
+            float err = (float)Math.Tanh(rew * 4.0) - pred;
+            for (int d = 0; d < Dim; d++)
+            {
+                float w = _w[m, d] + 0.08f * err * _prevZ[d];
+                w *= 0.995f;
+                _w[m, d] = Math.Clamp(w, -3f, 3f);
+            }
+            _ema[m] = 0.94f * _ema[m] + 0.06f * (float)rew;
+            _armEpochs[m]++;
+        }
+        _epochs++;
+        BuildProbabilities(z);
+        Array.Copy(z, _prevZ, Dim);
+        _hasPrev = true;
+        ClearEpoch();
+    }
+
+    internal int SampleArm(Random rng)
+    {
+        int r = rng.Next(1000);
+        for (int m = 0; m < Arms; m++)
+            if (r < _cdf[m])
+                return m;
+        for (int m = Arms - 1; m >= 0; m--)
+            if (_active[m])
+                return m;
+        return 0;
+    }
+
+    internal string ProbabilitySummary()
+    {
+        var sb = new System.Text.StringBuilder(Arms * 5);
+        for (int m = 0; m < Arms; m++)
+        {
+            if (m > 0)
+                sb.Append(',');
+            sb.Append((int)Math.Round(_prob[m] * 100));
+        }
+        return sb.ToString();
+    }
+
+    private float Dot(int m, float[] z)
+    {
+        float sum = 0;
+        for (int d = 0; d < Dim; d++)
+            sum += _w[m, d] * z[d];
+        return sum;
+    }
+
+    private void BuildProbabilities(float[] z)
+    {
+        Span<double> score = stackalloc double[Arms];
+        Span<double> exp = stackalloc double[Arms];
+        double max = double.NegativeInfinity;
+        for (int m = 0; m < Arms; m++)
+        {
+            if (!_active[m])
+            {
+                score[m] = double.NegativeInfinity;
+                continue;
+            }
+            double ucb = Math.Sqrt(Math.Log(_epochs + 2.0) / (_armEpochs[m] + 1.0));
+            score[m] = 0.5 * _ema[m] + 0.5 * Math.Tanh(Dot(m, z)) + 0.05 * ucb;
+            if (score[m] > max)
+                max = score[m];
+        }
+        double sum = 0;
+        for (int m = 0; m < Arms; m++)
+        {
+            if (!_active[m])
+            {
+                exp[m] = 0;
+                continue;
+            }
+            exp[m] = Math.Exp((score[m] - max) / Tau);
+            sum += exp[m];
+        }
+        float remaining = 1f - PMin * ActiveCount();
+        for (int m = 0; m < Arms; m++)
+        {
+            if (!_active[m])
+            {
+                _prob[m] = 0;
+                continue;
+            }
+            float q = sum > 0 ? (float)(exp[m] / sum) : 1f / ActiveCount();
+            _prob[m] = PMin + remaining * q;
+        }
+        BuildCdf();
+    }
+
+    private int ActiveCount()
+    {
+        int n = 0;
+        for (int m = 0; m < Arms; m++)
+            if (_active[m])
+                n++;
+        return n;
+    }
+
+    private void BuildUniformCdf()
+    {
+        int active = ActiveCount();
+        if (active == 0)
+            return;
+        int acc = 0;
+        int assigned = 0;
+        for (int m = 0; m < Arms; m++)
+        {
+            if (!_active[m])
+            {
+                _prob[m] = 0;
+                _cdf[m] = acc;
+                continue;
+            }
+            _prob[m] = 1f / active;
+            assigned++;
+            int v = assigned == active ? 1000 - acc : 1000 / active;
+            acc += v;
+            _cdf[m] = acc;
+        }
+    }
+
+    private void RebuildCdf()
+    {
+        if (_epochs == 0)
+        {
+            BuildUniformCdf();
+            return;
+        }
+        BuildProbabilities(_curZ);
+    }
+
+    private void BuildCdf()
+    {
+        int lastActive = -1;
+        int acc = 0;
+        for (int m = 0; m < Arms; m++)
+        {
+            if (_active[m])
+            {
+                lastActive = m;
+                acc += Math.Max(1, (int)Math.Round(_prob[m] * 1000));
+            }
+            _cdf[m] = acc;
+        }
+        if (lastActive < 0)
+            return;
+        int diff = 1000 - acc;
+        if (diff == 0)
+            return;
+        _cdf[lastActive] += diff;
+        for (int m = lastActive + 1; m < Arms; m++)
+            _cdf[m] = 1000;
+    }
+
+    private void ClearEpoch()
+    {
+        Array.Clear(_epTries);
+        Array.Clear(_epValid);
+        Array.Clear(_epAccepts);
+        Array.Clear(_epStrict);
+        Array.Clear(_epBest);
+        EpochValid = 0;
+        EpochAccepted = 0;
+    }
+}
+
 internal sealed class ItcJointBurstState
 {
     internal const int LahcLength = 10_000;
@@ -88,6 +356,28 @@ internal sealed class ItcJointBurstState
     internal long FixedTimeRoomEvictions;
     internal long GroupRoomChanges;
 
+    // ── online OP:20 micro-policy / JEPA reheat memory ───────────────────────
+    internal const int MicroEpochValidSteps = 512;
+    internal ItcBurstMicroPolicy MicroPolicy = new();
+    internal float[] MicroContext = new float[ItcBurstMicroPolicy.Dim];
+    internal long NextMicroEpoch;
+    internal long HotRegretSum;
+    internal long AvgHotRegret = 1;
+    internal float[] EscapeScore = Array.Empty<float>();
+    internal int[] EscapeTrials = Array.Empty<int>();
+    internal int[] LastReheatCluster = new int[12];
+    internal int LastReheatCount;
+    internal long LastReheatStep = -1;
+    internal int LastReheatBestEst = int.MinValue;
+    internal long EscapeWins;
+    internal int[][] ReheatClusters =
+    {
+        new int[12], new int[12], new int[12], new int[12], new int[12],
+    };
+    internal int[] ReheatClusterCounts = new int[5];
+    internal List<int> ReheatScratch = new(16);
+    internal HashSet<int> ReheatSeen = new();
+
     // ── reusable move buffers (no allocation in the loop) ────────────────────
     internal (int ClassIdx, int TimeK, int RoomR)[] MoveOld = Array.Empty<(int, int, int)>();
     internal (int ClassIdx, int TimeK, int RoomR)[] MoveNew = Array.Empty<(int, int, int)>();
@@ -141,6 +431,17 @@ internal sealed class ItcJointBurstState
         HotSameRoomGroupCount = 0;
         FixedTimeRoomEvictions = 0;
         GroupRoomChanges = 0;
+        MicroPolicy.Reset();
+        NextMicroEpoch = 0;
+        HotRegretSum = 0;
+        AvgHotRegret = 1;
+        LastReheatCount = 0;
+        LastReheatStep = -1;
+        LastReheatBestEst = int.MinValue;
+        EscapeWins = 0;
+        Array.Clear(ReheatClusterCounts);
+        ReheatScratch.Clear();
+        ReheatSeen.Clear();
         Calls = 0;
         Commits = 0;
         ChangedClasses = 0;
@@ -160,6 +461,8 @@ internal sealed class ItcJointBurstState
         RoomHotClasses = Array.Empty<int>();
         TopRoomHotClasses = Array.Empty<int>();
         HotSameRoomGroups = Array.Empty<int>();
+        EscapeScore = Array.Empty<float>();
+        EscapeTrials = Array.Empty<int>();
         ConflictClasses = Array.Empty<int>();
         ConflictMark = Array.Empty<bool>();
         ConflictCount = 0;
@@ -194,6 +497,7 @@ internal sealed class ItcJointBurstState
             TopHotClasses.Length == n && _hotRegret.Length == n &&
             RoomHotClasses.Length == n && TopRoomHotClasses.Length == n &&
             HotSameRoomGroups.Length == model.HardSameRoomMembers.Length &&
+            EscapeScore.Length == n && EscapeTrials.Length == n &&
             MoveOld.Length >= moveCap)
             return;
         BestTime = new int[n];
@@ -206,6 +510,8 @@ internal sealed class ItcJointBurstState
         RoomHotClasses = new int[n];
         TopRoomHotClasses = new int[n];
         HotSameRoomGroups = new int[model.HardSameRoomMembers.Length];
+        EscapeScore = new float[n];
+        EscapeTrials = new int[n];
         ConflictClasses = new int[n];
         ConflictMark = new bool[n];
         ConflictScratch.Capacity = Math.Max(ConflictScratch.Capacity, 512);
@@ -292,6 +598,8 @@ internal sealed class ItcJointBurstState
             sum += regret[ci];
         }
         HotCount = count;
+        HotRegretSum = sum;
+        AvgHotRegret = count > 0 ? Math.Max(1, sum / count) : 1;
 
         TopHotCount = 0;
         if (count > 0)
@@ -352,6 +660,198 @@ internal sealed class ItcJointBurstState
                 HotSameRoomGroups[HotSameRoomGroupCount++] = g;
         }
     }
+
+    internal long GetHotRegret(int ci)
+        => (uint)ci < (uint)_hotRegret.Length ? _hotRegret[ci] : 0;
+
+    /// <summary>
+    /// One O(N) context refresh per 512 valid steps (never inside the hot move loop).
+    /// Shares are the same quantities the macro JEPA controller sees, at burst scale.
+    /// </summary>
+    internal void BuildMicroContext(ItcIncrementalEvaluator shadow, ItcProblemModel model)
+    {
+        int n = model.ClassCount;
+        long timeCost = 0;
+        long roomCost = 0;
+        for (int ci = 0; ci < n; ci++)
+        {
+            int k = shadow.GetChosenTime(ci);
+            if (k < 0)
+                continue;
+            timeCost += model.WeightTime * model.CandPenalty[k];
+            if (model.HasRoom[ci])
+            {
+                int r = shadow.GetChosenRoom(ci);
+                if (r >= 0)
+                    roomCost += model.WeightRoom * model.GetClassRoomPen(ci, r);
+            }
+        }
+        long soft = shadow.CurrentSoftCost();
+        long distCost = Math.Max(0, soft - timeCost - roomCost);
+        long totalCost = Math.Max(1, timeCost + roomCost + distCost);
+        var z = MicroContext;
+        z[0] = timeCost / (float)totalCost;
+        z[1] = roomCost / (float)totalCost;
+        z[2] = distCost / (float)totalCost;
+        z[3] = HotCount / (float)Math.Max(1, n);
+        z[4] = RoomHotCount / (float)Math.Max(1, n);
+        z[5] = Math.Min(1f, StepsSinceBest / (float)ReheatAfterSteps);
+        z[6] = MicroPolicy.EpochAcceptRate;
+        z[7] = 1f;
+    }
+
+    internal void ObserveMicroEpoch(ItcIncrementalEvaluator shadow, ItcProblemModel model)
+    {
+        BuildMicroContext(shadow, model);
+        MicroPolicy.ObserveEpoch(MicroContext, BestEst);
+        if (LastReheatCount > 0 && LastReheatStep >= 0 &&
+            ValidSteps - LastReheatStep > 50_000)
+        {
+            for (int i = 0; i < LastReheatCount; i++)
+            {
+                int ci = LastReheatCluster[i];
+                if ((uint)ci < (uint)EscapeScore.Length)
+                    EscapeScore[ci] *= 0.85f;
+            }
+            LastReheatCount = 0;
+        }
+    }
+
+    /// <summary>Delayed reheat credit: only a breakthrough within 50k valid steps pays.</summary>
+    internal void NoteBestForEscape()
+    {
+        if (LastReheatCount <= 0 || LastReheatStep < 0 ||
+            LastReheatBestEst == int.MinValue)
+            return;
+        if (ValidSteps - LastReheatStep > 50_000)
+        {
+            LastReheatCount = 0;
+            return;
+        }
+        long gain = BestEst - LastReheatBestEst;
+        if (gain <= 0)
+            return;
+        float scale = Math.Max(100f, 0.01f * (1_000_000 - BestEst));
+        float gainNorm = Math.Clamp(gain / scale, 0.05f, 1f);
+        for (int i = 0; i < LastReheatCount; i++)
+        {
+            int ci = LastReheatCluster[i];
+            if ((uint)ci < (uint)EscapeScore.Length)
+                EscapeScore[ci] = 0.8f * EscapeScore[ci] + 0.2f * gainNorm;
+        }
+        EscapeWins++;
+        LastReheatCount = 0;
+        LastReheatBestEst = BestEst;
+    }
+
+    /// <summary>
+    /// Five deterministic candidate clusters around top/room-hot anchors. Score mixes
+    /// local regret, prior escape success and a UCB-style novelty bonus.
+    /// </summary>
+    internal int SelectReheatCluster(
+        ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng)
+    {
+        int bestIdx = -1;
+        double bestScore = double.MinValue;
+        for (int c = 0; c < ReheatClusters.Length; c++)
+        {
+            int[] cluster = ReheatClusters[c];
+            int count = BuildReheatCluster(shadow, model, rng, c, cluster);
+            ReheatClusterCounts[c] = count;
+            if (count < 2 || count > cluster.Length)
+                continue;
+            double reg = 0, esc = 0, trials = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int ci = cluster[i];
+                reg += GetHotRegret(ci);
+                esc += (uint)ci < (uint)EscapeScore.Length ? EscapeScore[ci] : 0;
+                trials += (uint)ci < (uint)EscapeTrials.Length ? EscapeTrials[ci] : 0;
+            }
+            reg /= count;
+            esc /= count;
+            trials /= count;
+            double score = reg / Math.Max(1, AvgHotRegret)
+                + 0.5 * esc
+                + 0.35 / Math.Sqrt(1.0 + trials);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestIdx = c;
+            }
+        }
+        if (bestIdx < 0)
+            return 0;
+
+        int chosen = ReheatClusterCounts[bestIdx];
+        Array.Copy(ReheatClusters[bestIdx], LastReheatCluster, chosen);
+        LastReheatCount = chosen;
+        LastReheatStep = ValidSteps;
+        LastReheatBestEst = BestEst;
+        for (int i = 0; i < chosen; i++)
+        {
+            int ci = LastReheatCluster[i];
+            if ((uint)ci < (uint)EscapeTrials.Length)
+                EscapeTrials[ci]++;
+        }
+        return chosen;
+    }
+
+    private int BuildReheatCluster(
+        ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng, int slot, int[] cluster)
+    {
+        int n = model.ClassCount;
+        if (n == 0)
+            return 0;
+        int anchor = slot switch
+        {
+            0 or 1 when TopHotCount > 0 => TopHotClasses[rng.Next(TopHotCount)],
+            2 when TopRoomHotCount > 0 => TopRoomHotClasses[rng.Next(TopRoomHotCount)],
+            3 when HotCount > 0 => HotClasses[rng.Next(HotCount)],
+            _ => rng.Next(n),
+        };
+        int count = 0;
+        ReheatSeen.Clear();
+        AddClusterClass(cluster, ref count, anchor);
+        ReheatSeen.Add(anchor);
+
+        int r = shadow.GetChosenRoom(anchor);
+        if (r >= 0)
+        {
+            ReheatScratch.Clear();
+            shadow.CollectClassesInRoom(r, ReheatScratch, ReheatSeen,
+                Math.Min(7, cluster.Length - count));
+            for (int i = 0; i < ReheatScratch.Count && count < cluster.Length; i++)
+                AddClusterClass(cluster, ref count, ReheatScratch[i]);
+        }
+
+        int start = model.AdjOff[anchor];
+        int end = model.AdjOff[anchor + 1];
+        for (int idx = start; idx < end && count < cluster.Length; idx++)
+        {
+            int pIdx = model.AdjPairs[idx];
+            int other = model.PairA[pIdx] == anchor ? model.PairB[pIdx] : model.PairA[pIdx];
+            if (other == anchor || ReheatSeen.Contains(other))
+                continue;
+            ReheatSeen.Add(other);
+            AddClusterClass(cluster, ref count, other);
+        }
+        return count;
+    }
+
+    private static void AddClusterClass(int[] cluster, ref int count, int ci)
+    {
+        if (ci < 0 || count >= cluster.Length)
+            return;
+        for (int i = 0; i < count; i++)
+            if (cluster[i] == ci)
+                return;
+        cluster[count++] = ci;
+    }
+
+    internal string MicroSummary()
+        => $"p=[{MicroPolicy.ProbabilitySummary()}] ep={MicroPolicy.Epochs} " +
+           $"escWins={EscapeWins}/{Reheats}";
 
     /// <summary>
     /// Rebuilds the Phase-1 conflict pool: room-overlap classes, violated hard SameRoom

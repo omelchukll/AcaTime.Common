@@ -87,6 +87,12 @@ public partial class Individual
         int limit = stepBounded ? stepCap : int.MaxValue;
         int local = 0;
         int sinceHot = 0;
+        bool hasGroups = model.HardSameRoomMembers.Length > 0;
+        bool hasSync = model.HardSyncMembers.Length > 0;
+        st.BuildMicroContext(shadow, model);
+        st.MicroPolicy.Begin(st.MicroContext, hasGroups, hasSync);
+        if (st.NextMicroEpoch <= 0)
+            st.NextMicroEpoch = st.ValidSteps + ItcJointBurstState.MicroEpochValidSteps;
 
         while (local < limit)
         {
@@ -100,68 +106,25 @@ public partial class Individual
                 sinceHot = 0;
             }
 
-            int roll = rng.Next(100);
-            int after;
-            bool hasGroups = model.HardSameRoomMembers.Length > 0;
-            bool hasSync = model.HardSyncMembers.Length > 0;
-            if (hasSync)
+            int arm = st.MicroPolicy.SampleArm(rng);
+            int after = arm switch
             {
-                // Move F (hard sync time) and Move E (hard SameRoom room) split the
-                // group-aware part of the portfolio; the rest stays the single-class set.
-                if (hasGroups)
-                {
-                    if (roll < 10)
-                        after = TryBurstHardSyncMove(st, shadow, model, rng, phase1: false);
-                    else if (roll < 20)
-                        after = TryBurstHardSameRoomMove(st, shadow, model, rng, phase1: false);
-                    else if (roll < 58)
-                        after = TryBurstRelocate(st, shadow, model, rng);
-                    else if (roll < 75)
-                        after = TryBurstRoomMove(st, shadow, model, rng);
-                    else if (roll < 92)
-                        after = TryBurstTwoClass(st, shadow, model, rng);
-                    else
-                        after = TryBurstMiniRuin(st, shadow, model, rng);
-                }
-                else
-                {
-                    if (roll < 10)
-                        after = TryBurstHardSyncMove(st, shadow, model, rng, phase1: false);
-                    else if (roll < 55)
-                        after = TryBurstRelocate(st, shadow, model, rng);
-                    else if (roll < 73)
-                        after = TryBurstRoomMove(st, shadow, model, rng);
-                    else if (roll < 92)
-                        after = TryBurstTwoClass(st, shadow, model, rng);
-                    else
-                        after = TryBurstMiniRuin(st, shadow, model, rng);
-                }
-            }
-            else if (hasGroups)
-            {
-                // 12 % group-aware move, the rest of the portfolio is the single-class set.
-                if (roll < 12)
-                    after = TryBurstHardSameRoomMove(st, shadow, model, rng, phase1: false);
-                else if (roll < 52)
-                    after = TryBurstRelocate(st, shadow, model, rng);
-                else if (roll < 70)
-                    after = TryBurstRoomMove(st, shadow, model, rng);
-                else if (roll < 92)
-                    after = TryBurstTwoClass(st, shadow, model, rng);
-                else
-                    after = TryBurstMiniRuin(st, shadow, model, rng);
-            }
-            else if (roll < 45)
-                after = TryBurstRelocate(st, shadow, model, rng);
-            else if (roll < 65)
-                after = TryBurstRoomMove(st, shadow, model, rng);
-            else if (roll < 90)
-                after = TryBurstTwoClass(st, shadow, model, rng);
-            else
-                after = TryBurstMiniRuin(st, shadow, model, rng);
+                0 => TryBurstRelocate(st, shadow, model, rng),
+                1 => TryBurstRoomMove(st, shadow, model, rng, regretFocused: false),
+                2 => TryBurstRoomMove(st, shadow, model, rng, regretFocused: true),
+                3 => TryBurstTwoClass(st, shadow, model, rng),
+                4 => TryBurstMiniRuin(st, shadow, model, rng),
+                5 => TryBurstHardSameRoomMove(st, shadow, model, rng, phase1: false),
+                6 => TryBurstHardSyncMove(st, shadow, model, rng, phase1: false),
+                _ => TryBurstRelocate(st, shadow, model, rng),
+            };
 
             int v = (int)(st.ValidSteps % ItcJointBurstState.LahcLength);
-            if (after != BurstNoMove)
+            int bestBefore = st.BestEst;
+            int curBefore = cur;
+            bool moved = after != BurstNoMove;
+            bool accepted = false;
+            if (moved)
             {
                 st.ValidSteps++;
                 bool feasible = shadow.CurrentHardViolations == 0 &&
@@ -170,6 +133,7 @@ public partial class Individual
                 {
                     cur = after;
                     st.Accepted++;
+                    accepted = true;
                     if (cur > hist[v])
                         hist[v] = cur;
                     if (cur > st.BestEst)
@@ -179,6 +143,7 @@ public partial class Individual
                         st.StepsSinceBest = 0;
                         st.RefreshHot(shadow, model);
                         sinceHot = 0;
+                        st.NoteBestForEscape();
                     }
                     else
                     {
@@ -191,10 +156,18 @@ public partial class Individual
                     st.StepsSinceBest++;
                 }
             }
+            st.MicroPolicy.NoteStep(
+                arm, moved, accepted, curBefore, after, bestBefore, st.BestEst);
 
             st.Steps++;
             local++;
             sinceHot++;
+
+            if (st.ValidSteps >= st.NextMicroEpoch)
+            {
+                st.ObserveMicroEpoch(shadow, model);
+                st.NextMicroEpoch += ItcJointBurstState.MicroEpochValidSteps;
+            }
 
             if (st.StepsSinceBest >= ItcJointBurstState.ReheatAfterSteps)
                 cur = ReheatBurst(st, shadow, model, rng);
@@ -234,9 +207,18 @@ public partial class Individual
 
         if (deep)
         {
-            int perturbations = 6 + rng.Next(5);
-            for (int i = 0; i < perturbations; i++)
-                ApplyReheatPerturbation(st, shadow, model, rng);
+            int clusterCount = st.SelectReheatCluster(shadow, model, rng);
+            if (clusterCount > 0)
+            {
+                for (int i = 0; i < clusterCount; i++)
+                    ApplyReheatPerturbation(st, shadow, model, st.LastReheatCluster[i], rng);
+            }
+            else
+            {
+                int perturbations = 6 + rng.Next(5);
+                for (int i = 0; i < perturbations; i++)
+                    ApplyReheatPerturbation(st, shadow, model, rng.Next(n), rng);
+            }
             cur = shadow.CurrentScalarScore();
         }
 
@@ -248,9 +230,11 @@ public partial class Individual
 
     /// <summary>Random feasible single-class kick from the restored best (deep reheat only).</summary>
     private static void ApplyReheatPerturbation(
-        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng)
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        int ci, Random rng)
     {
-        int ci = rng.Next(model.ClassCount);
+        if (ci < 0 || ci >= model.ClassCount)
+            return;
         if (model.HardSyncGroup[ci] >= 0 || model.HardSameRoomGroup[ci] >= 0)
             return;
         int oldK = shadow.GetChosenTime(ci);
@@ -289,6 +273,7 @@ public partial class Individual
             {
                 st.BestEst = after;
                 shadow.CopyChosenState(st.BestTime, st.BestRoom);
+                st.NoteBestForEscape();
             }
             return;
         }
@@ -544,9 +529,12 @@ public partial class Individual
     // ── Move B: room relocate or two-class room swap at fixed times (~20 %) ───
 
     private static int TryBurstRoomMove(
-        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model, Random rng)
+        ItcJointBurstState st, ItcIncrementalEvaluator shadow, ItcProblemModel model,
+        Random rng, bool regretFocused)
     {
-        int ci = PickBurstRoomClass(st, model, rng);
+        int ci = regretFocused
+            ? PickBurstRoomClass(st, model, rng)
+            : PickBurstExploratoryRoomClass(st, model, rng);
         // HardSyncGroup is a *time* relation (SameDays/SameTime/SameStart/SameWeeks); a
         // room-only move cannot violate it. Only HardSameRoom needs the group-aware Move E.
         if (ci < 0 || model.HardSameRoomGroup[ci] >= 0)
@@ -570,9 +558,13 @@ public partial class Individual
             return ApplyBurstSingleRoomMove(st, shadow, ci, curK, oldR, r2);
 
         shadow.GetRoomOverlappingClasses(ci, curK, r2, st.Blockers);
-        if (st.Blockers.Count == 2 && model.ClassCount >= 1500)
+        if (st.Blockers.Count == 2)
+        {
+            if (!regretFocused)
+                return BurstNoMove;
             return TryBurstTwoRoomBlockerFixedTimeRoomMove(
                 st, shadow, model, ci, curK, oldR, r2);
+        }
         if (st.Blockers.Count != 1)
             return BurstNoMove;
         int cj = st.Blockers[0];
@@ -2289,8 +2281,10 @@ public partial class Individual
         int count = model.HardSameRoomMembers.Length;
         if (count == 0)
             return -1;
-        if (!phase1 && model.ClassCount >= 1500 &&
-            st.HotSameRoomGroupCount > 0 && rng.Next(100) < 75)
+        double hotBias = Math.Clamp(
+            (double)st.HotSameRoomGroupCount / Math.Max(1, model.HardSameRoomMembers.Length),
+            0.25, 0.80);
+        if (!phase1 && st.HotSameRoomGroupCount > 0 && rng.NextDouble() < hotBias)
             return st.HotSameRoomGroups[rng.Next(st.HotSameRoomGroupCount)];
         int pick = -1;
         int seen = 0;
@@ -2361,7 +2355,10 @@ public partial class Individual
 
         int target = -1;
         int curRank = Array.IndexOf(common, curR);
-        if (!phase1 && model.ClassCount >= 1500 && curRank > 0 && rng.Next(100) < 75)
+        double hotBias = Math.Clamp(
+            (double)st.HotSameRoomGroupCount / Math.Max(1, model.HardSameRoomMembers.Length),
+            0.25, 0.80);
+        if (!phase1 && curRank > 0 && rng.NextDouble() < hotBias)
         {
             // common[] is sorted by PenSum, so any index below curRank is strictly
             // cheaper for the group. Fall back to the full scan if that room is illegal.
@@ -2577,18 +2574,6 @@ public partial class Individual
 
     private static int PickBurstRoomClass(ItcJointBurstState st, ItcProblemModel model, Random rng)
     {
-        // The room-regret pools target the 1500+-class iku landscape. Smaller lums/tg
-        // instances keep the 6d73476 selection, where their room cost was lower.
-        if (model.ClassCount < 1500)
-        {
-            for (int attempt = 0; attempt < 8; attempt++)
-            {
-                int ci = PickBurstClass(st, model, rng);
-                if (ci >= 0 && model.HasRoom[ci])
-                    return ci;
-            }
-            return -1;
-        }
         int roll = rng.Next(100);
         if (roll < 45 && st.TopRoomHotCount > 0)
             return st.TopRoomHotClasses[rng.Next(st.TopRoomHotCount)];
@@ -2598,6 +2583,18 @@ public partial class Individual
         {
             int ci = rng.Next(model.ClassCount);
             if (IsBurstRoomClass(model, ci))
+                return ci;
+        }
+        return -1;
+    }
+
+    private static int PickBurstExploratoryRoomClass(
+        ItcJointBurstState st, ItcProblemModel model, Random rng)
+    {
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            int ci = PickBurstClass(st, model, rng);
+            if (ci >= 0 && model.HasRoom[ci])
                 return ci;
         }
         return -1;

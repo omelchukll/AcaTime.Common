@@ -547,6 +547,91 @@ public class ItcJointBurstTests
         }
     }
 
+    [Fact]
+    public void MicroPolicy_AdaptsProbabilitiesToRewardingArm()
+    {
+        var z = new float[8] { 0.30f, 0.40f, 0.30f, 0.20f, 0.10f, 0.05f, 0.10f, 1.0f };
+        var a = new ItcBurstMicroPolicy();
+        var b = new ItcBurstMicroPolicy();
+        a.Reset();
+        b.Reset();
+        a.Begin(z, hardSameRoom: false, hardSync: false);
+        b.Begin(z, hardSameRoom: false, hardSync: false);
+
+        for (int epoch = 0; epoch < 20; epoch++)
+        {
+            for (int i = 0; i < 512; i++)
+            {
+                a.NoteStep(0, moved: true, accepted: true, 0, 100, 0, 100);
+                b.NoteStep(0, moved: true, accepted: true, 0, 100, 0, 100);
+            }
+            for (int m = 1; m < 5; m++)
+            {
+                a.NoteStep(m, moved: true, accepted: true, 0, 0, 0, 0);
+                b.NoteStep(m, moved: true, accepted: true, 0, 0, 0, 0);
+            }
+            a.ObserveEpoch(z, 999_000);
+            b.ObserveEpoch(z, 999_000);
+        }
+
+        Assert.True(a.Probability(0) > a.Probability(1),
+            $"p0={a.Probability(0):F3} p1={a.Probability(1):F3}");
+        for (int m = 0; m < 5; m++)
+            Assert.True(a.Probability(m) >= 0.039f,
+                $"p{m}={a.Probability(m):F4}");
+        Assert.Equal(0f, a.Probability(5));
+        Assert.Equal(0f, a.Probability(6));
+
+        var ra = new Random(4242);
+        var rb = new Random(4242);
+        for (int i = 0; i < 200; i++)
+            Assert.Equal(a.SampleArm(ra), b.SampleArm(rb));
+    }
+
+    [Fact]
+    public void EscapeMemory_CreditsBreakthroughAndPrefersNovelCluster()
+    {
+        ItcIncrementalEvaluator.ResetProfiling();
+        var metaPath = WriteBurstMeta();
+        try
+        {
+            var ind = Build(metaPath);
+            var eval = ind._itcEvaluator!;
+            var model = eval.Model;
+
+            var escape = new ItcJointBurstState();
+            escape.EnsureCapacity(model);
+            escape.Shadow = eval.CloneDetached();
+            escape.BestEst = escape.Shadow.CurrentScalarScore();
+            escape.RefreshHot(escape.Shadow, model);
+            int cluster = escape.SelectReheatCluster(
+                escape.Shadow, model, new Random(11));
+            Assert.True(cluster >= 2, $"cluster={cluster}");
+            Assert.Equal(cluster, escape.LastReheatCount);
+            Assert.Contains(escape.EscapeTrials, x => x > 0);
+
+            int before = escape.BestEst;
+            escape.LastReheatBestEst = before;
+            escape.BestEst = before + 50;
+            escape.NoteBestForEscape();
+            Assert.Equal(1, escape.EscapeWins);
+            Assert.Contains(escape.EscapeScore, x => x > 0f);
+
+            var burst = new ItcJointBurstState();
+            ind.TryItcClassJointBurst(burst, new Random(4242), budgetMs: 10_000, stepCap: 5_000);
+            Assert.Equal(5_000, burst.Steps);
+            Assert.NotNull(burst.Shadow);
+            Assert.True(burst.Shadow!.VerifyAgainstFull(out var err), err);
+            Assert.Equal(0, burst.Shadow.CurrentHardViolations);
+            Assert.Equal(0, burst.Shadow.CurrentRoomConflicts);
+            Assert.Equal(0, ItcIncrementalEvaluator.Drifts);
+        }
+        finally
+        {
+            File.Delete(metaPath);
+        }
+    }
+
     private static string WriteTwoRoomBlockerMeta()
     {
         var metaPath = Path.Combine(Path.GetTempPath(), $"itc-burst-2block-{Guid.NewGuid():N}.json");
