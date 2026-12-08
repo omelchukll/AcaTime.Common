@@ -90,7 +90,7 @@ public partial class Individual
         bool hasGroups = model.HardSameRoomMembers.Length > 0;
         bool hasSync = model.HardSyncMembers.Length > 0;
         st.BuildMicroContext(shadow, model);
-        st.MicroPolicy.Begin(st.MicroContext, hasGroups, hasSync);
+        st.MicroPolicy.Begin(st.MicroContext, hasGroups, hasSync, st.RoomFocusAvailable(model));
         if (st.NextMicroEpoch <= 0)
             st.NextMicroEpoch = st.ValidSteps + ItcJointBurstState.MicroEpochValidSteps;
 
@@ -121,7 +121,6 @@ public partial class Individual
 
             int v = (int)(st.ValidSteps % ItcJointBurstState.LahcLength);
             int bestBefore = st.BestEst;
-            int curBefore = cur;
             bool moved = after != BurstNoMove;
             bool accepted = false;
             if (moved)
@@ -156,8 +155,10 @@ public partial class Individual
                     st.StepsSinceBest++;
                 }
             }
-            st.MicroPolicy.NoteStep(
-                arm, moved, accepted, curBefore, after, bestBefore, st.BestEst);
+            int work = st.MicroWorkCost(arm);
+            st.MicroPolicy.NoteWork(arm, work, moved, accepted);
+            if (st.BestEst > bestBefore)
+                st.MicroPolicy.RecordBreakthrough(arm, st.BestEst - bestBefore);
 
             st.Steps++;
             local++;

@@ -555,29 +555,31 @@ public class ItcJointBurstTests
         var b = new ItcBurstMicroPolicy();
         a.Reset();
         b.Reset();
-        a.Begin(z, hardSameRoom: false, hardSync: false);
-        b.Begin(z, hardSameRoom: false, hardSync: false);
+        a.Begin(z, hardSameRoom: false, hardSync: false, roomHotAvailable: true);
+        b.Begin(z, hardSameRoom: false, hardSync: false, roomHotAvailable: true);
 
         for (int epoch = 0; epoch < 20; epoch++)
         {
             for (int i = 0; i < 512; i++)
             {
-                a.NoteStep(0, moved: true, accepted: true, 0, 100, 0, 100);
-                b.NoteStep(0, moved: true, accepted: true, 0, 100, 0, 100);
+                a.NoteWork(0, 1, moved: true, accepted: true);
+                b.NoteWork(0, 1, moved: true, accepted: true);
             }
+            a.RecordBreakthrough(0, 100);
+            b.RecordBreakthrough(0, 100);
             for (int m = 1; m < 5; m++)
             {
-                a.NoteStep(m, moved: true, accepted: true, 0, 0, 0, 0);
-                b.NoteStep(m, moved: true, accepted: true, 0, 0, 0, 0);
+                a.NoteWork(m, 1, moved: true, accepted: false);
+                b.NoteWork(m, 1, moved: true, accepted: false);
             }
-            a.ObserveEpoch(z, 999_000);
-            b.ObserveEpoch(z, 999_000);
+            a.ObserveEpoch(z, 999_000, roomHotAvailable: true);
+            b.ObserveEpoch(z, 999_000, roomHotAvailable: true);
         }
 
         Assert.True(a.Probability(0) > a.Probability(1),
             $"p0={a.Probability(0):F3} p1={a.Probability(1):F3}");
         for (int m = 0; m < 5; m++)
-            Assert.True(a.Probability(m) >= 0.039f,
+            Assert.True(a.Probability(m) >= 0.029f,
                 $"p{m}={a.Probability(m):F4}");
         Assert.Equal(0f, a.Probability(5));
         Assert.Equal(0f, a.Probability(6));

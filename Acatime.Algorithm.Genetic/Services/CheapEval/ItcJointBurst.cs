@@ -21,110 +21,181 @@ internal sealed class ItcBurstMicroPolicy
 {
     internal const int Arms = 7;
     internal const int Dim = 8;
-    private const float Tau = 0.30f;
-    private const float PMin = 0.04f;
+    private const float Tau = 0.12f;
+    private const float PMin = 0.03f;
+    private const float PMax = 0.40f;
+    private const int RecentCap = 64;
+    private static readonly float[] WorkPrior =
+    {
+        1f, 1f, 1f / 1.5f, 1f / 2f, 1f / 6f, 1f / 2f, 1f / 2f,
+    };
 
     private readonly float[,] _w = new float[Arms, Dim];
-    private readonly float[] _ema = new float[Arms];
     private readonly long[] _armEpochs = new long[Arms];
     private readonly bool[] _active = new bool[Arms];
     private readonly float[] _prob = new float[Arms];
     private readonly int[] _cdf = new int[Arms];
-    private readonly int[] _epTries = new int[Arms];
-    private readonly int[] _epValid = new int[Arms];
-    private readonly int[] _epAccepts = new int[Arms];
-    private readonly long[] _epStrict = new long[Arms];
-    private readonly long[] _epBest = new long[Arms];
+    private readonly float[] _cumCredit = new float[Arms];
+    private readonly float[] _cumWork = new float[Arms];
+    private readonly float[] _relRate = new float[Arms];
+    private readonly float[] _epCredit = new float[Arms];
+    private readonly float[] _epWork = new float[Arms];
+    private readonly byte[] _recentAcc = new byte[RecentCap];
     private readonly float[] _prevZ = new float[Dim];
     private readonly float[] _curZ = new float[Dim];
+    private int _recentCount;
+    private int _recentPos;
     private long _epochs;
     private bool _hasPrev;
+    private bool _roomHotAvailable = true;
 
     internal int EpochValid { get; private set; }
     internal int EpochAccepted { get; private set; }
     internal long Epochs => _epochs;
     internal float EpochAcceptRate => EpochValid > 0 ? (float)EpochAccepted / EpochValid : 0f;
     internal float Probability(int m) => (uint)m < Arms ? _prob[m] : 0f;
+    internal float RelativeRate(int m) => (uint)m < Arms ? _relRate[m] : 0f;
 
     internal void Reset()
     {
         Array.Clear(_w, 0, _w.Length);
-        Array.Clear(_ema);
         Array.Clear(_armEpochs);
         Array.Clear(_active);
         Array.Clear(_prob);
         Array.Clear(_cdf);
-        ClearEpoch();
+        Array.Clear(_cumCredit);
+        Array.Clear(_cumWork);
+        Array.Clear(_relRate);
+        Array.Clear(_recentAcc);
+        _recentCount = 0;
+        _recentPos = 0;
         _epochs = 0;
         _hasPrev = false;
+        _roomHotAvailable = true;
         for (int m = 0; m < 5; m++)
             _active[m] = true;
-        BuildUniformCdf();
+        SetPrior();
+        BuildCdf();
     }
 
-    internal void Configure(bool hardSameRoom, bool hardSync)
+    internal void Configure(bool hardSameRoom, bool hardSync, bool roomHotAvailable = true)
     {
         for (int m = 0; m < 5; m++)
             _active[m] = true;
         _active[5] = hardSameRoom;
         _active[6] = hardSync;
+        _roomHotAvailable = roomHotAvailable;
         if (_epochs == 0)
-            BuildUniformCdf();
+        {
+            SetPrior();
+            BuildCdf();
+        }
         else
-            RebuildCdf();
+        {
+            BuildProbabilities(_curZ);
+        }
     }
 
-    internal void Begin(float[] z, bool hardSameRoom, bool hardSync)
+    internal void Begin(
+        float[] z, bool hardSameRoom, bool hardSync, bool roomHotAvailable = true)
     {
-        Configure(hardSameRoom, hardSync);
+        Configure(hardSameRoom, hardSync, roomHotAvailable);
         if (!_hasPrev)
         {
             Array.Copy(z, _prevZ, Dim);
             _hasPrev = true;
         }
         Array.Copy(z, _curZ, Dim);
-        RebuildCdf();
+        BuildProbabilities(_curZ);
     }
 
-    internal void NoteStep(
-        int arm, bool moved, bool accepted, int beforeScore, int afterScore,
-        int bestBefore, int bestAfter)
+    /// <summary>Deterministic work accounting: no wall-clock inside the burst loop.</summary>
+    internal void NoteWork(int arm, int workUnits, bool moved, bool accepted)
     {
-        if ((uint)arm >= Arms || !_active[arm])
+        if (!IsAvailable(arm, _roomHotAvailable))
             return;
-        _epTries[arm]++;
+        _epWork[arm] += Math.Max(1, workUnits);
         if (moved)
             EpochValid++;
         if (!accepted)
             return;
         EpochAccepted++;
-        _epAccepts[arm]++;
-        if (moved)
-        {
-            _epStrict[arm] += Math.Max(0, afterScore - beforeScore);
-            _epBest[arm] += Math.Max(0, bestAfter - bestBefore);
-        }
+        _recentAcc[_recentPos] = (byte)arm;
+        _recentPos = (_recentPos + 1) % RecentCap;
+        if (_recentCount < RecentCap)
+            _recentCount++;
     }
 
-    internal void ObserveEpoch(float[] z, int bestEst)
+    /// <summary>
+    /// Direct global-best credit plus 0.35*gain basin-opening credit distributed over the
+    /// last 64 accepted arms. Empty LAHC oscillation never gets credit.
+    /// </summary>
+    internal void RecordBreakthrough(int arm, long gain)
     {
-        double scale = Math.Max(10.0, (1_000_000 - bestEst) * 0.01);
+        if (gain <= 0)
+            return;
+        if (IsAvailable(arm, _roomHotAvailable))
+            _epCredit[arm] += gain;
+        if (_recentCount == 0)
+            return;
+        Span<int> counts = stackalloc int[Arms];
+        int total = 0;
+        for (int i = 0; i < _recentCount; i++)
+        {
+            int m = _recentAcc[i];
+            if (!IsAvailable(m, _roomHotAvailable))
+                continue;
+            counts[m]++;
+            total++;
+        }
+        if (total == 0)
+            return;
+        float delayed = 0.35f * gain;
+        for (int m = 0; m < Arms; m++)
+            if (counts[m] > 0)
+                _epCredit[m] += delayed * counts[m] / total;
+    }
+
+    internal void ObserveEpoch(float[] z, int bestEst, bool roomHotAvailable)
+    {
+        _roomHotAvailable = roomHotAvailable;
+        Span<float> rate = stackalloc float[Arms];
+        float sumRate = 0;
         for (int m = 0; m < Arms; m++)
         {
-            if (!_active[m])
+            if (!IsAvailable(m, roomHotAvailable))
                 continue;
-            double rew = (3.0 * _epBest[m] + _epStrict[m] +
-                          0.015 * scale * _epAccepts[m]) /
-                         (Math.Max(1, _epTries[m]) * scale);
+            _cumCredit[m] = 0.992f * _cumCredit[m] + _epCredit[m];
+            _cumWork[m] = 0.992f * _cumWork[m] + _epWork[m];
+            rate[m] = _cumCredit[m] / Math.Max(1f, _cumWork[m]);
+            sumRate += rate[m];
+        }
+        if (sumRate > 1e-12f)
+        {
+            for (int m = 0; m < Arms; m++)
+                if (IsAvailable(m, roomHotAvailable))
+                    _relRate[m] = rate[m] / sumRate;
+        }
+        else
+        {
+            SetPrior();
+        }
+
+        int active = ActiveCount(roomHotAvailable);
+        float baseRate = active > 0 ? 1f / active : 0f;
+        for (int m = 0; m < Arms; m++)
+        {
+            if (!IsAvailable(m, roomHotAvailable))
+                continue;
+            float target = _relRate[m] - baseRate;
             float pred = Dot(m, _prevZ);
-            float err = (float)Math.Tanh(rew * 4.0) - pred;
+            float err = target - pred;
             for (int d = 0; d < Dim; d++)
             {
                 float w = _w[m, d] + 0.08f * err * _prevZ[d];
                 w *= 0.995f;
                 _w[m, d] = Math.Clamp(w, -3f, 3f);
             }
-            _ema[m] = 0.94f * _ema[m] + 0.06f * (float)rew;
             _armEpochs[m]++;
         }
         _epochs++;
@@ -141,7 +212,7 @@ internal sealed class ItcBurstMicroPolicy
             if (r < _cdf[m])
                 return m;
         for (int m = Arms - 1; m >= 0; m--)
-            if (_active[m])
+            if (IsAvailable(m, _roomHotAvailable))
                 return m;
         return 0;
     }
@@ -166,27 +237,59 @@ internal sealed class ItcBurstMicroPolicy
         return sum;
     }
 
+    private void SetPrior()
+    {
+        float sum = 0;
+        for (int m = 0; m < Arms; m++)
+        {
+            if (!IsAvailable(m, _roomHotAvailable))
+            {
+                _relRate[m] = 0;
+                continue;
+            }
+            _relRate[m] = WorkPrior[m];
+            sum += WorkPrior[m];
+        }
+        if (sum <= 0)
+            return;
+        for (int m = 0; m < Arms; m++)
+            if (IsAvailable(m, _roomHotAvailable))
+                _relRate[m] /= sum;
+    }
+
     private void BuildProbabilities(float[] z)
     {
         Span<double> score = stackalloc double[Arms];
         Span<double> exp = stackalloc double[Arms];
+        int active = ActiveCount(_roomHotAvailable);
+        if (active == 0)
+            return;
+        bool priorPhase = _epochs < 4;
         double max = double.NegativeInfinity;
         for (int m = 0; m < Arms; m++)
         {
-            if (!_active[m])
+            if (!IsAvailable(m, _roomHotAvailable))
             {
                 score[m] = double.NegativeInfinity;
                 continue;
             }
-            double ucb = Math.Sqrt(Math.Log(_epochs + 2.0) / (_armEpochs[m] + 1.0));
-            score[m] = 0.5 * _ema[m] + 0.5 * Math.Tanh(Dot(m, z)) + 0.05 * ucb;
+            if (priorPhase)
+            {
+                score[m] = _relRate[m];
+            }
+            else
+            {
+                double uHat = Math.Tanh(Dot(m, z));
+                double ucb = Math.Sqrt(Math.Log(_epochs + 2.0) / (_armEpochs[m] + 1.0));
+                score[m] = _relRate[m] + 0.30 * uHat + 0.03 * ucb;
+            }
             if (score[m] > max)
                 max = score[m];
         }
         double sum = 0;
         for (int m = 0; m < Arms; m++)
         {
-            if (!_active[m])
+            if (!IsAvailable(m, _roomHotAvailable))
             {
                 exp[m] = 0;
                 continue;
@@ -194,60 +297,53 @@ internal sealed class ItcBurstMicroPolicy
             exp[m] = Math.Exp((score[m] - max) / Tau);
             sum += exp[m];
         }
-        float remaining = 1f - PMin * ActiveCount();
+        float remaining = 1f - PMin * active;
         for (int m = 0; m < Arms; m++)
         {
-            if (!_active[m])
+            if (!IsAvailable(m, _roomHotAvailable))
             {
                 _prob[m] = 0;
                 continue;
             }
-            float q = sum > 0 ? (float)(exp[m] / sum) : 1f / ActiveCount();
+            float q = sum > 0 ? (float)(exp[m] / sum) : 1f / active;
             _prob[m] = PMin + remaining * q;
+        }
+        float excess = 0;
+        int below = 0;
+        for (int m = 0; m < Arms; m++)
+        {
+            if (!IsAvailable(m, _roomHotAvailable))
+                continue;
+            if (_prob[m] > PMax)
+            {
+                excess += _prob[m] - PMax;
+                _prob[m] = PMax;
+            }
+            else
+            {
+                below++;
+            }
+        }
+        if (excess > 0 && below > 0)
+        {
+            float add = excess / below;
+            for (int m = 0; m < Arms; m++)
+                if (IsAvailable(m, _roomHotAvailable) && _prob[m] < PMax)
+                    _prob[m] += add;
         }
         BuildCdf();
     }
 
-    private int ActiveCount()
+    private bool IsAvailable(int m, bool roomHotAvailable)
+        => (uint)m < Arms && _active[m] && (m != 2 || roomHotAvailable);
+
+    private int ActiveCount(bool roomHotAvailable)
     {
         int n = 0;
         for (int m = 0; m < Arms; m++)
-            if (_active[m])
+            if (IsAvailable(m, roomHotAvailable))
                 n++;
         return n;
-    }
-
-    private void BuildUniformCdf()
-    {
-        int active = ActiveCount();
-        if (active == 0)
-            return;
-        int acc = 0;
-        int assigned = 0;
-        for (int m = 0; m < Arms; m++)
-        {
-            if (!_active[m])
-            {
-                _prob[m] = 0;
-                _cdf[m] = acc;
-                continue;
-            }
-            _prob[m] = 1f / active;
-            assigned++;
-            int v = assigned == active ? 1000 - acc : 1000 / active;
-            acc += v;
-            _cdf[m] = acc;
-        }
-    }
-
-    private void RebuildCdf()
-    {
-        if (_epochs == 0)
-        {
-            BuildUniformCdf();
-            return;
-        }
-        BuildProbabilities(_curZ);
     }
 
     private void BuildCdf()
@@ -256,7 +352,7 @@ internal sealed class ItcBurstMicroPolicy
         int acc = 0;
         for (int m = 0; m < Arms; m++)
         {
-            if (_active[m])
+            if (IsAvailable(m, _roomHotAvailable))
             {
                 lastActive = m;
                 acc += Math.Max(1, (int)Math.Round(_prob[m] * 1000));
@@ -266,20 +362,18 @@ internal sealed class ItcBurstMicroPolicy
         if (lastActive < 0)
             return;
         int diff = 1000 - acc;
-        if (diff == 0)
-            return;
-        _cdf[lastActive] += diff;
-        for (int m = lastActive + 1; m < Arms; m++)
-            _cdf[m] = 1000;
+        if (diff != 0)
+        {
+            _cdf[lastActive] += diff;
+            for (int m = lastActive + 1; m < Arms; m++)
+                _cdf[m] = 1000;
+        }
     }
 
     private void ClearEpoch()
     {
-        Array.Clear(_epTries);
-        Array.Clear(_epValid);
-        Array.Clear(_epAccepts);
-        Array.Clear(_epStrict);
-        Array.Clear(_epBest);
+        Array.Clear(_epCredit);
+        Array.Clear(_epWork);
         EpochValid = 0;
         EpochAccepted = 0;
     }
@@ -703,7 +797,7 @@ internal sealed class ItcJointBurstState
     internal void ObserveMicroEpoch(ItcIncrementalEvaluator shadow, ItcProblemModel model)
     {
         BuildMicroContext(shadow, model);
-        MicroPolicy.ObserveEpoch(MicroContext, BestEst);
+        MicroPolicy.ObserveEpoch(MicroContext, BestEst, RoomFocusAvailable(model));
         if (LastReheatCount > 0 && LastReheatStep >= 0 &&
             ValidSteps - LastReheatStep > 50_000)
         {
@@ -852,6 +946,19 @@ internal sealed class ItcJointBurstState
     internal string MicroSummary()
         => $"p=[{MicroPolicy.ProbabilitySummary()}] ep={MicroPolicy.Epochs} " +
            $"escWins={EscapeWins}/{Reheats}";
+
+    internal int MicroWorkCost(int arm) => arm switch
+    {
+        0 or 1 => 1,
+        2 => Math.Max(1, LastMoveCount),
+        3 => Math.Max(2, LastMoveCount),
+        4 => 6,
+        5 or 6 => Math.Max(2, LastMoveCount),
+        _ => 1,
+    };
+
+    internal bool RoomFocusAvailable(ItcProblemModel model)
+        => RoomHotCount > 0 && (long)RoomHotCount * 100 >= model.ClassCount;
 
     /// <summary>
     /// Rebuilds the Phase-1 conflict pool: room-overlap classes, violated hard SameRoom

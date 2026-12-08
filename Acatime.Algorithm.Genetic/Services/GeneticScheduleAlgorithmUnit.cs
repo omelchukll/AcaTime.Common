@@ -1686,6 +1686,8 @@ public class GeneticScheduleAlgorithmUnit
             var ilsConsecutiveFails = 0;
             long lastIlsMs = 0;
             long ilsStartedTs = 0;
+            bool legacyIlsSuppressedByCost = false;
+            int ilsCostlySetups = 0;
 
 
             // GeneticOperations operations = new GeneticOperations();
@@ -1938,6 +1940,9 @@ public class GeneticScheduleAlgorithmUnit
                         _metaCreditPending = false;
                     }
                     bestEstimate = currEstimate;
+                    bool viaOp20 = _metaBlockArm == 5;
+                    if (!ilsActive && !viaOp20)
+                        ilsConsecutiveFails = 0;
                     var bestSrcEval = population[0]._itcEvaluator;
                     if (bestSrcEval != null)
                     {
@@ -1964,7 +1969,8 @@ public class GeneticScheduleAlgorithmUnit
                         lastIlsMs = ilsStartedTs > 0
                             ? (Stopwatch.GetTimestamp() - ilsStartedTs) * 1000 / Stopwatch.Frequency
                             : 0;
-                        ilsConsecutiveFails = 0;
+                        if (!viaOp20)
+                            ilsConsecutiveFails = 0;
                         ilsStartedTs = 0;
                         if (Diagnostics.BasinDiag.Enabled)
                         {
@@ -2192,15 +2198,22 @@ public class GeneticScheduleAlgorithmUnit
                 // рандомізований destroy-repair робочого базису (kick цілими
                 // серіями падає на -50k..-90k і невідновний); best заморожений.
                 // Backoff: кожен невдалий епізод подвоює поріг (до x32), а важкий
-                // wall-clock епізод у недетермінованому режимі додає +2, щоб великий
-                // слотовий ILS сам відступав, не спалюючи десятки секунд на клони.
+                // wall-clock епізод у недетермінованому режимі додає +2. Окремо
+                // legacy ILS вимиряє ціну setup і сам вимикається, якщо один clone
+                // дорожчий за цілий 20-мс блок OP:20.
+                bool itcInfeasible = population.Count > 0 &&
+                    population[0]._itcEvaluator is { } ilsEval &&
+                    (ilsEval.CurrentHardViolations > 0 || ilsEval.CurrentRoomConflicts > 0);
                 int effIlsLimit = Parameters.IlsStagnationLimit << Math.Min(5, ilsConsecutiveFails);
                 if (!ilsActive &&
+                    !itcInfeasible &&
+                    !legacyIlsSuppressedByCost &&
                     Parameters.IlsStagnationLimit > 0 &&
                     geneticIterations >= Parameters.GeneticIterations &&
                     stagnation >= effIlsLimit)
                 {
                     ilsEpisodes++;
+                    long ilsSetupStartTs = Stopwatch.GetTimestamp();
                     // ILS v2: chain-kick (relocation серії з прийняттям втрати
                     // до IlsChainKickLoss) — "обмежений 2-серійний" примітив,
                     // якого бракувало скелету (док. ILS-AND-SEEDS: TryPerturb
@@ -2320,6 +2333,19 @@ public class GeneticScheduleAlgorithmUnit
                         logger.LogInformation(
                             $"ILS: епізод {ilsEpisodes}: приймаємо втрату {bestEstimate} -> {ilsStartScore} " +
                             $"{kickDesc}, бюджет {Parameters.IlsRepairIterations} іт.");
+                    }
+                    if (!Parameters.ItcDeterministicEnabled && MetaSolverActive && _itcMeta)
+                    {
+                        long setupMs = (Stopwatch.GetTimestamp() - ilsSetupStartTs) *
+                                       1000 / Stopwatch.Frequency;
+                        if (setupMs > 25)
+                        {
+                            ilsCostlySetups++;
+                            if (ilsCostlySetups >= 2)
+                                legacyIlsSuppressedByCost = true;
+                            logger.LogInformation(
+                                $"ILS-SETUP: ms={setupMs} costly={ilsCostlySetups} suppress={legacyIlsSuppressedByCost}");
+                        }
                     }
                 }
                 else if (ilsActive && --ilsIterationsLeft <= 0)
